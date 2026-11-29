@@ -111,7 +111,7 @@ export function UpdateConfirm({ version, major0, busy, onCancel, onConfirm }: { 
         </p>
       )}
       <p>
-        {t("Update every node to {version}? One node at a time restarts its agent (branches and bases stop and start again as on any service restart). It stops if a node fails; there is no automatic rollback.", { version })}
+        {t("Update every node to {version}? One node at a time restarts its agent: branch and base database servers keep running and connections stay up, while that node's API and console are unavailable for a few seconds. It stops if a node fails; there is no automatic rollback.", { version })}
       </p>
       <div className="form-actions">
         <button onClick={onCancel} disabled={busy}>
@@ -158,7 +158,7 @@ export function UpdatesPanel({
     <section className="settings-card">
       <h2 className="section-title">{t("Updates")}</h2>
       <p className="field-hint">
-        {t("Update the cluster to a newer minor or patch version (or 1.x from 0.x) without logging in to the nodes. Followers update first, one at a time; the leader goes last. Each node restarts its agent.")}
+        {t("Update the cluster to a newer minor or patch version (or 1.x from 0.x) without logging in to the nodes. Followers update first, one at a time; the leader goes last. Each node restarts its agent while database servers keep running.")}
       </p>
       <ErrorLine error={error} />
       {v && (

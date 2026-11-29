@@ -140,7 +140,7 @@ func (a *App) updateCommand() *cobra.Command {
 				if err := c.Do(cmd.Context(), "POST", "/v1/updates", map[string]any{"target": args[0]}, nil); err != nil {
 					return err
 				}
-				fmt.Fprintf(a.Stdout, "Rollout to %s started. Each node restarts its agent when its turn comes; follow it with `db-branch update status`.\n", args[0])
+				fmt.Fprintf(a.Stdout, "Rollout to %s started. Each node restarts its agent when its turn comes (database servers keep running); follow it with `db-branch update status`.\n", args[0])
 				return nil
 			},
 		},

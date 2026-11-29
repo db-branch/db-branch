@@ -93,6 +93,41 @@ describe("UpdatesPanel", () => {
     expect(html).toContain("Major update (0.x → 1.0). Read the upgrade notes in the release notes before starting.");
     expect(html).toContain("Update every node to 1.0.0?");
   });
+
+  it("explains that database servers keep running during rolling updates (en & ja)", () => {
+    const enHtml = renderToStaticMarkup(
+      <UpdatesPanel
+        v={baseView}
+        error={null}
+        busy={false}
+        confirming={null}
+        cancelling={false}
+        onCheck={noop}
+        onConfirmVersion={noop}
+        onCancelConfirm={noop}
+        onStartUpdate={noop}
+        onCancelRollout={noop}
+      />,
+    );
+    expect(enHtml).toContain("Each node restarts its agent while database servers keep running.");
+
+    setLanguage("ja");
+    const jaHtml = renderToStaticMarkup(
+      <UpdatesPanel
+        v={baseView}
+        error={null}
+        busy={false}
+        confirming={null}
+        cancelling={false}
+        onCheck={noop}
+        onConfirmVersion={noop}
+        onCancelConfirm={noop}
+        onStartUpdate={noop}
+        onCancelRollout={noop}
+      />,
+    );
+    expect(jaHtml).toContain("各ノードは DB サーバーを止めずにエージェントだけを再起動します。");
+  });
 });
 
 describe("UpdateConfirm", () => {
@@ -107,5 +142,18 @@ describe("UpdateConfirm", () => {
     const jaMajor0 = renderToStaticMarkup(<UpdateConfirm version="1.0.0" major0={true} busy={false} onCancel={noop} onConfirm={noop} />);
     expect(jaMajor0).toContain("メジャー更新（0.x → 1.0）です。リリースノートの更新上の注意を読んでから開始してください。");
     expect(jaMajor0).not.toContain("Major update (0.x → 1.0)");
+  });
+
+  it("states that branch and base database servers keep running without dropping connections while the node API and console are briefly unavailable (en & ja)", () => {
+    const enHtml = renderToStaticMarkup(<UpdateConfirm version="1.0.0" major0={false} busy={false} onCancel={noop} onConfirm={noop} />);
+    expect(enHtml).toContain("branch and base database servers keep running and connections stay up");
+    expect(enHtml).toContain("API and console are unavailable for a few seconds");
+    expect(enHtml).not.toContain("stop and start again");
+
+    setLanguage("ja");
+    const jaHtml = renderToStaticMarkup(<UpdateConfirm version="1.0.0" major0={false} busy={false} onCancel={noop} onConfirm={noop} />);
+    expect(jaHtml).toContain("ブランチとベースの DB サーバーは動き続け、接続も切れません");
+    expect(jaHtml).toContain("更新中のノードの API とコンソールは数秒間使えません");
+    expect(jaHtml).not.toContain("停止して再び起動");
   });
 });
