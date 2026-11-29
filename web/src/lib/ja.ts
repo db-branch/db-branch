@@ -369,6 +369,9 @@ export const ja: Record<string, string> = {
   "Off (default): if the audit sink fails, the change goes ahead and the failure is only logged. On: every change is first recorded in the audit log and refused with 503 audit_unavailable when that fails. Reads that are not audited are unaffected.":
     "オフ（既定）：監査ログの出力に失敗しても変更は実行され、失敗のみログに記録します。オン：変更はまず監査ログに記録され、失敗した場合は 503 audit_unavailable で拒否されます。監査対象外の読み取りには影響しません。",
   "How long a single-use cluster join token stays valid before expiring, e.g. 24h.": "1 回限りのクラスタ参加トークンが失効するまでの有効期間です（例：24h）。",
+  "Comma-separated module names shown on the Modules page, or * for every module offered by the package repositories. Installed or recorded modules are always shown, and CLI commands still accept any module name. Empty restores the default.":
+    "Modules 画面に表示するモジュール名（カンマ区切り）です。* でパッケージリポジトリにある全モジュールを表示します。導入済み・記録済みのモジュールは常に表示され、CLI では引き続き任意のモジュール名を指定できます。空にすると既定値に戻ります。",
+  Beta: "ベータ",
   // Roles and console access
   "Manage bases and users": "ベースとユーザーの管理",
   ", who is not an administrator or maintainer.": "（管理者でもメンテナーでもありません）",

@@ -150,6 +150,102 @@ func TestWireModulesAndSettings_clusterJoinTokenTTLを検証し反映する(t *t
 	}
 }
 
+type fakeAppPackages struct {
+	search map[string]string
+}
+
+func (f fakeAppPackages) Installed(context.Context, string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+func (f fakeAppPackages) Candidate(context.Context, string) (string, error) { return "", nil }
+func (f fakeAppPackages) Search(context.Context, string) (map[string]string, error) {
+	return f.search, nil
+}
+func (f fakeAppPackages) Install(context.Context, string, string) error { return nil }
+func (f fakeAppPackages) Remove(context.Context, string) error          { return nil }
+
+func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に反映する(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	svc := &dbbranch.Service{Store: st}
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	wCtx, wCancel := context.WithCancel(ctx)
+	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+	defer wCancel()
+
+	vals, err := srv.Settings.Values(ctx, settings.CoreScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals[domain.ModulesListedSetting] != domain.DefaultListedModulesSetting {
+		t.Fatalf("default %s = %q, want %q", domain.ModulesListedSetting, vals[domain.ModulesListedSetting], domain.DefaultListedModulesSetting)
+	}
+
+	for _, bad := range []string{"   ", "audit,", "Bad", "rt-clickhouse"} {
+		if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: bad}); !errors.Is(err, settings.ErrInvalid) {
+			t.Errorf("Put(%s=%q) = %v, want ErrInvalid", domain.ModulesListedSetting, bad, err)
+		}
+	}
+
+	mgr, ok := srv.ModuleAdmin.(*module.Service)
+	if !ok {
+		t.Fatalf("ModuleAdmin type = %T, want *module.Service", srv.ModuleAdmin)
+	}
+	mgr.Packages = fakeAppPackages{search: map[string]string{
+		"db-branch-audit":    "Audit",
+		"db-branch-auth":     "Auth",
+		"db-branch-history":  "History",
+		"db-branch-proxysql": "ProxySQL",
+		"db-branch-diff":     "Diff",
+		"db-branch-masking":  "Masking",
+	}}
+
+	// Default listed: 4 modules; Available (for licensing) still sees all 6.
+	listed, err := mgr.ListedAvailable(ctx)
+	if err != nil || len(listed) != 4 || listed["diff"] != "" {
+		t.Fatalf("default ListedAvailable = %v %v", listed, err)
+	}
+	allAvail, err := mgr.Available(ctx)
+	if err != nil || len(allAvail) != 6 || allAvail["diff"] != "Diff" {
+		t.Fatalf("Available = %v %v", allAvail, err)
+	}
+
+	// Updating modules.listed takes effect immediately.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: "audit, diff"}); err != nil {
+		t.Fatalf("Put custom modules.listed: %v", err)
+	}
+	listed, err = mgr.ListedAvailable(ctx)
+	if err != nil || len(listed) != 2 || listed["audit"] == "" || listed["diff"] == "" {
+		t.Fatalf("custom ListedAvailable = %v %v", listed, err)
+	}
+
+	// Wildcard "*" shows all modules.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: "*"}); err != nil {
+		t.Fatalf("Put wildcard modules.listed: %v", err)
+	}
+	listed, err = mgr.ListedAvailable(ctx)
+	if err != nil || len(listed) != 6 {
+		t.Fatalf("wildcard ListedAvailable = %v %v", listed, err)
+	}
+
+	// Empty resets back to default.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: ""}); err != nil {
+		t.Fatalf("Reset modules.listed: %v", err)
+	}
+	listed, err = mgr.ListedAvailable(ctx)
+	if err != nil || len(listed) != 4 {
+		t.Fatalf("reset ListedAvailable = %v %v", listed, err)
+	}
+}
+
 func TestModuleSyncer_連続失敗で上限つき指数バックオフし継続時にイベントと問題を出し復旧で消す(t *testing.T) {
 	ctx := context.Background()
 	bus := operation.NewBus(16)

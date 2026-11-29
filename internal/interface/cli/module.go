@@ -15,6 +15,7 @@ type moduleView struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Wanted  bool   `json:"wanted"`
+	Beta    bool   `json:"beta,omitempty"`
 	Nodes   []struct {
 		Node    string `json:"node"`
 		Loaded  string `json:"loaded"`
@@ -211,6 +212,10 @@ func (a *App) printClusterModulesTable(items []moduleView) error {
 	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "MODULE\tVERSION\tSTATE\tNODES")
 	for _, m := range items {
+		name := m.Name
+		if m.Beta {
+			name += " (beta)"
+		}
 		state, done := "enabled", 0
 		if !m.Wanted {
 			state = "removed"
@@ -228,7 +233,7 @@ func (a *App) printClusterModulesTable(items []moduleView) error {
 		if m.Wanted {
 			state = fmt.Sprintf("%s %d/%d", state, done, len(m.Nodes))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", m.Name, m.Version, state, strings.Join(nodes, ","))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, m.Version, state, strings.Join(nodes, ","))
 	}
 	return tw.Flush()
 }

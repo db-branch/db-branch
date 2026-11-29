@@ -42,6 +42,9 @@ type Service struct {
 	// Nodes lists the cluster's nodes, for features that wait until every node
 	// speaks a protocol (runtime modules). Nil: a single node.
 	Nodes func(ctx context.Context) ([]domain.Node, error)
+	// Listed returns the comma-separated list (or "*") of modules to show in
+	// console / API availability lists. Nil or empty uses domain.DefaultListedModulesSetting.
+	Listed func(ctx context.Context) string
 
 	mu sync.Mutex
 }
@@ -178,8 +181,8 @@ func (s *Service) Forget(ctx context.Context, name string) error {
 	return s.Store.DeleteModule(ctx, name)
 }
 
-// Available lists the modules the configured APT repositories offer (by
-// name, with a short description): what the console can enable.
+// Available lists every module the configured APT repositories offer (by
+// name, with a short description), e.g. for license verification.
 func (s *Service) Available(ctx context.Context) (map[string]string, error) {
 	pkgs, err := s.Packages.Search(ctx, prefix)
 	if err != nil {
@@ -192,6 +195,20 @@ func (s *Service) Available(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// ListedAvailable lists the modules from Available that match the cluster's
+// modules.listed setting (by default audit, auth, history, proxysql).
+func (s *Service) ListedAvailable(ctx context.Context) (map[string]string, error) {
+	avail, err := s.Available(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listed := ""
+	if s.Listed != nil {
+		listed = s.Listed(ctx)
+	}
+	return domain.FilterListedModules(avail, listed), nil
 }
 
 // List returns the recorded modules (removed ones included).

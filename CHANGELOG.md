@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Filter console & API module availability list and mark beta modules (`UX-MODLIST`)**: `GET /v1/modules` `available` and the Web Console Modules page now list only `audit,auth,history,proxysql` by default, configurable via the core `modules.listed` cluster setting (comma-separated module names or `*` for all; empty restores the default) without changing Raft protocol (`put_settings`). Already recorded/installed modules remain visible in `items`, license verification continues to inspect all APT packages, and `db-branch module install <name>` / `POST /v1/modules` continue to accept any valid module name. Modules outside the default four are marked with `beta: true` / `beta_available` in `GET /v1/modules`, a `Beta` / `ベータ` badge in the Web Console, and `(beta)` in `db-branch module list`.
+
 ## [0.4.2] - 2026-11-29
 
 A one-click sample Base and guided tours for a fresh install, and console updates from `0.x` to `1.x` so that 1.0 can be applied from the console.

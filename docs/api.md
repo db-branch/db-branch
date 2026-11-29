@@ -551,6 +551,7 @@ PUT /v1/bases/prod/refresh
 - 署名の検証には、バイナリに組み込んだルート公開鍵を使う。鍵のないビルドでは `501 cannot_verify`。偽物・壊れたキーは `422 invalid_license`、期限切れ・ノード超過は `PUT` で `422 license_unusable`（保存しない）
 - サブスクリプションのキー（`license.billing` / `license.subscription` / `license.renew_url`）の自動更新は [license-renewal.md](license-renewal.md)。`GET /v1/license` には `renewal`（`{"enabled":bool,"last_attempt":"…","last_result":"renewed|not_yet|inactive|error|unknown","message":"…","next_attempt":"…"}`）が付く。`last_result` は、リーダーに届かなかったときや一度も確認していないリーダーの直後は `unknown` / 空。`POST /v1/license/renew` は `409 auto_renew_off`（設定 `license.auto_renew` がオフ）・`409 not_renewable`（キーにサブスクリプションがない）・`409 in_progress`・`429 rate_limited`（30 秒に 1 回まで、`Retry-After` つき）を返す
 - モジュールは `RequiresLicense` を申告でき、`GET /v1/modules` の `requires_license` に出る。コンソールはこれに「Paid」の印を付ける
+- `GET /v1/modules` の `available` は、クラスタ設定 `modules.listed`（既定 `audit,auth,history,proxysql`、カンマ区切りまたは `*` で全件）に一致するモジュールだけを返す。すでにクラスタに記録されているモジュール（有効・削除中・無効）は `items` に常に含まれ、`POST /v1/modules` / `db-branch module install <名前>` は一覧外でも名前指定で有効化できる。既定 4 つ以外のモジュールには `items[].beta: true` および `beta_available` が付き、コンソールは「Beta / ベータ」バッジ、CLI は `(beta)` を表示する
 
 ### 5.3 ランタイム
 

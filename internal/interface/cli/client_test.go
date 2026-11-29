@@ -612,6 +612,56 @@ func TestModuleとSettingsコマンド(t *testing.T) {
 	}
 }
 
+func TestCLI_一覧外モジュールも名前指定で有効化できmodulesListed設定を変更できる(t *testing.T) {
+	api := newFakeAPI()
+	api.answers["POST /v1/modules"] = map[string]any{"name": "diff", "version": "0.2.0", "wanted": true}
+	api.answers["PUT /v1/settings/core"] = map[string]any{}
+
+	code, out, errOut := runAPI(t, api, "module", "install", "diff")
+	if code != 0 || !strings.Contains(out, "module diff 0.2.0") || errOut != "" {
+		t.Fatalf("install unlisted module: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := api.bodies["POST /v1/modules"].(map[string]any)["name"]; got != "diff" {
+		t.Errorf("POST /v1/modules name = %v, want diff", got)
+	}
+
+	if code, _, errOut := runAPI(t, api, "settings", "set", "core", "modules.listed=*"); code != 0 {
+		t.Fatalf("settings set wildcard: code=%d err=%q", code, errOut)
+	}
+	if got := api.bodies["PUT /v1/settings/core"].(map[string]any)["values"].(map[string]string)["modules.listed"]; got != "*" {
+		t.Errorf("PUT modules.listed = %q, want *", got)
+	}
+
+	if code, _, errOut := runAPI(t, api, "settings", "set", "core", "modules.listed="); code != 0 {
+		t.Fatalf("settings reset: code=%d err=%q", code, errOut)
+	}
+	if got := api.bodies["PUT /v1/settings/core"].(map[string]any)["values"].(map[string]string)["modules.listed"]; got != "" {
+		t.Errorf("reset modules.listed = %q, want empty", got)
+	}
+}
+
+func TestCLI_module_listはbetaモジュールにbeta表記を付ける(t *testing.T) {
+	api := newFakeAPI()
+	api.answers["GET /v1/modules"] = map[string]any{"items": []any{
+		map[string]any{"name": "proxysql", "version": "1.0", "wanted": true, "nodes": []any{map[string]any{"node": "n1", "loaded": "1.0", "current": true}}},
+		map[string]any{"name": "diff", "version": "0.2.0", "wanted": true, "beta": true, "nodes": []any{map[string]any{"node": "n1", "loaded": "0.2.0", "current": true}}},
+	}}
+	code, out, errOut := runAPI(t, api, "module", "list")
+	if code != 0 || errOut != "" {
+		t.Fatalf("module list: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, "diff (beta)") {
+		t.Errorf("module list missing 'diff (beta)':\n%s", out)
+	}
+	if strings.Contains(out, "proxysql (beta)") {
+		t.Errorf("module list must not mark proxysql as beta:\n%s", out)
+	}
+	code, jsonOut, errOut := runAPI(t, api, "-o", "json", "module", "list")
+	if code != 0 || errOut != "" || !strings.Contains(jsonOut, `"beta": true`) {
+		t.Errorf("module list json: code=%d err=%q out=%s", code, errOut, jsonOut)
+	}
+}
+
 func TestCLI_module_forgetは記録を消して出力しエラーに応じた終了コードを返す(t *testing.T) {
 	api := newFakeAPI()
 	api.answers["POST /v1/modules/audit/forget"] = nil

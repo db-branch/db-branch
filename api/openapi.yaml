@@ -3054,7 +3054,7 @@ paths:
       x-dbb-action: module.read
       x-dbb-token-scopes: [full]
       description: |-
-        Lists the modules the cluster wants, how far each node has come, and what the package repositories offer. A node whose module reports a problem has a `problem` string.
+        Lists the modules the cluster wants (including any recorded or installed module regardless of `modules.listed`), how far each node has come, and the available modules offered by the package repositories filtered by the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` lists all). Modules outside the default four carry `beta: true` on `items` and are named in `beta_available` when present in `available`. A node whose module reports a problem has a `problem` string.
 
         **Action:** `module.read`. Needs a console session, the local socket, or a `full` token.
       responses:
@@ -3086,7 +3086,7 @@ paths:
       x-dbb-action: module.install
       x-dbb-token-scopes: [full]
       description: |-
-        Turns a module on for every node; the nodes install its package. An empty version takes the latest. The APIs and pages a module adds are served under `/v1/ext/<module>/` and documented by the module.
+        Turns a module on for every node; the nodes install its package. An empty version takes the latest. Any valid module offered by the package repositories can be enabled by name even when hidden from `GET /v1/modules` `available` by `modules.listed`. The APIs and pages a module adds are served under `/v1/ext/<module>/` and documented by the module.
 
         **Action:** `module.install`. Needs a console session of an admin, the local socket, or a `full` token.
       requestBody:
@@ -5336,6 +5336,7 @@ components:
           enum: [apt, local]
           description: For a runtime module, whether the cluster installs its package (`apt`) or the operator puts it on each node (`local`).
         requires_license: {type: boolean, description: The module works only under a license key (after the trial).}
+        beta: {type: boolean, description: 'True when the module is outside the default listed set (`audit`, `auth`, `history`, `proxysql`). Omitted otherwise.'}
         nodes:
           type: array
           items:
@@ -5359,7 +5360,11 @@ components:
         available:
           type: object
           additionalProperties: {type: string}
-          description: Modules the package repositories offer, with descriptions. Empty when offline.
+          description: Modules the package repositories offer that match the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` for all), with descriptions. Empty when offline.
+        beta_available:
+          type: array
+          items: {type: string}
+          description: Sorted module names in `available` that are outside the default listed set (`audit`, `auth`, `history`, `proxysql`). Omitted when none.
       required: [items, next_cursor, available]
     InstallModule:
       type: object

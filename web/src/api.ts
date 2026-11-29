@@ -310,7 +310,7 @@ export type LicenseReport = {
   offline?: boolean;
   enabled: string[];
 };
-export type ModuleState = { requires_license?: boolean; name: string; version: string; wanted: boolean; nodes: { node: string; loaded: string; current: boolean; problem?: string }[] };
+export type ModuleState = { requires_license?: boolean; beta?: boolean; name: string; version: string; wanted: boolean; nodes: { node: string; loaded: string; current: boolean; problem?: string }[] };
 
 export type APIToken = { id: string; name: string; scope: string; created_at: string; expires_at: string | null; token?: string };
 
@@ -481,7 +481,7 @@ export const api = {
   checkUpdates: () => call<UpdateView>("POST", "/v1/updates/check"),
   startUpdate: (target: string) => call<Rollout>("POST", "/v1/updates", { target }),
   cancelUpdate: () => call<void>("DELETE", "/v1/updates"),
-  modules: () => call<{ items: ModuleState[]; available: Record<string, string> }>("GET", "/v1/modules"),
+  modules: () => call<{ items: ModuleState[]; available: Record<string, string>; beta_available?: string[] }>("GET", "/v1/modules"),
   installModule: (name: string) => call<ModuleState>("POST", "/v1/modules", { name }),
   removeModule: (name: string) => call<void>("DELETE", `/v1/modules/${name}`),
   forgetModule: (name: string) => call<void>("POST", `/v1/modules/${encodeURIComponent(name)}/forget`),
