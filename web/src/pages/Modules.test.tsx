@@ -1,7 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ModuleState } from "../api";
-import { ForgetModuleDialog, ModuleRow } from "./Modules";
+import { setLanguage } from "../lib/i18n";
+import { ForgetModuleDialog, isBetaModule, LicenseCard, ModuleRow, visibleModuleNames } from "./Modules";
+
+afterEach(() => {
+  setLanguage("en");
+});
 
 const noop = () => {};
 
@@ -81,5 +86,55 @@ describe("ForgetModuleDialog", () => {
     expect(html).toContain("Remove the cluster record of this module so it is no longer listed.");
     expect(html).toContain(">Cancel</button>");
     expect(html).toContain(">Forget</button>");
+  });
+});
+
+describe("visibleModuleNames", () => {
+  it("API が返した available と記録済みの items（有効・削除済み）を合わせて昇順で返す", () => {
+    const names = visibleModuleNames({
+      available: {
+        audit: "Audit trail",
+        auth: "Auth",
+        history: "History",
+        proxysql: "ProxySQL",
+      },
+      items: [
+        mod({ name: "diff", wanted: true }),
+        mod({ name: "masking", wanted: false }),
+        mod({ name: "audit", wanted: true }),
+      ],
+    });
+    expect(names).toEqual(["audit", "auth", "diff", "history", "masking", "proxysql"]);
+  });
+});
+
+describe("LicenseCard", () => {
+  it("有償モジュールの試用説明文を従来のまま表示する", () => {
+    const html = renderToStaticMarkup(<LicenseCard current={{ configured: false }} paid={["audit", "auth", "history"]} onApplied={noop} />);
+    expect(html).toContain("Paid modules (audit, auth, history) work for 30 days without a key, then only with a license key that covers them. Free modules need none.");
+    expect(html).toContain("No license key. The 30-day trial begins when the first paid module is enabled.");
+  });
+});
+
+describe("ModuleRow の Beta バッジ", () => {
+  it("beta=true のとき英語で Beta、日本語で ベータ のバッジを表示し、false では表示しない", () => {
+    const off = renderToStaticMarkup(<ModuleRow name="audit" state={mod({ wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(off).not.toContain("beta-badge");
+    expect(off).not.toContain(">Beta<");
+
+    const en = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={mod({ name: "diff", beta: true, wanted: false })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(en).toContain("beta-badge");
+    expect(en).toContain(">Beta</span>");
+
+    setLanguage("ja");
+    const ja = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={undefined} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(ja).toContain(">ベータ</span>");
+  });
+
+  it("isBetaModule は state.beta と beta_available の両方から判定する", () => {
+    expect(isBetaModule("diff", undefined, ["diff"])).toBe(true);
+    expect(isBetaModule("diff", mod({ name: "diff", beta: true }), undefined)).toBe(true);
+    expect(isBetaModule("audit", mod({ name: "audit" }), ["diff"])).toBe(false);
+    expect(isBetaModule("audit", undefined, ["diff"])).toBe(false);
   });
 });

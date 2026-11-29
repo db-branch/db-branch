@@ -3,7 +3,9 @@ package domain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -41,7 +43,84 @@ const (
 	runtimeModulePrefix  = "rt-"
 	// maxRuntimeEngine keeps "db-branch-rt-<engine>" a valid login name (32 characters).
 	maxRuntimeEngine = 19
+
+	// ModulesListedSetting is the core setting key controlling which APT
+	// modules appear in the console and GET /v1/modules available list.
+	ModulesListedSetting = "modules.listed"
+	// DefaultListedModulesSetting is the default value of ModulesListedSetting.
+	DefaultListedModulesSetting = "audit,auth,history,proxysql"
 )
+
+var (
+	defaultListedModules = strings.Split(DefaultListedModulesSetting, ",")
+	defaultListedSet     = func() map[string]bool {
+		m := make(map[string]bool, len(defaultListedModules))
+		for _, name := range defaultListedModules {
+			m[name] = true
+		}
+		return m
+	}()
+)
+
+// DefaultListedModules returns the module names listed by default in the
+// console and module availability list.
+func DefaultListedModules() []string {
+	return slices.Clone(defaultListedModules)
+}
+
+// IsBetaModule reports whether name is outside the default listed modules.
+func IsBetaModule(name string) bool {
+	return !defaultListedSet[name]
+}
+
+func parseListedModules(raw string) (all bool, names map[string]bool, err error) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil, errors.New("must be '*' or a comma-separated list of module names")
+	}
+	names = map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			return false, nil, errors.New("must not contain empty module names")
+		}
+		if tok == "*" {
+			all = true
+			continue
+		}
+		if ValidModuleName(tok) != nil {
+			return false, nil, fmt.Errorf("invalid module name %q", tok)
+		}
+		names[tok] = true
+	}
+	return all, names, nil
+}
+
+// ValidateListedModules validates the modules.listed setting value: "*" or a
+// comma-separated list of valid module names.
+func ValidateListedModules(raw string) error {
+	_, _, err := parseListedModules(raw)
+	return err
+}
+
+// FilterListedModules returns a copy of available restricted to the modules
+// permitted by listed (falling back to DefaultListedModulesSetting when listed
+// is empty).
+func FilterListedModules(available map[string]string, listed string) map[string]string {
+	if strings.TrimSpace(listed) == "" {
+		listed = DefaultListedModulesSetting
+	}
+	out := make(map[string]string)
+	all, names, err := parseListedModules(listed)
+	if err != nil {
+		return out
+	}
+	for name, desc := range available {
+		if all || names[name] {
+			out[name] = desc
+		}
+	}
+	return out
+}
 
 // IsRuntime reports whether the module is a database engine.
 func (m ModuleSpec) IsRuntime() bool { return m.Kind == ModuleKindRuntime }

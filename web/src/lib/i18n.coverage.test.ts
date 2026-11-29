@@ -157,6 +157,7 @@ const JAPANESE_SHORT = new Set([
   "installing",
   "Paused",
   "line {line}",
+  "Beta",
 ]);
 
 function isShort(text: string): boolean {

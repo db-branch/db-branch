@@ -9,12 +9,23 @@ import { useLive } from "../lib/live";
 import { t } from "../lib/i18n";
 import { moduleLabel, planLabel } from "../lib/modules";
 
+// visibleModuleNames combines the listed repository modules with every module
+// already recorded on the cluster (enabled, disabled, or removing).
+export function visibleModuleNames(modules?: { items: ModuleState[]; available: Record<string, string> }): string[] {
+  const available = modules?.available ?? {};
+  return Array.from(new Set([...Object.keys(available), ...(modules?.items ?? []).map((m) => m.name)])).sort();
+}
+
+export function isBetaModule(name: string, state?: ModuleState, betaAvailable?: string[]): boolean {
+  return Boolean(state?.beta || betaAvailable?.includes(name));
+}
+
 // Modules: /admin/modules is the overview (licence, and every module in the
 // package repositories with Enable/Disable); /admin/modules/<name> is one
 // enabled module's detail with its settings. Its pages are in the sidebar.
 export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: string) => void }) {
   const { data: scopes, error } = useLive(api.settings, ["setting", "module"]);
-  const { data: modules, error: modError, reload: reloadModules } = useLive(api.modules, ["module", "node"]);
+  const { data: modules, error: modError, reload: reloadModules } = useLive(api.modules, ["module", "node", "setting"]);
   const { data: lic, reload: reloadLicense } = useLive(api.license, ["setting", "module"]);
   const [actionError, setActionError] = useState<unknown>(null);
   const [forgetting, setForgetting] = useState<string | null>(null);
@@ -30,7 +41,7 @@ export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: strin
 
   const covered = (n: string) => !!lic?.report && (lic.report.all || lic.report.license.modules.includes(n)) && ["valid", "grace"].includes(lic.report.state);
   const available = modules?.available ?? {};
-  const names = Array.from(new Set([...Object.keys(available), ...(modules?.items ?? []).map((m) => m.name)])).sort();
+  const names = visibleModuleNames(modules);
   const row = (n: string, detail: boolean) => {
     const state = modules?.items.find((m) => m.name === n);
     return (
@@ -39,6 +50,7 @@ export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: strin
         name={n}
         description={available[n]}
         state={state}
+        beta={isBetaModule(n, state, modules?.beta_available)}
         licensed={covered(n)}
         licenseAll={!!lic?.report?.all}
         trial={!!lic?.report?.trial}
@@ -115,6 +127,7 @@ export function ForgetModuleDialog({ name, onCancel, onConfirm }: { name: string
 export function ModuleRow({
   name,
   description,
+  beta,
   licensed,
   licenseAll,
   trial,
@@ -127,6 +140,7 @@ export function ModuleRow({
 }: {
   name: string;
   description?: string;
+  beta?: boolean;
   licensed: boolean;
   // licenseAll: the licence covers every module (a wildcard), so "covered" says nothing about this one being paid.
   licenseAll?: boolean;
@@ -146,6 +160,7 @@ export function ModuleRow({
     <article className={`module ${on ? "" : "module-off"}`}>
       <header className="module-head">
         <span className="mono strong">{name}</span>
+        {beta && <span className="beta-badge">{t("Beta")}</span>}
         {(state?.requires_license || (licensed && !trial && !licenseAll)) && (
           <a
             href="/admin/modules#license"
@@ -201,7 +216,7 @@ export function ModuleRow({
 
 // LicenseCard is where paid modules are unlocked: paste the key, Verify;
 // a good key is saved and the modules it covers are enabled on every node.
-function LicenseCard({ current, paid, onApplied }: { current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal }; paid: string[]; onApplied: () => void }) {
+export function LicenseCard({ current, paid, onApplied }: { current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal }; paid: string[]; onApplied: () => void }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);

@@ -41,7 +41,19 @@ func (f *fakeApt) Candidate(_ context.Context, pkg string) (string, error) {
 	return f.candidates[pkg], f.fail("candidate")
 }
 func (f *fakeApt) Search(_ context.Context, prefix string) (map[string]string, error) {
-	return map[string]string{"db-branch-proxysql": "ProxySQL routing", "db-branch-Bad": "x", "db-branch-audit": "Audit trail"}, f.fail("search")
+	return map[string]string{
+		"db-branch-proxysql":        "ProxySQL routing",
+		"db-branch-Bad":             "x",
+		"db-branch-audit":           "Audit trail",
+		"db-branch-auth":            "Authentication",
+		"db-branch-history":         "Branch history",
+		"db-branch-anon":            "Anonymize",
+		"db-branch-diff":            "Branch diff",
+		"db-branch-fsx":             "FSx storage",
+		"db-branch-greenmask":       "Greenmask",
+		"db-branch-greenmask-mysql": "Greenmask MySQL",
+		"db-branch-masking":         "Masking",
+	}, f.fail("search")
 }
 func (f *fakeApt) Install(_ context.Context, pkg, v string) error {
 	f.ran = append(f.ran, "install "+pkg+"="+v)
@@ -184,12 +196,63 @@ func Test記録を読めなければエラー(t *testing.T) {
 func TestAvailable_リポジトリにあるモジュールを説明つきで返す(t *testing.T) {
 	s, apt := newService(t)
 	got, err := s.Available(ctx)
-	if err != nil || len(got) != 2 || got["audit"] != "Audit trail" {
+	if err != nil || len(got) != 10 || got["audit"] != "Audit trail" || got["diff"] != "Branch diff" {
 		t.Errorf("Available = %v %v", got, err)
 	}
 	apt.failOn = "search"
 	if _, err := s.Available(ctx); err == nil {
 		t.Error("want error")
+	}
+}
+
+func TestListedAvailable_既定_設定変更_ワイルドカードで絞り込み一覧外も名前指定InstallとListできる(t *testing.T) {
+	s, apt := newService(t)
+	apt.candidates["db-branch-diff"] = "0.2.0"
+
+	// Default: only audit, auth, history, proxysql.
+	got, err := s.ListedAvailable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got["audit"] == "" || got["auth"] == "" || got["history"] == "" || got["proxysql"] == "" {
+		t.Errorf("default ListedAvailable = %v", got)
+	}
+	for _, hidden := range []string{"anon", "diff", "fsx", "greenmask", "greenmask-mysql", "masking"} {
+		if _, ok := got[hidden]; ok {
+			t.Errorf("hidden module %q appeared in default ListedAvailable", hidden)
+		}
+	}
+
+	// Custom modules.listed setting expands or changes the list.
+	listed := "audit, diff"
+	s.Listed = func(context.Context) string { return listed }
+	got, err = s.ListedAvailable(ctx)
+	if err != nil || len(got) != 2 || got["audit"] == "" || got["diff"] == "" {
+		t.Errorf("custom ListedAvailable = %v %v", got, err)
+	}
+
+	// "*" shows every valid module offered by APT.
+	listed = "*"
+	got, err = s.ListedAvailable(ctx)
+	if err != nil || len(got) != 10 || got["masking"] == "" {
+		t.Errorf("wildcard ListedAvailable = %v %v", got, err)
+	}
+
+	// Search error propagates.
+	apt.failOn = "search"
+	if _, err := s.ListedAvailable(ctx); err == nil {
+		t.Error("want error when search fails")
+	}
+	apt.failOn = ""
+
+	// Even when hidden from ListedAvailable, Install and List keep working for any module.
+	listed = "audit,auth,history,proxysql"
+	if m, err := s.Install(ctx, "diff", ""); err != nil || !m.Wanted || m.Name != "diff" {
+		t.Fatalf("Install unlisted module = %+v %v", m, err)
+	}
+	list, err := s.List(ctx)
+	if err != nil || len(list) != 1 || list[0].Name != "diff" {
+		t.Errorf("List after installing unlisted module = %+v %v", list, err)
 	}
 }
 

@@ -17,8 +17,9 @@ type Modules interface {
 	Remove(ctx context.Context, name string) error
 	Forget(ctx context.Context, name string) error
 	List(ctx context.Context) ([]domain.ModuleSpec, error)
-	// Available lists modules the APT repositories offer, with descriptions.
-	Available(ctx context.Context) (map[string]string, error)
+	// ListedAvailable lists modules offered by the APT repositories filtered by
+	// the modules.listed setting, with descriptions.
+	ListedAvailable(ctx context.Context) (map[string]string, error)
 }
 
 // moduleExempt actions work while modules are pending, so a node can be
@@ -54,6 +55,8 @@ type moduleJSON struct {
 	Nodes  []moduleNodeJSON `json:"nodes"`
 	// RequiresLicense: the module works only under a licence key.
 	RequiresLicense bool `json:"requires_license"`
+	// Beta: true when the module is outside the default listed set.
+	Beta bool `json:"beta,omitempty"`
 }
 
 // loadedModules maps node -> module -> version from heartbeats (or this
@@ -111,19 +114,39 @@ func (s *Server) listModules(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(nodes)
 	out := make([]moduleJSON, 0, len(specs))
 	for _, m := range specs {
-		v := moduleJSON{Name: m.Name, Version: m.Version, Wanted: m.Wanted, Kind: m.Kind, Source: m.Source, Nodes: []moduleNodeJSON{}, RequiresLicense: slices.Contains(s.PaidModules, m.Name)}
+		v := moduleJSON{
+			Name:            m.Name,
+			Version:         m.Version,
+			Wanted:          m.Wanted,
+			Kind:            m.Kind,
+			Source:          m.Source,
+			Nodes:           []moduleNodeJSON{},
+			RequiresLicense: slices.Contains(s.PaidModules, m.Name),
+			Beta:            domain.IsBetaModule(m.Name),
+		}
 		for _, n := range nodes {
 			got := loaded[n][m.Name]
 			v.Nodes = append(v.Nodes, moduleNodeJSON{Node: n, Loaded: got, Current: got != "" && got == m.Version, Problem: problems[n][m.Name]})
 		}
 		out = append(out, v)
 	}
-	// What the repositories offer; without them (offline), just what is recorded.
-	available, err := s.ModuleAdmin.Available(r.Context())
+	// What the repositories offer (filtered by modules.listed); without them (offline), just what is recorded.
+	available, err := s.ModuleAdmin.ListedAvailable(r.Context())
 	if err != nil {
 		available = map[string]string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "next_cursor": nil, "available": available})
+	var betaAvailable []string
+	for name := range available {
+		if domain.IsBetaModule(name) {
+			betaAvailable = append(betaAvailable, name)
+		}
+	}
+	sort.Strings(betaAvailable)
+	resp := map[string]any{"items": out, "next_cursor": nil, "available": available}
+	if len(betaAvailable) > 0 {
+		resp["beta_available"] = betaAvailable
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) installModule(w http.ResponseWriter, r *http.Request) {

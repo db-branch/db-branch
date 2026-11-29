@@ -12,12 +12,16 @@ import (
 
 type fakeModules struct {
 	specs     []domain.ModuleSpec
+	available map[string]string
 	err       error
 	forgetErr error
 	availErr  error
 }
 
-func (f *fakeModules) Available(context.Context) (map[string]string, error) {
+func (f *fakeModules) ListedAvailable(context.Context) (map[string]string, error) {
+	if f.available != nil {
+		return f.available, f.availErr
+	}
 	return map[string]string{"proxysql": "ProxySQL routing", "audit": "Audit trail"}, f.availErr
 }
 
@@ -230,5 +234,101 @@ func TestModules_忘却APIのステータスコードと認可と監査(t *testi
 	f.srv.ModuleAdmin = nil
 	if resp, body := f.do(t, "POST", "/v1/modules/audit/forget", nil); resp.StatusCode != 503 || errCode(body) != "not_initialized" {
 		t.Errorf("without admin: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestModules_一覧外モジュールはavailableから隠れるが記録済みitemsと名前指定installは維持される(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.status = httpapi.ClusterStatus{Mode: "single", Nodes: []httpapi.NodeStatus{{Name: "n1", Modules: []string{"diff 0.2.0"}}}}
+	mods := &fakeModules{
+		available: domain.FilterListedModules(map[string]string{
+			"audit":    "Audit trail",
+			"auth":     "Auth",
+			"history":  "History",
+			"proxysql": "ProxySQL",
+			"diff":     "Branch diff",
+			"masking":  "Masking",
+		}, ""),
+		specs: []domain.ModuleSpec{
+			{Name: "diff", Version: "0.2.0", Wanted: true},
+			{Name: "masking", Version: "0.1.0", Wanted: false},
+		},
+	}
+	f.srv.ModuleAdmin = mods
+
+	resp, body := f.do(t, "GET", "/v1/modules", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /v1/modules = %d", resp.StatusCode)
+	}
+	avail := body["available"].(map[string]any)
+	if _, ok := avail["diff"]; ok {
+		t.Errorf("diff should be hidden from available: %v", avail)
+	}
+	if _, ok := avail["masking"]; ok {
+		t.Errorf("masking should be hidden from available: %v", avail)
+	}
+	if len(avail) != 4 {
+		t.Errorf("available len = %d, want 4 (%v)", len(avail), avail)
+	}
+
+	// Recorded/installed unlisted modules remain in items (both wanted and removed).
+	items := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v, want 2 recorded modules", items)
+	}
+
+	// Installing an unlisted module by name still works.
+	resp, body = f.do(t, "POST", "/v1/modules", map[string]any{"name": "anon"})
+	if resp.StatusCode != 200 || body["name"] != "anon" || body["wanted"] != true {
+		t.Errorf("install unlisted = %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestModules_既定4つ以外はbetaとbeta_availableを返す(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.status = httpapi.ClusterStatus{Mode: "single", Nodes: []httpapi.NodeStatus{{Name: "n1"}}}
+	mods := &fakeModules{
+		available: map[string]string{
+			"audit":    "Audit trail",
+			"auth":     "Auth",
+			"diff":     "Branch diff",
+			"anon":     "Anonymize",
+			"proxysql": "ProxySQL",
+		},
+		specs: []domain.ModuleSpec{
+			{Name: "audit", Version: "1.0", Wanted: true},
+			{Name: "diff", Version: "0.2.0", Wanted: true},
+			{Name: "masking", Version: "0.1.0", Wanted: false},
+		},
+	}
+	f.srv.ModuleAdmin = mods
+
+	resp, body := f.do(t, "GET", "/v1/modules", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /v1/modules = %d", resp.StatusCode)
+	}
+	items := body["items"].([]any)
+	byName := map[string]map[string]any{}
+	for _, it := range items {
+		m := it.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	if _, has := byName["audit"]["beta"]; has {
+		t.Errorf("default module audit must not have beta=true: %v", byName["audit"])
+	}
+	if byName["diff"]["beta"] != true || byName["masking"]["beta"] != true {
+		t.Errorf("non-default items must have beta=true: diff=%v masking=%v", byName["diff"], byName["masking"])
+	}
+	gotBetaAvail, _ := body["beta_available"].([]any)
+	if len(gotBetaAvail) != 2 || gotBetaAvail[0] != "anon" || gotBetaAvail[1] != "diff" {
+		t.Errorf("beta_available = %v, want [anon diff]", body["beta_available"])
+	}
+
+	// When only default modules are in available and items, beta_available is omitted.
+	mods.available = map[string]string{"audit": "Audit", "proxysql": "ProxySQL"}
+	mods.specs = []domain.ModuleSpec{{Name: "audit", Version: "1.0", Wanted: true}}
+	_, body = f.do(t, "GET", "/v1/modules", nil)
+	if _, has := body["beta_available"]; has {
+		t.Errorf("beta_available should be omitted when none are beta: %v", body["beta_available"])
 	}
 }

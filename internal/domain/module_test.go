@@ -38,3 +38,88 @@ func TestProtocolModuleForget_プロトコル22が予約されている(t *testi
 		DeleteModule(context.Context, string) error
 	} = (domain.ModuleStore)(nil)
 }
+
+func TestDefaultListedModules_既定はaudit_auth_history_proxysql(t *testing.T) {
+	got := domain.DefaultListedModules()
+	want := []string{"audit", "auth", "history", "proxysql"}
+	if len(got) != len(want) {
+		t.Fatalf("DefaultListedModules() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("DefaultListedModules()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if domain.DefaultListedModulesSetting != "audit,auth,history,proxysql" {
+		t.Errorf("DefaultListedModulesSetting = %q", domain.DefaultListedModulesSetting)
+	}
+}
+
+func TestValidateListedModules_カンマ区切りのモジュール名とアスタリスクだけを許す(t *testing.T) {
+	for _, ok := range []string{"*", "audit", "audit, auth, history, proxysql", "audit,diff", " * "} {
+		if err := domain.ValidateListedModules(ok); err != nil {
+			t.Errorf("ValidateListedModules(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "   ", "audit,", ",audit", "audit,,auth", "Bad", "rt-clickhouse", "audit,Bad"} {
+		if err := domain.ValidateListedModules(bad); err == nil {
+			t.Errorf("ValidateListedModules(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestFilterListedModules_既定_変更_アスタリスクで絞り込む(t *testing.T) {
+	avail := map[string]string{
+		"anon":            "Anonymize",
+		"audit":           "Audit trail",
+		"auth":            "Auth",
+		"diff":            "Diff",
+		"fsx":             "FSx",
+		"greenmask":       "Greenmask",
+		"greenmask-mysql": "Greenmask MySQL",
+		"history":         "History",
+		"masking":         "Masking",
+		"proxysql":        "ProxySQL",
+	}
+
+	// Empty setting falls back to the default 4 modules.
+	def := domain.FilterListedModules(avail, "")
+	if len(def) != 4 || def["audit"] == "" || def["auth"] == "" || def["history"] == "" || def["proxysql"] == "" || def["diff"] != "" || def["anon"] != "" {
+		t.Errorf("default filter = %v", def)
+	}
+
+	// Custom list (with spaces around commas).
+	custom := domain.FilterListedModules(avail, "audit, diff")
+	if len(custom) != 2 || custom["audit"] != "Audit trail" || custom["diff"] != "Diff" {
+		t.Errorf("custom filter = %v", custom)
+	}
+
+	// Wildcard returns all available modules.
+	all := domain.FilterListedModules(avail, "*")
+	if len(all) != len(avail) {
+		t.Errorf("wildcard len = %d, want %d", len(all), len(avail))
+	}
+	// Returned map is a fresh copy, not aliasing avail.
+	all["diff"] = "mutated"
+	if avail["diff"] != "Diff" {
+		t.Errorf("FilterListedModules mutated input map")
+	}
+
+	// Unparseable stored setting safely returns empty map instead of panicking.
+	if empty := domain.FilterListedModules(avail, ",,,"); len(empty) != 0 {
+		t.Errorf("broken setting = %v, want empty", empty)
+	}
+}
+
+func TestIsBetaModule_既定4つ以外はベータと判定する(t *testing.T) {
+	for _, stable := range domain.DefaultListedModules() {
+		if domain.IsBetaModule(stable) {
+			t.Errorf("IsBetaModule(%q) = true, want false", stable)
+		}
+	}
+	for _, beta := range []string{"anon", "diff", "fsx", "greenmask", "greenmask-mysql", "masking", "rt-clickhouse"} {
+		if !domain.IsBetaModule(beta) {
+			t.Errorf("IsBetaModule(%q) = false, want true", beta)
+		}
+	}
+}

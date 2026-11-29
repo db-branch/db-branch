@@ -96,6 +96,8 @@ func coreSettings(cfg config.Config) []ext.Setting {
 			Help: "Delete a base's older snapshots once a newer one exists and no branch uses them."},
 		{Key: "cluster.join_token_ttl", Label: "Join token TTL", Type: "duration", Default: clusterpki.DefaultJoinTokenTTL.String(),
 			Help: "How long a single-use cluster join token stays valid before expiring, e.g. 24h."},
+		{Key: domain.ModulesListedSetting, Label: "Listed modules", Type: "string", Default: domain.DefaultListedModulesSetting,
+			Help: "Comma-separated module names shown on the Modules page, or * for every module offered by the package repositories. Installed or recorded modules are always shown, and CLI commands still accept any module name. Empty restores the default."},
 	}
 }
 
@@ -125,8 +127,9 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			"branch.max_per_user":    settings.NonNegativeInt,
 			"backup.dir":             backupdir.ValidatePath,
 			"notify.slack_url":       checkNotifyURL,
-			"notify.webhook_url":     checkNotifyURL,
-			"cluster.join_token_ttl": positiveDuration,
+			"notify.webhook_url":        checkNotifyURL,
+			"cluster.join_token_ttl":    positiveDuration,
+			domain.ModulesListedSetting: domain.ValidateListedModules,
 		}}
 	if st, ok := svc.Store.(domain.SettingsStore); ok {
 		set.Store = st
@@ -281,7 +284,18 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if !ok {
 		return func() {}
 	}
-	mgr := &module.Service{Store: store, Packages: apt.Packages{Run: execx.Runner{}}, Rolled: rolled, Busy: rolling}
+	mgr := &module.Service{
+		Store:    store,
+		Packages: apt.Packages{Run: execx.Runner{}},
+		Rolled:   rolled,
+		Busy:     rolling,
+		Listed: func(ctx context.Context) string {
+			if v, err := set.Values(ctx, settings.CoreScope); err == nil {
+				return v[domain.ModulesListedSetting]
+			}
+			return domain.DefaultListedModulesSetting
+		},
+	}
 	if ns, ok := svc.Store.(domain.NodeStore); ok {
 		mgr.Nodes = ns.ListNodes // runtime modules wait until every node knows them
 	}
