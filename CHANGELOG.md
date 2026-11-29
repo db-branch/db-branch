@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Clarify cluster update wording (`UPD-WORDING`)**: verified on the live cluster that rolling updates (`db-branch update apply`) and package upgrades restart only `db-branch.service` while `db-branch-mysqld@*`, `db-branch-postgres@*`, `db-branch-rt@*`, and `proxysql.service` keep running without dropping direct or ProxySQL connections; updated the Settings → Updates confirmation and hint text (`en`/`ja`), CLI `update apply` output, `docs/updates.md`, and `api/openapi.yaml` to state that database servers keep running and only the updating node's API and console are briefly unavailable.
+
 ## [0.4.3] - 2026-11-29
 
 The console's module list shows only the generally available modules (`audit`, `auth`, `history`, `proxysql`); others are marked beta.

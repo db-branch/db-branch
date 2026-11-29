@@ -976,7 +976,7 @@ func TestUpdateコマンド_確認と状態と開始と取り消し(t *testing.T
 	if code, out, _ := runAPI(t, api, "update", "status", "-o", "json"); code != 0 || !strings.Contains(out, `"latest_minor": "1.2.0"`) {
 		t.Errorf("json: %d %s", code, out)
 	}
-	if code, out, _ := runAPI(t, api, "update", "apply", "1.2.0"); code != 0 || !strings.Contains(out, "1.2.0 started") || api.bodies["POST /v1/updates"].(map[string]any)["target"] != "1.2.0" {
+	if code, out, _ := runAPI(t, api, "update", "apply", "1.2.0"); code != 0 || !strings.Contains(out, "1.2.0 started") || !strings.Contains(out, "database servers keep running") || api.bodies["POST /v1/updates"].(map[string]any)["target"] != "1.2.0" {
 		t.Errorf("apply: %d %s %v", code, out, api.bodies)
 	}
 	if code, _, _ := runAPI(t, api, "update", "cancel"); code != 0 {

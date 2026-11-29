@@ -181,7 +181,7 @@ tags:
     description: Paid modules work for 30 days without a key, then only under a license key. Keys of a subscription renew online through the cluster leader.
   - name: updates
     x-displayName: Cluster updates
-    description: Rolling updates of every node to a newer minor or patch version, followers first and the leader last. It stops at the first failed node and does not roll back.
+    description: Rolling updates of every node to a newer minor or patch version, followers first and the leader last. Each node restarts only its agent while running database servers keep running (the node's API and console are briefly unavailable). It stops at the first failed node and does not roll back.
   - name: backups
     x-displayName: Backups
     description: Backups of the cluster state (settings, tokens, modules, route users, runtimes, the admin password), not of the data of bases. The files contain secrets.
@@ -3381,7 +3381,7 @@ paths:
       x-dbb-action: update.apply
       x-dbb-token-scopes: [full]
       description: |-
-        Starts a rollout to `target`. Answers `202` with the rollout. It stops at the first failed node and does not roll back. Major updates from 1.x onward (and 0.x to 2.x) are updated by hand.
+        Starts a rollout to `target`. Each node restarts only its agent while running database servers keep running (the node's API and console are briefly unavailable). Answers `202` with the rollout. It stops at the first failed node and does not roll back. Major updates from 1.x onward (and 0.x to 2.x) are updated by hand.
 
         **Action:** `update.apply`. Needs a console session of an admin, the local socket, or a `full` token.
       requestBody:
