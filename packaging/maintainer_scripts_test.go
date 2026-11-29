@@ -626,3 +626,23 @@ func TestPostinst_dpkgトリガーで同一トランザクションの再起動�
 		}
 	})
 }
+
+// Upgrading several module packages at once restarts the agent from each
+// package's maintainer script (0.1.4 modules do it in postrm upgrade and
+// postinst), which can exceed systemd's default start limit (5 starts in
+// 10 s) and leave the agent stopped. The unit must not rate-limit starts; a
+// crash loop is still slowed by RestartSec.
+func TestAgentUnit_起動回数の制限で更新中に止まらない(t *testing.T) {
+	b, err := os.ReadFile("db-branch.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(b)
+	section := unit[:strings.Index(unit, "[Service]")]
+	if !strings.Contains(section, "\nStartLimitIntervalSec=0\n") {
+		t.Errorf("[Unit] of db-branch.service must set StartLimitIntervalSec=0:\n%s", section)
+	}
+	if !strings.Contains(unit, "\nRestartSec=5s\n") {
+		t.Errorf("db-branch.service must keep RestartSec=5s so a crash loop stays slow")
+	}
+}
