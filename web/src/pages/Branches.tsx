@@ -39,7 +39,7 @@ export function Branches() {
       <header className="page-head">
         <h1>{t("Branches")}</h1>
         {can("branch.create") && (
-          <button className="primary" onClick={() => setCreating(true)} disabled={ready.length === 0} title={ready.length === 0 ? t("Create a base first") : undefined}>
+          <button className="primary" data-tour="new-branch" onClick={() => setCreating(true)} disabled={ready.length === 0} title={ready.length === 0 ? t("Create a base first") : undefined}>
             <Icon name="plus" /> Branch
           </button>
         )}
@@ -48,7 +48,7 @@ export function Branches() {
       {branches && branches.length === 0 && (
         <Empty
           line={ready.length === 0 ? t("No bases yet.") : t("No branches.")}
-          action={ready.length > 0 && can("branch.create") && <button onClick={() => setCreating(true)}>{t("Create a branch")}</button>}
+          action={ready.length > 0 && can("branch.create") && <button data-tour="new-branch" onClick={() => setCreating(true)}>{t("Create a branch")}</button>}
         />
       )}
       {branches && branches.length > 0 && (
@@ -202,6 +202,9 @@ function CreateBranch({ bases, onClose }: { bases: Base[]; onClose: () => void }
     setBusy(true);
     try {
       await api.createBranch({ name, base, ttl: (custom !== null ? customTTL : ttl) || undefined, init_sql: sql || undefined, owner: owner.trim() || undefined, access });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("dbb:tour-branch-created", { detail: { name } }));
+      }
       onClose();
     } catch (err) {
       setError(err);
@@ -278,7 +281,7 @@ function CreateBranch({ bases, onClose }: { bases: Base[]; onClose: () => void }
         )}
         <ErrorLine error={error} />
         <div className="form-actions">
-          <button className="primary" disabled={busy || !name || !base || (custom !== null && !customTTL)}>
+          <button className="primary" data-tour="create-branch-submit" disabled={busy || !name || !base || (custom !== null && !customTTL)}>
             {t("Create")}
           </button>
         </div>

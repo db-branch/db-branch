@@ -373,6 +373,8 @@ export type Session = {
   // must_change_password: signed in with an initial password; set a new one first.
   must_change_password?: boolean;
   language?: string;
+  admin_tour_seen?: boolean;
+  tour_seen?: boolean;
   // branch_prefix is put in front of the branch names this user types on the
   // user page ("" for admins). The server adds it; the page only shows it.
   branch_prefix?: string;
@@ -453,8 +455,10 @@ export const api = {
   revokeToken: (id: string) => call<void>("DELETE", `/v1/tokens/${id}`),
   backups: (node?: string) => call<{ node: string; items: BackupFile[] }>("GET", `/v1/backups${node ? `?node=${encodeURIComponent(node)}` : ""}`),
   takeBackup: (node?: string) => call<BackupFile>("POST", `/v1/backups${node ? `?node=${encodeURIComponent(node)}` : ""}`),
-  preferences: () => call<{ language: string; languages: string[] }>("GET", "/v1/account/preferences"),
+  preferences: () => call<{ language: string; languages: string[]; admin_tour_seen?: boolean; tour_seen?: boolean }>("GET", "/v1/account/preferences"),
   setLanguage: (language: string) => call<{ language: string }>("PUT", "/v1/account/preferences", { language }),
+  setPreferences: (p: { language?: string; admin_tour_seen?: boolean; tour_seen?: boolean }) =>
+    call<{ language?: string; admin_tour_seen?: boolean; tour_seen?: boolean }>("PUT", "/v1/account/preferences", p),
   myTokens: () => call<{ items: APIToken[] }>("GET", "/v1/account/tokens").then((r) => r.items),
   createMyToken: (t: { name: string; ttl?: string }) => call<APIToken>("POST", "/v1/account/tokens", t),
   revokeMyToken: (id: string) => call<void>("DELETE", `/v1/account/tokens/${id}`),
@@ -515,6 +519,7 @@ export const api = {
 
   bases: () => call<{ items: Base[] }>("GET", "/v1/bases").then((r) => r.items),
   createBase: (b: { name: string; runtime: string; dump?: string; node?: string; description?: string; replica_nodes?: string[] | null }) => call<Operation>("POST", "/v1/bases", b),
+  createSampleBase: (b: { engine?: string; name?: string; node?: string; replica_nodes?: string[] | null }) => call<Operation>("POST", "/v1/bases/sample", b),
   deleteBase: (name: string) => call<Operation>("DELETE", `/v1/bases/${name}`),
   snapshotBase: (name: string) => call<Operation>("POST", `/v1/bases/${name}/snapshots`),
   describeBase: (name: string, description: string) => call<Base>("PATCH", `/v1/bases/${name}`, { description }),

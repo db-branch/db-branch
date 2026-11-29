@@ -85,6 +85,7 @@ def Endpoint.toString : Endpoint → String
   | .baseGet                => "base_get"
   | .basePublic             => "base_public"
   | .baseCreate             => "base_create"
+  | .baseSample             => "base_sample"
   | .baseDescribe           => "base_describe"
   | .baseReplicas           => "base_replicas"
   | .basePatchAnonymous     => "base_patch_anonymous"
@@ -173,7 +174,7 @@ def allEndpoints : List Endpoint :=
   , .branchReset, .branchDelete, .branchExtend, .branchPause, .branchResume
   , .branchCheckpointRead, .branchCheckpointCreate, .branchCheckpointDelete
   , .branchRestore, .branchUpgrade, .branchFork, .branchMerge, .branchRecreate
-  , .baseList, .baseGet, .basePublic, .baseCreate, .baseDescribe, .baseReplicas
+  , .baseList, .baseGet, .basePublic, .baseCreate, .baseSample, .baseDescribe, .baseReplicas
   , .basePatchAnonymous, .baseDelete, .baseSnapshot, .baseMask, .baseStart, .baseStop
   , .baseSQL, .baseLoadPath, .baseLoadUpload, .baseRefreshRead, .baseRefreshWrite
   , .baseRefreshDelete, .baseRefreshRun, .uploadCreate, .uploadRoom

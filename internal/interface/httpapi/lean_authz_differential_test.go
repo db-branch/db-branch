@@ -555,6 +555,8 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodGet, "/v1/public/bases", nil
 	case "base_create":
 		return http.MethodPost, "/v1/bases", map[string]any{}
+	case "base_sample":
+		return http.MethodPost, "/v1/bases/sample", map[string]any{"name": "prod"}
 	case "base_describe":
 		return http.MethodPatch, "/v1/bases/prod", map[string]any{"description": "d"}
 	case "base_replicas":

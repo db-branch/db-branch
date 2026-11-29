@@ -89,6 +89,7 @@ inductive Endpoint where
   | baseGet
   | basePublic
   | baseCreate
+  | baseSample
   | baseDescribe
   | baseReplicas
   | basePatchAnonymous

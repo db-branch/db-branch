@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -300,6 +302,153 @@ func (s *Server) createBase(w http.ResponseWriter, r *http.Request, svc Branches
 			s.publishBase(ctx, svc, n)
 			return err
 		})
+}
+
+func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Branches) {
+	var in struct {
+		Engine       string    `json:"engine"`
+		Name         string    `json:"name"`
+		Node         string    `json:"node"`
+		ReplicaNodes *[]string `json:"replica_nodes"`
+	}
+	if r.Body != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+			return
+		}
+	}
+	if s.remote(in.Node) {
+		body, _ := json.Marshal(in)
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		s.forward(w, r, in.Node)
+		return
+	}
+	engStr := in.Engine
+	if engStr == "" {
+		engStr = string(domain.MySQL)
+	}
+	eng := domain.Engine(engStr)
+	sqlText, ok := domain.SampleSQL(eng)
+	if !ok {
+		if _, known := domain.DefaultRuntimes.Spec(eng); known {
+			fail(w, fmt.Errorf("sample base is not supported for engine %s: %w", eng, domain.ErrUnsupportedEngine))
+		} else {
+			fail(w, fmt.Errorf("%w: sample base supports mysql and postgres", domain.ErrInvalidRuntime))
+		}
+		return
+	}
+	nameStr := in.Name
+	if nameStr == "" {
+		nameStr = domain.SampleBaseName
+	}
+	n, err := domain.ParseName(nameStr)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if _, err := svc.GetBase(r.Context(), n); err == nil {
+		fail(w, fmt.Errorf("base %s: %w", n, domain.ErrAlreadyExists))
+		return
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		fail(w, err)
+		return
+	}
+	if s.Runtimes == nil {
+		writeError(w, http.StatusServiceUnavailable, "not_initialized", "runtimes are not available on this node")
+		return
+	}
+	ref, needInstall, err := s.resolveSampleRuntime(r.Context(), eng)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	s.accepted(w, r, "base.create", operation.Target{Resource: "base", Name: n.String()},
+		func(ctx context.Context, report func(string)) error {
+			if needInstall {
+				report("downloading")
+				if err := s.Runtimes.Install(ctx, ref); err != nil && !errors.Is(err, domain.ErrRuntimeInstalled) {
+					return err
+				}
+				if s.Cluster != nil {
+					if err := s.Cluster.AddRuntime(ctx, ref); err != nil {
+						return err
+					}
+				}
+				if s.Bus != nil {
+					s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
+				}
+				s.runtimesChanged()
+			}
+			tmp, err := os.CreateTemp("", "db-branch-sample-*.sql")
+			if err != nil {
+				return err
+			}
+			tmpPath := tmp.Name()
+			defer os.Remove(tmpPath)
+			if _, err := io.WriteString(tmp, sqlText); err != nil {
+				_ = tmp.Close()
+				return err
+			}
+			if err := tmp.Close(); err != nil {
+				return err
+			}
+			req := dbbranch.CreateBaseRequest{
+				Name:         n,
+				Runtime:      ref,
+				Dump:         tmpPath,
+				Description:  domain.SampleBaseDescription,
+				ReplicaNodes: in.ReplicaNodes,
+			}
+			_, err = svc.CreateBase(ctx, req, report)
+			if err == nil {
+				s.publishBase(ctx, svc, n)
+			}
+			return err
+		})
+}
+
+func (s *Server) resolveSampleRuntime(ctx context.Context, eng domain.Engine) (ref domain.RuntimeRef, needInstall bool, err error) {
+	installed, err := s.Runtimes.List(ctx)
+	if err != nil {
+		return domain.RuntimeRef{}, false, err
+	}
+	avail := s.Runtimes.Available(eng)
+	hasInstalled := map[domain.RuntimeRef]bool{}
+	var suitable []domain.RuntimeRef
+	for _, r := range installed {
+		if r.Engine == eng && domain.SampleRuntimeSuitable(r) {
+			hasInstalled[r] = true
+			suitable = append(suitable, r)
+		}
+	}
+	if len(suitable) > 0 {
+		if eng == domain.MySQL {
+			def := domain.RuntimeRef{Engine: domain.MySQL, Version: domain.DefaultSampleMySQLVersion}
+			if hasInstalled[def] {
+				return def, false, nil
+			}
+		}
+		for _, a := range avail {
+			if hasInstalled[a] {
+				return a, false, nil
+			}
+		}
+		return suitable[0], false, nil
+	}
+	if eng == domain.MySQL {
+		def := domain.RuntimeRef{Engine: domain.MySQL, Version: domain.DefaultSampleMySQLVersion}
+		if slices.Contains(avail, def) {
+			return def, true, nil
+		}
+	}
+	for _, a := range avail {
+		if domain.SampleRuntimeSuitable(a) {
+			return a, true, nil
+		}
+	}
+	return domain.RuntimeRef{}, false, fmt.Errorf("%s: %w", eng, domain.ErrRuntimeNotFound)
 }
 
 // forwardBase passes work on a base held by another node to that node, or

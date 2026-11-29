@@ -305,6 +305,8 @@ export class DemoBackend {
       expires_at: new Date(Date.now() + 12 * 3600e3).toISOString(),
       can_change_password: true,
       language: this.state.language,
+      admin_tour_seen: !!this.state.adminTourSeen,
+      tour_seen: !!this.state.tourSeen,
       can,
       branch_prefix: who.admin ? "" : prefixOf(who),
     };
@@ -365,13 +367,22 @@ export class DemoBackend {
     a("GET", "/v1/auth/session", "user", (c) => ok(this.session(c.who!)));
     a("POST", "/v1/auth/logout", "user", () => (this.signOut(), ok(undefined, 204)));
     a("PUT", "/v1/auth/password", "user", (c) => (String(c.body.new_password ?? "").length < 12 ? fail(400, "weak_password", "use at least 12 characters") : ok(undefined, 204)));
-    a("GET", "/v1/account/preferences", "user", () => ok({ language: s().language, languages: ["en", "ja"] }));
+    a("GET", "/v1/account/preferences", "user", () =>
+      ok({ language: s().language, languages: ["en", "ja"], admin_tour_seen: !!s().adminTourSeen, tour_seen: !!s().tourSeen }),
+    );
     a("PUT", "/v1/account/preferences", "user", (c) => {
-      const l = String(c.body.language ?? "");
-      if (!["", "en", "ja"].includes(l)) return fail(400, "invalid_request", "unknown language");
-      s().language = l;
-      s().keep = true; // the console reloads right after: keep the demo's data
-      return ok({ language: l });
+      const b = c.body as { language?: string; admin_tour_seen?: boolean; tour_seen?: boolean };
+      if (b.language === undefined && b.admin_tour_seen === undefined && b.tour_seen === undefined) {
+        return fail(400, "invalid_request", "nothing to change");
+      }
+      if (b.language !== undefined) {
+        if (!["", "en", "ja"].includes(String(b.language))) return fail(400, "invalid_request", "unknown language");
+        s().language = String(b.language);
+        s().keep = true; // the console reloads right after: keep the demo's data
+      }
+      if (b.admin_tour_seen !== undefined) s().adminTourSeen = !!b.admin_tour_seen;
+      if (b.tour_seen !== undefined) s().tourSeen = !!b.tour_seen;
+      return ok({ language: s().language, admin_tour_seen: !!s().adminTourSeen, tour_seen: !!s().tourSeen });
     });
     a("GET", "/v1/account/tokens", "user", (c) => ok({ items: s().myTokens[c.who!.id] ?? [] }));
     a("POST", "/v1/account/tokens", "user", (c) => this.issue(c, (s().myTokens[c.who!.id] ??= [])));
@@ -972,6 +983,39 @@ export class DemoBackend {
       };
       s().bases.push(rec);
       return busy(rec, "base.create", "provisioning", work(size), { k: "base.ready", name, snapshot: !!dump, grow: 0 });
+    });
+    a("POST", "/v1/bases/sample", "admin", (c) => {
+      const eng = String(c.body.engine || "mysql");
+      if (eng !== "mysql" && eng !== "postgres") return fail(400, "invalid_request", "sample base supports mysql and postgres");
+      const name = String(c.body.name || "shop");
+      if (name.length > MAX_NAME || !NAME.test(name)) return fail(400, "invalid_request", "invalid base name");
+      if (this.base(name)) return fail(409, "already_exists", `base ${name} already exists`);
+      const node = c.body.node ? String(c.body.node) : NODES[0];
+      if (!NODES.includes(node)) return fail(400, "invalid_request", `no node ${node}`);
+      let runtime = s().installed.find((r) => r.startsWith(`${eng}@`) && !r.startsWith("mysql@5."));
+      if (!runtime) {
+        runtime = eng === "mysql" ? "mysql@8.4.13" : s().available.find((r) => r.engine === eng)?.runtime ?? "postgres@19.0";
+        if (!s().installed.includes(runtime)) s().installed.push(runtime);
+        s().available = s().available.filter((r) => r.runtime !== runtime);
+      }
+      const rec: BaseRec = {
+        name,
+        runtime,
+        status: "provisioning",
+        status_reason: null,
+        node,
+        port: Math.max(3306, ...s().bases.map((b) => b.port)) + 1,
+        created_at: new Date().toISOString(),
+        latest_snapshot: null,
+        snapshots: [],
+        replica_nodes: (c.body.replica_nodes as string[] | null | undefined) ?? null,
+        operation: null,
+        description: "Sample shop database (customers, products, orders, order_items)",
+        size: 4 * MIB,
+        refresh: null,
+      };
+      s().bases.push(rec);
+      return busy(rec, "base.create", "provisioning", TIMING.baseCreate, { k: "base.ready", name, snapshot: true, grow: 0 });
     });
     a("PATCH", "/v1/bases/:name", "admin", named((b, c) => {
       const d = String(c.body.description ?? "");

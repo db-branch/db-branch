@@ -1076,6 +1076,48 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/bases/sample:
+    post:
+      tags: [bases]
+      operationId: createSampleBase
+      summary: Create a sample base
+      x-dbb-action: base.create
+      x-dbb-token-scopes: [full]
+      description: |-
+        Creates a sample base (`shop` by default) from built-in synthetic data. If no suitable runtime for the chosen engine (`mysql` or `postgres`) is installed on the target node yet, it installs the catalog default version first (on every node in a cluster). Answers `202` with an operation of kind `base.create`.
+
+        **Action:** `base.create`. Needs a console session of an admin, the local socket, or a `full` token.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSampleBase'}
+      responses:
+        '202':
+          description: Accepted. Poll the operation or follow the event stream.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+        '400':
+          description: 'invalid_request: malformed JSON, an unknown field, or an invalid name or engine.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: 'already_exists: a base with that name already exists. feature_not_supported: the engine has no built-in sample.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422':
+          description: 'runtime_unavailable: no suitable runtime in the catalog for this node.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/public/bases:
     get:
       tags: [bases]
@@ -4450,6 +4492,27 @@ components:
         runtime: postgres@18.6
         dump: upload:01JC8Z7R2K5M9T4V6X1B3N8Q0D
         description: Masked production data
+    CreateSampleBase:
+      type: object
+      properties:
+        engine:
+          type: string
+          enum: [mysql, postgres]
+          description: 'Database engine for the sample base. Default: `mysql`.'
+        name:
+          $ref: '#/components/schemas/Name'
+          description: 'Base name. Default: `shop`.'
+        node:
+          type: string
+          description: 'Node to create the base on. Default: the node called.'
+        replica_nodes:
+          type: [array, 'null']
+          items: {type: string}
+          description: 'null or absent: every node keeps a copy. `[]`: only the base''s node. A list: those nodes as well.'
+      additionalProperties: false
+      example:
+        engine: mysql
+        name: shop
     PatchBase:
       type: object
       properties:
@@ -4971,6 +5034,12 @@ components:
         language:
           type: string
           description: The user's chosen console language (`en`, `ja`), empty to follow the browser.
+        admin_tour_seen:
+          type: boolean
+          description: Whether this user has already seen the first-time administrator guide tour.
+        tour_seen:
+          type: boolean
+          description: Whether this user has already seen the first-visit user guide tour.
         can:
           type: object
           additionalProperties: {type: boolean}
@@ -5027,19 +5096,28 @@ components:
         languages:
           type: array
           items: {type: string}
-      required: [language, languages]
+        admin_tour_seen:
+          type: boolean
+        tour_seen:
+          type: boolean
+      required: [language, languages, admin_tour_seen, tour_seen]
       example:
         language: ja
         languages: [en, ja]
+        admin_tour_seen: true
+        tour_seen: false
     PutPreferences:
       type: object
       properties:
         language:
           type: string
           enum: ['', en, ja]
-      required: [language]
+        admin_tour_seen:
+          type: boolean
+        tour_seen:
+          type: boolean
       additionalProperties: false
-      example: {language: en}
+      example: {language: en, admin_tour_seen: true}
     Token:
       type: object
       properties:

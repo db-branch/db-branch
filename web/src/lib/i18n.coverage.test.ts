@@ -5,7 +5,7 @@ import { CLIENT_SPECS, generateClientOutput } from "./clientfiles";
 import { connectionFrom } from "./connect";
 import { ja } from "./ja";
 import { resultLabel } from "./license";
-import { tourSteps } from "./tour";
+import { adminTourSteps, tourSteps } from "./tour";
 import { PHASES } from "./upgrade";
 
 const agentModulesFiles = import.meta.glob<string>("../../../internal/app/agent_modules.go", { query: "?raw", import: "default", eager: true });
@@ -122,6 +122,14 @@ const JAPANESE_SHORT = new Set([
   "Back",
   "Next",
   "Done",
+  "Welcome to db-branch",
+  "Create a Branch",
+  "Copy connection info",
+  "Next steps",
+  "Getting started guide",
+  "Checkpoints & restore",
+  "Creating sample Base…",
+  "Creating sample Base ({phase})…",
   // Demo banner
   "View as",
   "Admin console",
@@ -253,6 +261,13 @@ describe("ja", () => {
     const missing: string[] = [];
     for (const step of tourSteps("alice-")) {
       if (!(step.title in ja)) missing.push(`tour title: ${step.title}`);
+    }
+    for (const step of adminTourSteps({ includeSample: true, lang: "en" })) {
+      if (!(step.title in ja)) missing.push(`admin tour title: ${step.title}`);
+      if (!(step.body in ja)) missing.push(`admin tour body: ${step.body}`);
+      for (const link of step.links ?? []) {
+        if (!(link.label in ja)) missing.push(`admin tour link: ${link.label}`);
+      }
     }
     for (const btn of ["Skip tour", "Back", "Next", "Done"]) {
       if (!(btn in ja)) missing.push(`tour button: ${btn}`);

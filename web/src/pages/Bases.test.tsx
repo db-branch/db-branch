@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Base, Branch } from "../api";
 import { setLanguage } from "../lib/i18n";
 import { AnonymousCard } from "./BaseAnonymous";
-import { BaseBody } from "./Bases";
+import { BaseBody, SampleBaseCard } from "./Bases";
 
 const noop = () => {};
 
@@ -68,5 +68,27 @@ describe("AnonymousCard", () => {
     setLanguage("ja");
     const h = renderToStaticMarkup(<AnonymousCard base={base} branches={[branch]} />);
     expect(h).not.toMatch(/1 時間に\s*回まで/);
+  });
+});
+
+describe("SampleBaseCard", () => {
+  it("shows MySQL/PostgreSQL engine selector, download estimate, and sample base action", () => {
+    const h = renderToStaticMarkup(
+      <SampleBaseCard engine="mysql" onEngineChange={noop} installedRuntimes={[]} busy={false} phase="" error={null} onCreate={noop} onCustom={noop} />,
+    );
+    expect(h).toContain('data-tour="sample-base"');
+    expect(h).toContain("MySQL");
+    expect(h).toContain("PostgreSQL");
+    expect(h).toContain("80 MB");
+    expect(h).toContain("Create a sample Base");
+  });
+
+  it("shows PostgreSQL estimate and Japanese text when language is ja", () => {
+    setLanguage("ja");
+    const h = renderToStaticMarkup(
+      <SampleBaseCard engine="postgres" onEngineChange={noop} installedRuntimes={[]} busy={false} phase="" error={null} onCreate={noop} onCustom={noop} />,
+    );
+    expect(h).toContain("10 MB");
+    expect(h).toContain("サンプルの Base を作成");
   });
 });

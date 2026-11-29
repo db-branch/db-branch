@@ -113,6 +113,7 @@ type Server struct {
 	// passing BranchPolicy, preventing concurrent MaxBranches limit bypasses.
 	policyMu      sync.Mutex
 	policyPending map[string]*policyReservation
+	prefMu        sync.Mutex
 
 	// Branches returns the service, or an error before `db-branch init`.
 	Branches func() (Branches, error)
@@ -337,6 +338,7 @@ func (s *Server) routes(mux router, local bool) {
 	r("GET /v1/bases", "base.read", s.withService(s.listBases))
 	r("GET /v1/public/bases", "base.public", s.withService(s.publicBases))
 	r("POST /v1/bases", "base.create", s.withService(s.createBase))
+	r("POST /v1/bases/sample", "base.create", s.withService(s.createSampleBase))
 	r("GET /v1/bases/{name}", "base.read", s.named(s.getBase))
 	r("PATCH /v1/bases/{name}", "base.describe", s.named(s.patchBase))
 	r("PUT /v1/bases/{name}/replicas", "base.replicas", s.named(s.putReplicas))

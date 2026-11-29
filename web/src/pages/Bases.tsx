@@ -1,5 +1,5 @@
-import { FormEvent, useContext, useState } from "react";
-import { api, Base, Branch, can, canBase, ownerLabel } from "../api";
+import { FormEvent, useContext, useEffect, useState } from "react";
+import { api, ApiError, Base, Branch, can, canBase, ownerLabel } from "../api";
 import { BranchName } from "../components/branchname";
 import { Engine, Icon, Status } from "../components/marks";
 import { Dialog, Drawer, Empty, ErrorLine, ErrorText, Field, Info } from "../components/ui";
@@ -18,14 +18,132 @@ import { AnonymousCard } from "./BaseAnonymous";
 import { ReplicasCard } from "./BaseReplicas";
 import { DumpPicker, DumpSource, dumpProblem, Progress, useDumpSender } from "../components/dumppicker";
 
+export type SampleEngine = "mysql" | "postgres";
+
+export function sampleEstimateText(engine: SampleEngine, installedRuntimes: string[]): string {
+  const ready = installedRuntimes.some((r) => (engine === "mysql" ? r.startsWith("mysql@") && !r.startsWith("mysql@5.") : r.startsWith("postgres@")));
+  if (ready) {
+    return t("Uses the installed {engine} runtime (about 5 seconds).", { engine: engine === "mysql" ? "MySQL" : "PostgreSQL" });
+  }
+  return engine === "mysql"
+    ? t("Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.")
+    : t("Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.");
+}
+
+export function SampleBaseCard({
+  engine,
+  onEngineChange,
+  installedRuntimes,
+  busy,
+  phase,
+  error,
+  onCreate,
+  onCustom,
+}: {
+  engine: SampleEngine;
+  onEngineChange: (e: SampleEngine) => void;
+  installedRuntimes: string[];
+  busy: boolean;
+  phase: string;
+  error: unknown;
+  onCreate: () => void;
+  onCustom: () => void;
+}) {
+  return (
+    <div className="empty sample-card">
+      <p>{t("No bases yet. Create a sample Base (shop) to try branching right away.")}</p>
+      <div className="sample-controls">
+        <div className="segmented small" role="radiogroup" aria-label={t("Engine")}>
+          <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} disabled={busy} onClick={() => onEngineChange("mysql")}>
+            MySQL
+          </button>
+          <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} disabled={busy} onClick={() => onEngineChange("postgres")}>
+            PostgreSQL
+          </button>
+        </div>
+      </div>
+      <p className="muted small">{sampleEstimateText(engine, installedRuntimes)}</p>
+      {busy && (
+        <p className="muted small" data-tour="sample-progress" role="status" aria-live="polite">
+          {phase ? t("Creating sample Base ({phase})…", { phase }) : t("Creating sample Base…")}
+        </p>
+      )}
+      <ErrorLine error={error} />
+      <div className="sample-actions">
+        <button type="button" className="primary" data-tour="sample-base" disabled={busy} onClick={onCreate}>
+          {t("Create a sample Base")}
+        </button>
+        <button type="button" disabled={busy} onClick={onCustom}>
+          {t("Create a custom base")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Bases() {
   const go = useContext(GoContext);
   const { data: bases, error } = useLive(api.bases, ["base", "operation"]);
   const { data: branches } = useLive(api.branches, ["branch"]);
   const { data: cluster } = useLive(api.cluster, ["node"]);
+  const { data: caps } = useLive(api.capabilities, []);
   const [creating, setCreating] = useState(false);
+  const [sampling, setSampling] = useState(false);
+  const [sampleEngine, setSampleEngine] = useState<SampleEngine>("mysql");
+  const [sampleOp, setSampleOp] = useState<{ id: string; phase: string } | null>(null);
+  const [sampleError, setSampleError] = useState<unknown>(null);
   const [filter, setFilter] = useFilter(["q", "status", "engine", "node"]);
   useNow();
+
+  const localNode = caps?.node || cluster?.nodes[0]?.name || "";
+  const installedHere = cluster?.nodes.find((n) => n.name === localNode)?.runtimes ?? cluster?.nodes[0]?.runtimes ?? [];
+
+  useEffect(() => {
+    if (!sampleOp) return;
+    let alive = true;
+    let failures = 0;
+    const poll = async () => {
+      try {
+        const o = await api.operation(sampleOp.id);
+        if (!alive) return;
+        failures = 0;
+        if (o.state === "failed") {
+          setSampleError(o.error ? serverError(o.error) : new LocalizedError(t("Sample Base creation failed.")));
+          setSampleOp(null);
+          return;
+        }
+        if (o.state === "succeeded") {
+          setSampleOp(null);
+          return;
+        }
+        setSampleOp((cur) => (cur && cur.id === o.id ? { id: o.id, phase: o.phase ?? "" } : cur));
+      } catch (err) {
+        if (!alive) return;
+        failures += 1;
+        const permanent = err instanceof ApiError && (err.status === 404 || err.status === 401 || err.status === 403);
+        if (permanent || failures >= 3) {
+          setSampleError(err);
+          setSampleOp(null);
+        }
+      }
+    };
+    const timer = setInterval(poll, 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [sampleOp?.id]);
+
+  const startSample = async () => {
+    setSampleError(null);
+    try {
+      const op = await api.createSampleBase({ engine: sampleEngine, name: "shop" });
+      setSampleOp({ id: op.id, phase: op.phase ?? "" });
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-sample-started", { detail: { id: op.id } }));
+    } catch (err) {
+      setSampleError(err);
+    }
+  };
 
   const nodes = cluster?.mode === "cluster" ? cluster.nodes.map((n) => n.name) : [];
   const usedBy = (n: string) => (branches ?? []).filter((x) => x.base === n);
@@ -42,13 +160,43 @@ export function Bases() {
       <header className="page-head">
         <h1>{t("Bases")}</h1>
         {can("base.create") && (
-          <button className="primary" onClick={() => setCreating(true)}>
-            <Icon name="plus" /> Base
-          </button>
+          <div className="page-actions">
+            <button type="button" data-tour="sample-base" onClick={() => setSampling(true)}>
+              {t("Sample base")}
+            </button>
+            <button className="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" /> Base
+            </button>
+          </div>
         )}
       </header>
       <ErrorLine error={error} />
-      {bases && bases.length === 0 && <Empty line={t("No bases.")} action={can("base.create") ? <button onClick={() => setCreating(true)}>{t("Create a base")}</button> : undefined} />}
+      {bases && bases.length > 0 && (
+        <>
+          <ErrorLine error={sampleError} />
+          {sampleOp && (
+            <p className="muted small" data-tour="sample-progress" role="status" aria-live="polite">
+              {sampleOp.phase ? t("Creating sample Base ({phase})…", { phase: sampleOp.phase }) : t("Creating sample Base…")}
+            </p>
+          )}
+        </>
+      )}
+      {bases &&
+        bases.length === 0 &&
+        (can("base.create") ? (
+          <SampleBaseCard
+            engine={sampleEngine}
+            onEngineChange={setSampleEngine}
+            installedRuntimes={installedHere}
+            busy={!!sampleOp}
+            phase={sampleOp?.phase ?? ""}
+            error={sampleError}
+            onCreate={startSample}
+            onCustom={() => setCreating(true)}
+          />
+        ) : (
+          <Empty line={t("No bases.")} />
+        ))}
       {all.length > 0 && <FilterBar values={filter} onChange={setFilter} facets={facets} shown={shown.length} total={all.length} />}
       {all.length > 0 && shown.length === 0 && (
         <Empty
@@ -60,12 +208,22 @@ export function Bases() {
           }
         />
       )}
-      <div className="bases">
+      <div className="bases" data-tour="base-list">
         {shown.map((b) => (
           <BaseLine key={b.name} base={b} branches={usedBy(b.name)} nodes={nodes} href={`${ADMIN}/bases/${encodeURIComponent(b.name)}`} onOpen={() => go(`${ADMIN}/bases/${encodeURIComponent(b.name)}`)} />
         ))}
       </div>
       {creating && <CreateBase onClose={() => setCreating(false)} />}
+      {sampling && (
+        <CreateSampleBase
+          onClose={() => setSampling(false)}
+          onStarted={(op) => {
+            setSampleError(null);
+            setSampleOp({ id: op.id, phase: op.phase ?? "" });
+            if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-sample-started", { detail: { id: op.id } }));
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -435,6 +593,68 @@ function CreateBase({ onClose }: { onClose: () => void }) {
         <div className="form-actions">
           <button className="primary" disabled={busy || !name || !chosen || dumpProblem(dump, null) !== null}>
             {sender.progress !== null ? t("Uploading…") : t("Create")}
+          </button>
+        </div>
+      </form>
+    </Drawer>
+  );
+}
+
+function CreateSampleBase({ onClose, onStarted }: { onClose: () => void; onStarted: (op: { id: string; phase?: string }) => void }) {
+  const [name, setName] = useState("shop");
+  const [engine, setEngine] = useState<SampleEngine>("mysql");
+  const { data: cluster } = useLive(api.cluster, ["node"]);
+  const { data: caps } = useLive(api.capabilities, []);
+  const [node, setNode] = useState("");
+  const target = node || caps?.node || "";
+  const runtimes = cluster?.nodes.find((n) => n.name === target)?.runtimes ?? cluster?.nodes[0]?.runtimes ?? [];
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const op = await api.createSampleBase({ engine, name, node: node || undefined });
+      onStarted(op);
+      onClose();
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+  return (
+    <Drawer title={t("Sample base")} onClose={onClose}>
+      <form className="form" onSubmit={submit}>
+        <Field label={t("Name")}>
+          <input className="mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="shop" autoFocus required pattern="[a-z]([a-z0-9]|-[a-z0-9])*" maxLength={32} />
+        </Field>
+        <Field label={t("Engine")} hint={sampleEstimateText(engine, runtimes)}>
+          <div className="segmented" role="radiogroup" aria-label={t("Engine")}>
+            <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} onClick={() => setEngine("mysql")}>
+              MySQL
+            </button>
+            <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} onClick={() => setEngine("postgres")}>
+              PostgreSQL
+            </button>
+          </div>
+        </Field>
+        {cluster?.mode === "cluster" && (
+          <Field label={t("Node")} hint={t("Holds the base; its branches start there.")}>
+            <select className="mono" value={target} onChange={(e) => setNode(e.target.value)}>
+              {cluster.nodes.map((n) => (
+                <option key={n.name} value={n.name} disabled={n.down}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <ErrorLine error={error} />
+        <div className="form-actions">
+          <button className="primary" data-tour="sample-base-submit" disabled={busy || !name}>
+            {t("Create a sample Base")}
           </button>
         </div>
       </form>

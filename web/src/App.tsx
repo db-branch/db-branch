@@ -3,12 +3,14 @@ import { api, ApiError, can, isAdmin, LoginMethod, managesBases, onUnauthorized,
 import { AccountMenu } from "./components/account";
 import { FirstPassword } from "./components/firstpassword";
 import { SideNav } from "./components/sidenav";
+import { Tour } from "./components/tour";
 import { ErrorLine, Field } from "./components/ui";
 import { hooks, moduleFrame } from "./lib/hooks";
 import { chooseLanguage, language, remembered, setLanguage, t } from "./lib/i18n";
 import { GoContext } from "./lib/gocontext";
 import { disconnect, useLive } from "./lib/live";
 import { activeId, ADMIN, ancestorsOf, buildNav, expandFor, legacyRedirect, loadOpen, reconcileOpen, resolveRoute, saveOpen, usersRedirect } from "./lib/nav";
+import { adminTourSteps, seenAdminTour, showsAdminTour } from "./lib/tour";
 import { Bases } from "./pages/Bases";
 import { BaseDetailPage } from "./pages/BaseDetailPage";
 import { BranchDetail } from "./pages/BranchDetail";
@@ -216,6 +218,8 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
   const [path, setPath] = useState(sync);
   const { data: caps } = useLive(api.capabilities, ["module"]);
   const { data: mods } = useLive(() => (canSettings ? api.modules() : Promise.resolve(undefined)), ["module"]);
+  const { data: bases } = useLive(api.bases, ["base", "operation"]);
+  const { data: branches } = useLive(api.branches, ["branch", "operation"]);
   // A module's pages for those allowed its API (e.g. maintainers: auth's Users).
   const modPages = caps && (caps.pages ?? []).filter((p) => isAdmin() || can(`ext.${p.module}.read`));
   const authPage = modPages?.find((p) => p.module === "auth");
@@ -254,10 +258,91 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
-  const go = (href: string) => {
+  const go = useCallback((href: string) => {
     history.pushState(null, "", href);
     setPath(location.pathname);
+  }, []);
+
+  const canTour = showsAdminTour(session);
+  const hasReadyBase = (bases ?? []).some((b) => b.status === "ready" && !!b.latest_snapshot);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourIncludeSample, setTourIncludeSample] = useState(true);
+  const [tourStep, setTourStep] = useState(0);
+  const [tourChecked, setTourChecked] = useState(false);
+  const tourSteps = adminTourSteps({ includeSample: tourIncludeSample, lang: language() });
+  const currentStep = tourOpen ? tourSteps[tourStep] : undefined;
+
+  useEffect(() => {
+    if (!canTour || bases === undefined || tourChecked) return;
+    setTourChecked(true);
+    if (!session.admin_tour_seen && !seenAdminTour.has(session.user.id)) {
+      setTourIncludeSample(!hasReadyBase);
+      setTourStep(0);
+      setTourOpen(true);
+      seenAdminTour.mark(session.user.id);
+      api.setPreferences({ admin_tour_seen: true }).catch(() => {});
+    }
+  }, [canTour, bases, hasReadyBase, session.admin_tour_seen, session.user.id, tourChecked]);
+
+  const startTour = () => {
+    setTourIncludeSample(!hasReadyBase);
+    setTourStep(0);
+    setTourOpen(true);
+    seenAdminTour.mark(session.user.id);
+    api.setPreferences({ admin_tour_seen: true }).catch(() => {});
   };
+
+  const goToStep = useCallback(
+    (idx: number) => {
+      const s = tourSteps[idx];
+      setTourStep(idx);
+      if (!s) return;
+      if ((s.id === "sample-base" || s.id === "wait-base") && path !== `${ADMIN}/bases`) {
+        go(`${ADMIN}/bases`);
+      } else if (s.id === "create-branch" && path !== `${ADMIN}/branches`) {
+        go(`${ADMIN}/branches`);
+      } else if (s.id === "copy-dsn" && !path.startsWith(`${ADMIN}/branches/`)) {
+        const targetBranch = (branches ?? []).find((b) => b.status === "ready") ?? branches?.[0];
+        if (targetBranch) go(`${ADMIN}/branches/${encodeURIComponent(targetBranch.name)}`);
+      }
+    },
+    [tourSteps, path, branches, go],
+  );
+
+  useEffect(() => {
+    if (!tourOpen || !currentStep) return;
+    if (currentStep.id === "sample-base") {
+      const onStart = () => {
+        const idx = tourSteps.findIndex((s) => s.id === "wait-base");
+        if (idx >= 0) setTourStep(idx);
+      };
+      window.addEventListener("dbb:tour-sample-started", onStart);
+      return () => window.removeEventListener("dbb:tour-sample-started", onStart);
+    }
+    if (currentStep.id === "wait-base" && hasReadyBase) {
+      const idx = tourSteps.findIndex((s) => s.id === "create-branch");
+      if (idx >= 0) goToStep(idx);
+    }
+    if (currentStep.id === "create-branch") {
+      const onCreated = (e: Event) => {
+        const name = (e as CustomEvent<{ name?: string }>).detail?.name;
+        if (name) go(`${ADMIN}/branches/${encodeURIComponent(name)}`);
+        const idx = tourSteps.findIndex((s) => s.id === "copy-dsn");
+        if (idx >= 0) setTourStep(idx);
+      };
+      window.addEventListener("dbb:tour-branch-created", onCreated);
+      return () => window.removeEventListener("dbb:tour-branch-created", onCreated);
+    }
+    if (currentStep.id === "copy-dsn") {
+      const onCopied = () => {
+        const idx = tourSteps.findIndex((s) => s.id === "next-steps");
+        if (idx >= 0) setTourStep(idx);
+      };
+      window.addEventListener("dbb:tour-dsn-copied", onCopied);
+      return () => window.removeEventListener("dbb:tour-dsn-copied", onCopied);
+    }
+  }, [tourOpen, currentStep, hasReadyBase, tourSteps, go, goToStep]);
+
   const frame = route.kind === "modpage" ? modPages?.find((p) => p.module === route.module && p.path === route.path) : undefined;
   const Current = route.kind === "page" ? pages[route.page as Page] : undefined;
   return (
@@ -269,6 +354,11 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         </div>
         <SideNav items={nav} active={activeId(route)} open={open} onToggle={toggle} onGo={go} />
         <span className="spacer" />
+        {canTour && (
+          <button type="button" className="nav-action tour-trigger" onClick={startTour}>
+            {t("Tour")}
+          </button>
+        )}
         <AccountMenu session={session} where="admin" onSignOut={onLogout} />
         <span className="nav-foot" title={t("db-branch is open source under the Apache License 2.0")}>
           © 2026 DB Branch
@@ -290,6 +380,15 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         )}
       </main>
     </div>
+    {tourOpen && canTour && (
+      <Tour
+        steps={tourSteps}
+        stepIndex={tourStep}
+        onStepChange={goToStep}
+        dynamic
+        onClose={() => setTourOpen(false)}
+      />
+    )}
     </GoContext.Provider>
   );
 }

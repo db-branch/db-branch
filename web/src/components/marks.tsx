@@ -83,7 +83,23 @@ export function Icon({ name }: { name: "plus" | "expand" | "copy" | "check" | "m
 // CopyButton copies what `load` returns. It always shows that it worked (the
 // icon turns into a check); `text` makes it a labelled button, `showState`
 // adds a "Copied" tag next to an icon button.
-export function CopyButton({ load, label, text, showState, disabled }: { load: () => Promise<string>; label: string; text?: string; showState?: boolean; disabled?: boolean }) {
+export function CopyButton({
+  load,
+  label,
+  text,
+  showState,
+  disabled,
+  onCopied,
+  tourId,
+}: {
+  load: () => Promise<string>;
+  label: string;
+  text?: string;
+  showState?: boolean;
+  disabled?: boolean;
+  onCopied?: () => void;
+  tourId?: string;
+}) {
   const [state, setState] = useState<"idle" | "done" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -95,11 +111,13 @@ export function CopyButton({ load, label, text, showState, disabled }: { load: (
         className={text ? `copy-text ${state}` : "icon-button"}
         title={label}
         aria-label={label}
+        data-tour={tourId}
         disabled={disabled}
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(await load());
             setState("done");
+            onCopied?.();
           } catch {
             setState("failed");
           }

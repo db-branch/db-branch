@@ -178,6 +178,9 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
   if (!conn) return <p className="muted small">{t("Loading…")}</p>;
   const s = snippets(conn, reveal);
   const copy = (v: string) => () => Promise.resolve(v);
+  const notifyCopied = () => {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-dsn-copied"));
+  };
   const snip = (tab === "proxy" || tab === "values" || tab === "files" ? "url" : tab) as "url" | "command" | "env";
   const showProxy = !!proxy && conn.engine !== "postgres";
   const px = showProxy ? proxyWays(proxy, branch, conn.engine) : null;
@@ -214,7 +217,7 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
             <div key={k} className="connect-row">
               <dt>{t(k)}</dt>
               <dd className="mono" title={v}>{v}</dd>
-              <CopyButton showState label={t("Copy {what}", { what: t(k) })} load={copy(v)} />
+              <CopyButton showState label={t("Copy {what}", { what: t(k) })} load={copy(v)} onCopied={notifyCopied} />
             </div>
           ))}
         </dl>
@@ -233,14 +236,14 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
             <div key={k} className="connect-row">
               <dt>{t(k)}</dt>
               <dd className="mono">{k === "Password" && !reveal ? "••••••" : v}</dd>
-              <CopyButton showState label={t("Copy {what}", { what: t(k) })} load={copy(v)} />
+              <CopyButton showState label={t("Copy {what}", { what: t(k) })} load={copy(v)} onCopied={notifyCopied} />
             </div>
           ))}
         </dl>
       ) : (
         <div className="connect-snippet">
           <pre className="mono">{s[snip].shown}</pre>
-          <CopyButton showState label={t("Copy")} load={copy(s[snip].copy)} />
+          <CopyButton showState label={t("Copy")} load={copy(s[snip].copy)} tourId="copy-dsn" onCopied={notifyCopied} />
         </div>
       )}
       {tab !== "files" && (

@@ -125,6 +125,43 @@ export const ja: Record<string, string> = {
   "Press \"Create branch\". Your Branch is ready in a few seconds.": "「Create branch」を押します。Branch は数秒でできあがります。",
   "Each Branch you make is listed here. Open one to see its connection details; the password stays hidden until you press \"Show password\". You can also extend, reset or delete a Branch.":
     "作った Branch はここに並びます。開くと接続情報が見られます。パスワードは「Show password」を押すまで隠れています。Branch の延長・リセット・削除もここでできます。",
+  "Welcome to db-branch": "db-branch へようこそ",
+  "In a minute you will create a sample Base (shop), clone your first Branch from it, and copy its connection details.":
+    "1 分ほどでサンプルの Base（shop）を作成し、最初の Branch を複製して、接続情報をコピーするところまで試せます。",
+  "Let's create a Branch from an existing Base and copy its connection details.":
+    "既存の Base から Branch を作成し、接続情報をコピーしてみましょう。",
+  "Create a sample Base": "サンプルの Base を作成",
+  "Choose MySQL or PostgreSQL and press \"Create a sample Base\". If the engine is not installed yet, db-branch downloads it first.":
+    "MySQL または PostgreSQL を選んで「サンプルの Base を作成」を押してください。エンジンが未導入なら自動でダウンロードします。",
+  "Wait for the sample Base": "サンプル Base の完了を待つ",
+  "db-branch is preparing the sample Base and taking its first Snapshot. This step advances automatically once it is ready.":
+    "サンプルの Base を準備し、最初の Snapshot を取得しています。完了すると自動で次の手順へ進みます。",
+  "Create a Branch": "Branch を作る",
+  "Press \"+ Branch\" (or \"Create a branch\"), enter a short name such as try, and press \"Create\".":
+    "「+ Branch」（または「Create a branch」）を押し、try などの短い名前を入れて「Create」を押してください。",
+  "Copy connection info": "接続情報をコピー",
+  "Press \"Copy\" to copy the connection URL, or switch tabs for CLI commands, .env, or DB client files.":
+    "「Copy」を押して接続 URL をコピーしてください。タブを切り替えると CLI コマンド、.env、DB クライアント用ファイルも使えます。",
+  "Next steps": "次に読むもの",
+  "Your Branch is ready to query. Explore Checkpoints, the SQL runner, MCP tokens, or the guides below.":
+    "Branch でクエリを実行する準備が整いました。Checkpoints、SQL ランナー、MCP トークンや下のガイドも試してみてください。",
+  "Getting started guide": "はじめに（ガイド）",
+  "MCP for AI agents": "AI エージェント向け MCP",
+  "Checkpoints & restore": "Checkpoints と復元",
+
+  // Sample Base
+  "No bases yet. Create a sample Base (shop) to try branching right away.":
+    "まだ Base がありません。サンプルの Base（shop）を作成して、すぐにブランチ作成を試せます。",
+  "Uses the installed {engine} runtime (about 5 seconds).":
+    "導入済みの {engine} ランタイムを使って作成します（約 5 秒）。",
+  "Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.":
+    "MySQL（x86_64 で約 80 MB、arm64 で約 800 MB）をダウンロードするため、約 30〜60 秒かかります。",
+  "Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.":
+    "PostgreSQL（約 10 MB）をダウンロードするため、約 15〜30 秒かかります。",
+  "Creating sample Base…": "サンプルの Base を作成中…",
+  "Creating sample Base ({phase})…": "サンプルの Base を作成中（{phase}）…",
+  "Sample Base creation failed.": "サンプルの Base の作成に失敗しました。",
+  "Create a custom base": "空またはダンプから作成",
 
   // Connection panel
   "Paste into a GUI tool (TablePlus, DBeaver, DataGrip: “from URL”) or anything that takes a database URL.":
