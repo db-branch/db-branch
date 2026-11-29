@@ -17,11 +17,12 @@ import { RefreshCard } from "./BaseRefresh";
 import { AnonymousCard } from "./BaseAnonymous";
 import { ReplicasCard } from "./BaseReplicas";
 import { DumpPicker, DumpSource, dumpProblem, Progress, useDumpSender } from "../components/dumppicker";
+import { pickSampleRuntime, sampleRuntimeLabel, type SampleEngine } from "../lib/sample";
 
-export type SampleEngine = "mysql" | "postgres";
+export type { SampleEngine };
 
-export function sampleEstimateText(engine: SampleEngine, installedRuntimes: string[]): string {
-  const ready = installedRuntimes.some((r) => (engine === "mysql" ? r.startsWith("mysql@") && !r.startsWith("mysql@5.") : r.startsWith("postgres@")));
+export function sampleEstimateText(engine: SampleEngine, installedRuntimes: string[], availableRuntimes: string[] = []): string {
+  const ready = pickSampleRuntime(engine, installedRuntimes, availableRuntimes).installed;
   if (ready) {
     return t("Uses the installed {engine} runtime (about 5 seconds).", { engine: engine === "mysql" ? "MySQL" : "PostgreSQL" });
   }
@@ -30,10 +31,17 @@ export function sampleEstimateText(engine: SampleEngine, installedRuntimes: stri
     : t("Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.");
 }
 
+export function sampleBuildSummary(engine: SampleEngine, installedRuntimes: string[], availableRuntimes: string[] = []): string {
+  const choice = pickSampleRuntime(engine, installedRuntimes, availableRuntimes);
+  const runtime = sampleRuntimeLabel(engine, choice);
+  return `${t("Creates the base with {runtime}.", { runtime })} ${sampleEstimateText(engine, installedRuntimes, availableRuntimes)}`;
+}
+
 export function SampleBaseCard({
   engine,
   onEngineChange,
   installedRuntimes,
+  availableRuntimes = [],
   busy,
   phase,
   error,
@@ -43,6 +51,7 @@ export function SampleBaseCard({
   engine: SampleEngine;
   onEngineChange: (e: SampleEngine) => void;
   installedRuntimes: string[];
+  availableRuntimes?: string[];
   busy: boolean;
   phase: string;
   error: unknown;
@@ -62,7 +71,8 @@ export function SampleBaseCard({
           </button>
         </div>
       </div>
-      <p className="muted small">{sampleEstimateText(engine, installedRuntimes)}</p>
+      <p className="muted small">{sampleBuildSummary(engine, installedRuntimes, availableRuntimes)}</p>
+      <p className="muted small">{t("You can try upgrading a Branch created from it to a newer version (Branch → Upgrade).")}</p>
       {busy && (
         <p className="muted small" data-tour="sample-progress" role="status" aria-live="polite">
           {phase ? t("Creating sample Base ({phase})…", { phase }) : t("Creating sample Base…")}
@@ -86,6 +96,7 @@ export function Bases() {
   const { data: bases, error } = useLive(api.bases, ["base", "operation"]);
   const { data: branches } = useLive(api.branches, ["branch"]);
   const { data: cluster } = useLive(api.cluster, ["node"]);
+  const { data: available } = useLive(api.availableRuntimes, ["runtime"]);
   const { data: caps } = useLive(api.capabilities, []);
   const [creating, setCreating] = useState(false);
   const [sampling, setSampling] = useState(false);
@@ -97,6 +108,7 @@ export function Bases() {
 
   const localNode = caps?.node || cluster?.nodes[0]?.name || "";
   const installedHere = cluster?.nodes.find((n) => n.name === localNode)?.runtimes ?? cluster?.nodes[0]?.runtimes ?? [];
+  const availableNames = (available ?? []).map((r) => r.runtime);
 
   useEffect(() => {
     if (!sampleOp) return;
@@ -188,6 +200,7 @@ export function Bases() {
             engine={sampleEngine}
             onEngineChange={setSampleEngine}
             installedRuntimes={installedHere}
+            availableRuntimes={availableNames}
             busy={!!sampleOp}
             phase={sampleOp?.phase ?? ""}
             error={sampleError}
@@ -216,6 +229,7 @@ export function Bases() {
       {creating && <CreateBase onClose={() => setCreating(false)} />}
       {sampling && (
         <CreateSampleBase
+          availableRuntimes={availableNames}
           onClose={() => setSampling(false)}
           onStarted={(op) => {
             setSampleError(null);
@@ -600,7 +614,71 @@ function CreateBase({ onClose }: { onClose: () => void }) {
   );
 }
 
-function CreateSampleBase({ onClose, onStarted }: { onClose: () => void; onStarted: (op: { id: string; phase?: string }) => void }) {
+export function SampleBaseForm({
+  name,
+  onNameChange,
+  engine,
+  onEngineChange,
+  runtimes,
+  availableRuntimes = [],
+  nodes,
+  target,
+  onNodeChange,
+  busy,
+  error,
+  onSubmit,
+}: {
+  name: string;
+  onNameChange: (v: string) => void;
+  engine: SampleEngine;
+  onEngineChange: (e: SampleEngine) => void;
+  runtimes: string[];
+  availableRuntimes?: string[];
+  nodes: { name: string; down?: boolean }[];
+  target: string;
+  onNodeChange: (n: string) => void;
+  busy: boolean;
+  error: unknown;
+  onSubmit: (e: FormEvent) => void;
+}) {
+  return (
+    <form className="form" onSubmit={onSubmit}>
+      <Field label={t("Name")}>
+        <input className="mono" value={name} onChange={(e) => onNameChange(e.target.value)} placeholder="shop" autoFocus required pattern="[a-z]([a-z0-9]|-[a-z0-9])*" maxLength={32} />
+      </Field>
+      <Field label={t("Engine")} hint={sampleBuildSummary(engine, runtimes, availableRuntimes)}>
+        <div className="segmented" role="radiogroup" aria-label={t("Engine")}>
+          <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} onClick={() => onEngineChange("mysql")}>
+            MySQL
+          </button>
+          <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} onClick={() => onEngineChange("postgres")}>
+            PostgreSQL
+          </button>
+        </div>
+      </Field>
+      <p className="muted small">{t("You can try upgrading a Branch created from it to a newer version (Branch → Upgrade).")}</p>
+      {nodes.length > 0 && (
+        <Field label={t("Node")} hint={t("Holds the base; its branches start there.")}>
+          <select className="mono" value={target} onChange={(e) => onNodeChange(e.target.value)}>
+            {nodes.map((n) => (
+              <option key={n.name} value={n.name} disabled={n.down}>
+                {n.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <ErrorLine error={error} />
+      <div className="form-actions">
+        <button className="primary" data-tour="sample-base-submit" disabled={busy || !name}>
+          {t("Create a sample Base")}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CreateSampleBase({ availableRuntimes = [], onClose, onStarted }: { availableRuntimes?: string[]; onClose: () => void; onStarted: (op: { id: string; phase?: string }) => void }) {
   const [name, setName] = useState("shop");
   const [engine, setEngine] = useState<SampleEngine>("mysql");
   const { data: cluster } = useLive(api.cluster, ["node"]);
@@ -626,38 +704,20 @@ function CreateSampleBase({ onClose, onStarted }: { onClose: () => void; onStart
   };
   return (
     <Drawer title={t("Sample base")} onClose={onClose}>
-      <form className="form" onSubmit={submit}>
-        <Field label={t("Name")}>
-          <input className="mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="shop" autoFocus required pattern="[a-z]([a-z0-9]|-[a-z0-9])*" maxLength={32} />
-        </Field>
-        <Field label={t("Engine")} hint={sampleEstimateText(engine, runtimes)}>
-          <div className="segmented" role="radiogroup" aria-label={t("Engine")}>
-            <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} onClick={() => setEngine("mysql")}>
-              MySQL
-            </button>
-            <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} onClick={() => setEngine("postgres")}>
-              PostgreSQL
-            </button>
-          </div>
-        </Field>
-        {cluster?.mode === "cluster" && (
-          <Field label={t("Node")} hint={t("Holds the base; its branches start there.")}>
-            <select className="mono" value={target} onChange={(e) => setNode(e.target.value)}>
-              {cluster.nodes.map((n) => (
-                <option key={n.name} value={n.name} disabled={n.down}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        <ErrorLine error={error} />
-        <div className="form-actions">
-          <button className="primary" data-tour="sample-base-submit" disabled={busy || !name}>
-            {t("Create a sample Base")}
-          </button>
-        </div>
-      </form>
+      <SampleBaseForm
+        name={name}
+        onNameChange={setName}
+        engine={engine}
+        onEngineChange={setEngine}
+        runtimes={runtimes}
+        availableRuntimes={availableRuntimes}
+        nodes={cluster?.mode === "cluster" ? cluster.nodes : []}
+        target={target}
+        onNodeChange={setNode}
+        busy={busy}
+        error={error}
+        onSubmit={submit}
+      />
     </Drawer>
   );
 }

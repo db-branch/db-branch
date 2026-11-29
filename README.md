@@ -18,7 +18,7 @@ Test a migration, let an AI agent loose, or give every pull request its own copy
 ## Try it
 
 1. **In your browser, 0 minutes.** A live console demo runs entirely in the page (nothing real is created): <https://demo.db-branch.com/from/readme>
-2. **On a Mac or Windows machine, about 2 minutes.** db-branch needs Linux and ZFS, so run it in an Ubuntu VM with [Multipass](https://multipass.run/). One command makes the VM, installs db-branch, initialises it on a file-backed ZFS pool and loads a small sample base, `shop` (MySQL 8.4), via `db-branch base create-sample` (first-time `admin` logins in the console also launch an interactive guide tour):
+2. **On a Mac or Windows machine, about 2 minutes.** db-branch needs Linux and ZFS, so run it in an Ubuntu VM with [Multipass](https://multipass.run/). One command makes the VM, installs db-branch, initialises it on a file-backed ZFS pool and loads a small sample base, `shop` (MySQL 8.0), via `db-branch base create-sample` (first-time `admin` logins in the console also launch an interactive guide tour):
 
    ```sh
    multipass launch 24.04 --name db-branch-eval --memory 4G --disk 30G --timeout 900 \

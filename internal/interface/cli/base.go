@@ -69,9 +69,9 @@ func (a *App) baseCommand() *cobra.Command {
 	create.Flags().StringVar(&node, "node", "", "cluster node to create it on (default: this node)")
 	create.Flags().StringVar(&replicas, "replicas", "", "nodes that keep a copy: all (default), origin, or node1,node2 (the origin always does)")
 
-	var sampleEngine, sampleName, sampleNode, sampleReplicas string
+	var sampleEngine, sampleRuntime, sampleName, sampleNode, sampleReplicas string
 	createSample := &cobra.Command{
-		Use:   "create-sample [--engine mysql|postgres] [--name shop]",
+		Use:   "create-sample [--engine mysql|postgres] [--runtime engine@version] [--name shop]",
 		Short: "Create a sample base from built-in synthetic data, installing a runtime if needed",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -79,7 +79,13 @@ func (a *App) baseCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"engine": sampleEngine, "name": n.String()}
+			body := map[string]any{"name": n.String()}
+			if sampleRuntime == "" || cmd.Flags().Changed("engine") {
+				body["engine"] = sampleEngine
+			}
+			if sampleRuntime != "" {
+				body["runtime"] = sampleRuntime
+			}
 			if sampleNode != "" {
 				body["node"] = sampleNode
 			}
@@ -98,6 +104,7 @@ func (a *App) baseCommand() *cobra.Command {
 		},
 	}
 	createSample.Flags().StringVar(&sampleEngine, "engine", string(domain.MySQL), "database engine: mysql or postgres")
+	createSample.Flags().StringVar(&sampleRuntime, "runtime", "", "database runtime, e.g. mysql@8.4.13 or postgres@19.0 (default: latest MySQL 8.0 or PostgreSQL 18)")
 	createSample.Flags().StringVar(&sampleName, "name", domain.SampleBaseName, "base name")
 	createSample.Flags().StringVar(&sampleNode, "node", "", "cluster node to create it on (default: this node)")
 	createSample.Flags().StringVar(&sampleReplicas, "replicas", "", "nodes that keep a copy: all (default), origin, or node1,node2 (the origin always does)")

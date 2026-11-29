@@ -167,6 +167,8 @@ export function seed(now: number): State {
     keep: false,
     installed: ["mysql@8.4.13", "postgres@18.6"],
     available: [
+      { runtime: "postgres@19.0", engine: "postgres", version: "19.0" },
+      { runtime: "postgres@18.7", engine: "postgres", version: "18.7" },
       { runtime: "postgres@17.6", engine: "postgres", version: "17.6" },
       { runtime: "mysql@9.4.0", engine: "mysql", version: "9.4.0" },
       { runtime: "mysql@8.0.43", engine: "mysql", version: "8.0.43" },

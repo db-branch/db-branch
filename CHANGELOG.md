@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- **One-click sample Base & first-time admin guide tour (`UX-SAMPLE`)**: added embedded `shop` sample dataset (`mysql` / `postgres`), `POST /v1/bases/sample`, `db-branch base create-sample`, Web Console one-click sample creation (with catalog runtime auto-install), and an interactive action-driven admin guide tour persisted per user in preferences (`admin_tour_seen` / `tour_seen`).
+- **One-click sample Base & first-time admin guide tour (`UX-SAMPLE`)**: added embedded `shop` sample dataset (`mysql` / `postgres`), `POST /v1/bases/sample` (defaulting to MySQL 8.0 / PostgreSQL 18 series with optional `runtime` override so branches can immediately test `branch upgrade` to MySQL 8.4 / PostgreSQL 19), `db-branch base create-sample` (with `--runtime`), Web Console one-click sample creation (showing the target version and upgrade tip), and an interactive action-driven admin guide tour persisted per user in preferences (`admin_tour_seen` / `tour_seen`).
 - **Console & CLI `0.x → 1.x` updates (`major0`)**: clusters on `0.x` can now apply `1.x` releases from Settings → Updates, `db-branch update`, and `POST /v1/updates`, upgrading `0.x` modules to `1.x` alongside the core (while keeping `1.x → 2.x` and `0.x → 2.x` manual) and displaying a confirmation warning to read the release upgrade notes.
 
 ## [0.4.1] - 2026-11-28

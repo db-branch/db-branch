@@ -146,12 +146,16 @@ export const ja: Record<string, string> = {
   "Your Branch is ready to query. Explore Checkpoints, the SQL runner, MCP tokens, or the guides below.":
     "Branch でクエリを実行する準備が整いました。Checkpoints、SQL ランナー、MCP トークンや下のガイドも試してみてください。",
   "Getting started guide": "はじめに（ガイド）",
+  "Upgrading a Branch": "Branch のアップグレード",
   "MCP for AI agents": "AI エージェント向け MCP",
   "Checkpoints & restore": "Checkpoints と復元",
 
   // Sample Base
   "No bases yet. Create a sample Base (shop) to try branching right away.":
     "まだ Base がありません。サンプルの Base（shop）を作成して、すぐにブランチ作成を試せます。",
+  "Creates the base with {runtime}.": "{runtime} で Base を作成します。",
+  "You can try upgrading a Branch created from it to a newer version (Branch → Upgrade).":
+    "作った Branch で新しい版への更新（Branch → Upgrade）を試せます。",
   "Uses the installed {engine} runtime (about 5 seconds).":
     "導入済みの {engine} ランタイムを使って作成します（約 5 秒）。",
   "Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.":

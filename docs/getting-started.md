@@ -15,11 +15,14 @@ db-branch を導入した直後に、手元のダンプファイルなしで動�
 
 MySQL と PostgreSQL の両方に対応しています。
 
-- **MySQL**: デフォルトは `mysql@8.4.13`（既に MySQL 8.x などの適切なランタイムが導入済みであれば再利用します）。`shop` データベースにテーブルが作成されます。
-- **PostgreSQL**: カタログ既定の最新 PostgreSQL ランタイム（未導入の場合に自動インストール）を使用します。デフォルトの `postgres` データベースにテーブルが作成されます。
+- **MySQL**: 既定ではカタログの **MySQL 8.0 系**の最新パッチを使用します（既に MySQL 8.0 系のランタイムが導入済みであれば再利用します）。`shop` データベースにテーブルが作成されます。
+- **PostgreSQL**: 既定ではカタログの **PostgreSQL 18 系**の最新パッチを使用します（既に PostgreSQL 18 系のランタイムが導入済みであれば再利用します）。デフォルトの `postgres` データベースにテーブルが作成されます。
+
+> [!TIP]
+> 既定を 1 つ前の LTS／メジャー系列（MySQL 8.0 / PostgreSQL 18）にしているため、サンプル Base から作成した Branch で `branch upgrade`（MySQL 8.0 → 8.4、PostgreSQL 18 → 19）をすぐに試せます。任意の版を指定したい場合は API の `runtime` または CLI の `--runtime` を使用してください。
 
 > [!NOTE]
-> 対応ランタイムが未インストールの場合、サンプル Base 作成時にカタログの既定ランタイムを自動ダウンロード・インストールします（目安: MySQL は x86_64 で約 80 MB / arm64 で約 800 MB・所要 30〜60 秒、PostgreSQL は約 10 MB・所要 15〜30 秒）。既に導入済みの場合は約 5 秒で完了します。
+> 対応ランタイムが未インストールの場合、サンプル Base 作成時に既定系列（または指定版）のランタイムを自動ダウンロード・インストールします（目安: MySQL は x86_64 で約 80 MB / arm64 で約 800 MB・所要 30〜60 秒、PostgreSQL は約 10 MB・所要 15〜30 秒）。既に導入済みの場合は約 5 秒で完了します。
 
 ## Web コンソールから作成する
 
@@ -45,11 +48,14 @@ ORDER BY revenue DESC;
 CLI からは `db-branch base create-sample` で作成できます。
 
 ```sh
-# MySQL 8.4 のサンプル Base "shop" を作成して完了まで待機
+# MySQL 8.0 系のサンプル Base "shop" を作成して完了まで待機
 db-branch base create-sample
 
-# PostgreSQL で別名指定、完了を待たずに返却
+# PostgreSQL 18 系で別名指定、完了を待たずに返却
 db-branch base create-sample --engine postgres --name pgshop --no-wait
+
+# 特定のランタイム版を明示指定して作成
+db-branch base create-sample --runtime mysql@8.4.13 --name shop84
 ```
 
 REST API では [`POST /v1/bases/sample`](api.md)（必要権限: `base.create`）を使用します。同名 Base が既に存在する場合は `409 already_exists` が返ります。

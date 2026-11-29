@@ -156,11 +156,13 @@ describe("adminTourSteps", () => {
     expect(steps[1].anchors).toContain("[data-tour=sample-base]");
     expect(steps[5].links?.length).toBeGreaterThan(0);
     expect(steps[5].links?.[0].href).toContain("getting-started");
+    expect(steps[5].links?.some((l) => l.href === "https://db-branch.com/docs/branch-upgrade/")).toBe(true);
   });
   it("すでに Base があるときはサンプル作成手順を省く", () => {
     const steps = adminTourSteps({ includeSample: false, lang: "ja" });
     expect(steps.map((s) => s.id)).toEqual(["welcome", "create-branch", "copy-dsn", "next-steps"]);
     expect(steps[3].links?.[0].href).toContain("/ja/");
+    expect(steps[3].links?.some((l) => l.href === "https://db-branch.com/ja/docs/branch-upgrade/")).toBe(true);
   });
   it("adminTourKey はユーザー ID ごとに別キーになる", () => {
     expect(adminTourKey("admin")).toBe("db-branch.admin-tour.v1.admin");

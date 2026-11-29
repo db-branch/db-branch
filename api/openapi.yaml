@@ -1084,7 +1084,7 @@ paths:
       x-dbb-action: base.create
       x-dbb-token-scopes: [full]
       description: |-
-        Creates a sample base (`shop` by default) from built-in synthetic data. If no suitable runtime for the chosen engine (`mysql` or `postgres`) is installed on the target node yet, it installs the catalog default version first (on every node in a cluster). Answers `202` with an operation of kind `base.create`.
+        Creates a sample base (`shop` by default) from built-in synthetic data. Unless `runtime` is given, it chooses the engine's default series (`mysql` 8.0 or `postgres` 18) so branches created from it can immediately test `branch upgrade` (to MySQL 8.4 or PostgreSQL 19): it reuses an already-installed suitable runtime in that series, or installs the newest patch of that series from the catalog (on every node in a cluster). Answers `202` with an operation of kind `base.create`.
 
         **Action:** `base.create`. Needs a console session of an admin, the local socket, or a `full` token.
       requestBody:
@@ -1101,7 +1101,7 @@ paths:
           headers:
             Location: {$ref: '#/components/headers/Location'}
         '400':
-          description: 'invalid_request: malformed JSON, an unknown field, or an invalid name or engine.'
+          description: 'invalid_request: malformed JSON, an unknown field, an invalid name or engine, or a runtime that is malformed, mismatches engine, or is unsuitable for the sample (such as MySQL 5.x).'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -4498,7 +4498,10 @@ components:
         engine:
           type: string
           enum: [mysql, postgres]
-          description: 'Database engine for the sample base. Default: `mysql`.'
+          description: 'Database engine for the sample base. Default: `mysql` (or inferred from `runtime` when `runtime` is given without `engine`).'
+        runtime:
+          $ref: '#/components/schemas/RuntimeRef'
+          description: 'Optional exact runtime version (`engine@version`, e.g. `mysql@8.4.13` or `postgres@19.0`). Must match `engine` (if given) and be suitable for the sample dataset (MySQL 5.x is rejected with `400`).'
         name:
           $ref: '#/components/schemas/Name'
           description: 'Base name. Default: `shop`.'

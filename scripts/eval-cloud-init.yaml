@@ -1,6 +1,6 @@
 #cloud-config
 # Evaluation VM for db-branch (Multipass): installs db-branch, makes a file-backed ZFS pool,
-# initialises it, loads a small sample base (`shop`, MySQL 8.4, synthetic data), turns on the
+# initialises it, loads a small sample base (`shop`, MySQL 8.0, synthetic data), turns on the
 # history module (the 30-day trial of the paid modules starts now), and writes the
 # console URL and the sign-in (admin / admin, changed at the first sign-in) to /etc/motd.
 # Not for real data: the pool is a file, and the first password is a known one.
@@ -26,7 +26,7 @@ runcmd:
       echo
       echo "db-branch evaluation VM"
       echo "  Console:  https://$ip:7080/  (self-signed certificate; admin console: /admin)"
-      echo "  Base:     shop (MySQL 8.4, sample data). Try: sudo db-branch branch create try --base shop --ttl 1h --record"
+      echo "  Base:     shop (MySQL 8.0, sample data). Try: sudo db-branch branch create try --base shop --ttl 1h --record"
       echo "  Trial:    the history module and the other paid modules run without a key until about $until_day"
       echo "  Pool:     file-backed, for evaluation only"
       echo

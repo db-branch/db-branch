@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,10 +305,11 @@ func (s *Server) createBase(w http.ResponseWriter, r *http.Request, svc Branches
 
 func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Branches) {
 	var in struct {
-		Engine       string    `json:"engine"`
-		Name         string    `json:"name"`
-		Node         string    `json:"node"`
-		ReplicaNodes *[]string `json:"replica_nodes"`
+		Engine       string    `json:"engine,omitempty"`
+		Runtime      string    `json:"runtime,omitempty"`
+		Name         string    `json:"name,omitempty"`
+		Node         string    `json:"node,omitempty"`
+		ReplicaNodes *[]string `json:"replica_nodes,omitempty"`
 	}
 	if r.Body != nil {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
@@ -325,11 +325,30 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 		s.forward(w, r, in.Node)
 		return
 	}
+	var explicit *domain.RuntimeRef
+	if in.Runtime != "" {
+		parsed, err := domain.ParseRuntimeRef(in.Runtime)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		explicit = &parsed
+	}
 	engStr := in.Engine
 	if engStr == "" {
-		engStr = string(domain.MySQL)
+		if explicit != nil {
+			engStr = string(explicit.Engine)
+		} else {
+			engStr = string(domain.MySQL)
+		}
 	}
 	eng := domain.Engine(engStr)
+	if explicit != nil {
+		if err := domain.ValidateSampleRuntime(eng, *explicit); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	sqlText, ok := domain.SampleSQL(eng)
 	if !ok {
 		if _, known := domain.DefaultRuntimes.Spec(eng); known {
@@ -359,7 +378,7 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 		writeError(w, http.StatusServiceUnavailable, "not_initialized", "runtimes are not available on this node")
 		return
 	}
-	ref, needInstall, err := s.resolveSampleRuntime(r.Context(), eng)
+	ref, needInstall, err := s.resolveSampleRuntime(r.Context(), eng, explicit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -409,46 +428,13 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 		})
 }
 
-func (s *Server) resolveSampleRuntime(ctx context.Context, eng domain.Engine) (ref domain.RuntimeRef, needInstall bool, err error) {
+func (s *Server) resolveSampleRuntime(ctx context.Context, eng domain.Engine, explicit *domain.RuntimeRef) (ref domain.RuntimeRef, needInstall bool, err error) {
 	installed, err := s.Runtimes.List(ctx)
 	if err != nil {
 		return domain.RuntimeRef{}, false, err
 	}
 	avail := s.Runtimes.Available(eng)
-	hasInstalled := map[domain.RuntimeRef]bool{}
-	var suitable []domain.RuntimeRef
-	for _, r := range installed {
-		if r.Engine == eng && domain.SampleRuntimeSuitable(r) {
-			hasInstalled[r] = true
-			suitable = append(suitable, r)
-		}
-	}
-	if len(suitable) > 0 {
-		if eng == domain.MySQL {
-			def := domain.RuntimeRef{Engine: domain.MySQL, Version: domain.DefaultSampleMySQLVersion}
-			if hasInstalled[def] {
-				return def, false, nil
-			}
-		}
-		for _, a := range avail {
-			if hasInstalled[a] {
-				return a, false, nil
-			}
-		}
-		return suitable[0], false, nil
-	}
-	if eng == domain.MySQL {
-		def := domain.RuntimeRef{Engine: domain.MySQL, Version: domain.DefaultSampleMySQLVersion}
-		if slices.Contains(avail, def) {
-			return def, true, nil
-		}
-	}
-	for _, a := range avail {
-		if domain.SampleRuntimeSuitable(a) {
-			return a, true, nil
-		}
-	}
-	return domain.RuntimeRef{}, false, fmt.Errorf("%s: %w", eng, domain.ErrRuntimeNotFound)
+	return domain.ResolveSampleRuntime(eng, explicit, installed, avail)
 }
 
 // forwardBase passes work on a base held by another node to that node, or
