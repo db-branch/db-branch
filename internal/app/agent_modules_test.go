@@ -823,12 +823,18 @@ func TestRecordLoadErrors_LoadErrorをmoduleProblemsへ記録する(t *testing.T
 	}
 }
 
-type atomicBool struct{ v sync.Mutex; b bool }
+type atomicBool struct {
+	v sync.Mutex
+	b bool
+}
 
 func (a *atomicBool) Set(v bool) { a.v.Lock(); a.b = v; a.v.Unlock() }
 func (a *atomicBool) Load() bool { a.v.Lock(); defer a.v.Unlock(); return a.b }
 
-type atomicInt struct{ v sync.Mutex; n int }
+type atomicInt struct {
+	v sync.Mutex
+	n int
+}
 
-func (a *atomicInt) Add(d int)  { a.v.Lock(); a.n += d; a.v.Unlock() }
-func (a *atomicInt) Load() int  { a.v.Lock(); defer a.v.Unlock(); return a.n }
+func (a *atomicInt) Add(d int) { a.v.Lock(); a.n += d; a.v.Unlock() }
+func (a *atomicInt) Load() int { a.v.Lock(); defer a.v.Unlock(); return a.n }

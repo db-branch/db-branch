@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -71,7 +72,9 @@ func TestWireUpdates_単一ノードでも稼働中モジュールと問題を�
 		t.Errorf("view nodes = %+v", v.Nodes)
 	}
 
-	if err := upd.Tick(ctx); err != nil {
+	// wireUpdates also runs its own supervision loop, which may finish the
+	// rollout first; then this Tick answers ErrConflict ("the rollout is done").
+	if err := upd.Tick(ctx); err != nil && !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("Tick: %v", err)
 	}
 	gotR, err := st.GetRollout(ctx)
