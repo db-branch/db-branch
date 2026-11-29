@@ -3,6 +3,10 @@ Description=db-branch agent
 Documentation=https://github.com/db-branch/db-branch
 After=network-online.target zfs.target
 Wants=network-online.target
+# Upgrading several module packages at once restarts the agent from each
+# package's maintainer script; the default start limit (5 in 10 s) would then
+# leave it stopped. A crash loop is still slowed by RestartSec.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
