@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,7 +21,23 @@ func TestWireUpdates_単一ノードでも稼働中モジュールと問題を�
 	version = "0.4.3"
 	t.Cleanup(func() { version = prevVersion })
 
-	st := &filestore.Store{Path: filepath.Join(t.TempDir(), "state.json")}
+	// wireUpdates starts a supervision loop that writes the state until ctx is
+	// cancelled; t.TempDir's cleanup could race a write still in flight. Stop
+	// the loop first and retry the removal briefly.
+	dir, err := os.MkdirTemp("", "wireupdates-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		for i := 0; i < 50; i++ {
+			if os.RemoveAll(dir) == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	st := &filestore.Store{Path: filepath.Join(dir, "state.json")}
 	now := time.Now().UTC()
 	if err := st.PutModule(ctx, domain.ModuleSpec{Name: "proxysql", Version: "0.4.1", Wanted: true}); err != nil {
 		t.Fatal(err)
