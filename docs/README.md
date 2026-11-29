@@ -4,6 +4,7 @@ The documents in this directory are written in **Japanese**. English user docume
 
 | File | What it covers |
 |---|---|
+| [getting-started.md](getting-started.md) | Getting started: one-click sample Base (`shop`), first-time admin guided tour, sample schema and CLI/console workflow |
 | [design.md](design.md) | Overall design: goals, terminology, architecture, engines and runtimes, branch lifecycle, base snapshots, ZFS tuning, ProxySQL routing, clustering, packaging, the web console, extension modules |
 | [api.md](api.md) | REST API design: conventions, resources, operations and events, with examples (machine-readable definition: [../api/openapi.yaml](../api/openapi.yaml)) |
 | [checkpoints.md](checkpoints.md) | Branch checkpoints: saving a branch's state and restoring it without losing the others (dataset layout, restore steps, crash safety, limits) |

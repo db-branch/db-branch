@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createSeenStore, placePopover, resolveSteps, showsTour, tourKey, tourSteps } from "./tour";
+import {
+  adminTourKey,
+  adminTourSteps,
+  createSeenStore,
+  placePopover,
+  resolveSteps,
+  showsAdminTour,
+  showsTour,
+  tourKey,
+  tourSteps,
+} from "./tour";
 
 const user = { user: { id: "u1", name: "Alice", roles: ["user"] }, csrf_token: "x", branch_prefix: "alice-" };
+const admin = { user: { id: "admin", name: "admin", roles: ["admin"] }, csrf_token: "x", branch_prefix: "" };
 
 function memoryStorage() {
   const m = new Map<string, string>();
@@ -122,5 +133,41 @@ describe("placePopover", () => {
   it("対象がなければ中央", () => {
     const p = placePopover(null, size, vp);
     expect(p).toEqual({ top: 225, left: 250 });
+  });
+});
+
+describe("showsAdminTour", () => {
+  it("初回パスワード変更後の admin / scope:full に出す", () => {
+    expect(showsAdminTour(admin)).toBe(true);
+    expect(showsAdminTour({ ...admin, user: { ...admin.user, roles: ["scope:full"] } })).toBe(true);
+  });
+  it("初回パスワード変更前・未ログイン・一般ユーザーには出さない", () => {
+    expect(showsAdminTour({ ...admin, must_change_password: true })).toBe(false);
+    expect(showsAdminTour(null)).toBe(false);
+    expect(showsAdminTour(undefined)).toBe(false);
+    expect(showsAdminTour(user)).toBe(false);
+  });
+});
+
+describe("adminTourSteps", () => {
+  it("Base が無いときはサンプル Base 作成と完了待ちを含む 6 ステップを返す", () => {
+    const steps = adminTourSteps({ includeSample: true, lang: "en" });
+    expect(steps.map((s) => s.id)).toEqual(["welcome", "sample-base", "wait-base", "create-branch", "copy-dsn", "next-steps"]);
+    expect(steps[1].anchors).toContain("[data-tour=sample-base]");
+    expect(steps[5].links?.length).toBeGreaterThan(0);
+    expect(steps[5].links?.[0].href).toContain("getting-started");
+  });
+  it("すでに Base があるときはサンプル作成手順を省く", () => {
+    const steps = adminTourSteps({ includeSample: false, lang: "ja" });
+    expect(steps.map((s) => s.id)).toEqual(["welcome", "create-branch", "copy-dsn", "next-steps"]);
+    expect(steps[3].links?.[0].href).toContain("/ja/");
+  });
+  it("adminTourKey はユーザー ID ごとに別キーになる", () => {
+    expect(adminTourKey("admin")).toBe("db-branch.admin-tour.v1.admin");
+    const store = memoryStorage();
+    const seen = createSeenStore(() => store, adminTourKey);
+    seen.mark("admin");
+    expect(seen.has("admin")).toBe(true);
+    expect(seen.has("user:a@b.c")).toBe(false);
   });
 });

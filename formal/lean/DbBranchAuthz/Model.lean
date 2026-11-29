@@ -60,7 +60,7 @@ def Endpoint.action : Endpoint → String
   | .branchRecreate => "branch.recreate"
   | .baseList | .baseGet => "base.read"
   | .basePublic => "base.public"
-  | .baseCreate => "base.create"
+  | .baseCreate | .baseSample => "base.create"
   | .baseDescribe => "base.describe"
   | .baseReplicas => "base.replicas"
   | .basePatchAnonymous | .baseSnapshotPatch => "base.publish"
@@ -163,6 +163,7 @@ def Endpoint.routePath : Endpoint → String
   | .branchMerge => "/v1/branches/{name}/merge"
   | .branchRecreate => "/v1/branches/{name}/recreate"
   | .baseList | .baseCreate => "/v1/bases"
+  | .baseSample => "/v1/bases/sample"
   | .baseGet | .baseDescribe | .baseDelete => "/v1/bases/{name}"
   | .basePublic => "/v1/public/bases"
   | .baseReplicas => "/v1/bases/{name}/replicas"
@@ -224,7 +225,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .branchReset | .branchDelete | .branchExtend | .branchPause | .branchResume
   | .branchCheckpointRead | .branchCheckpointCreate | .branchCheckpointDelete
   | .branchRestore | .branchUpgrade | .branchFork | .branchMerge | .branchRecreate => "branch"
-  | .baseList | .baseGet | .basePublic | .baseCreate | .baseDescribe | .baseReplicas
+  | .baseList | .baseGet | .basePublic | .baseCreate | .baseSample | .baseDescribe | .baseReplicas
   | .basePatchAnonymous | .baseDelete | .baseSnapshot | .baseMask | .baseStart | .baseStop
   | .baseSQL | .baseLoadPath | .baseLoadUpload | .baseRefreshRead | .baseRefreshWrite
   | .baseRefreshDelete | .baseRefreshRun | .uploadCreate | .uploadRoom

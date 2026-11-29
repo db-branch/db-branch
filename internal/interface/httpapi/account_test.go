@@ -89,6 +89,21 @@ func TestPreferences_言語は本人ごとに保存されログインで返る(t
 	if body["language"] != "ja" {
 		t.Errorf("login: %v", body)
 	}
+	if resp, body := send(t, h, "PUT", "/v1/account/preferences", map[string]any{"admin_tour_seen": true}, sess); resp.StatusCode != 200 || body["admin_tour_seen"] != true || body["language"] != "ja" {
+		t.Errorf("set admin_tour_seen preserved language? status=%d body=%v", resp.StatusCode, body)
+	}
+	if _, body := send(t, h, "GET", "/v1/account/preferences", nil, sess); body["admin_tour_seen"] != true || body["tour_seen"] != false || body["language"] != "ja" {
+		t.Errorf("get prefs after tour update: %v", body)
+	}
+	if _, body := send(t, h, "GET", "/v1/auth/session", nil, sess); body["admin_tour_seen"] != true || body["language"] != "ja" {
+		t.Errorf("session after tour update: %v", body)
+	}
+	if resp, body := send(t, h, "PUT", "/v1/account/preferences", map[string]any{"tour_seen": true}, sess); resp.StatusCode != 200 || body["tour_seen"] != true || body["admin_tour_seen"] != true {
+		t.Errorf("set tour_seen: status=%d body=%v", resp.StatusCode, body)
+	}
+	if resp, _ := send(t, h, "PUT", "/v1/account/preferences", map[string]any{}, sess); resp.StatusCode != 400 {
+		t.Errorf("empty preferences update: %d, want 400", resp.StatusCode)
+	}
 	f.srv.Preferences = nil
 	if resp, _ := send(t, h, "GET", "/v1/account/preferences", nil, sess); resp.StatusCode != 503 {
 		t.Errorf("no store: %d", resp.StatusCode)

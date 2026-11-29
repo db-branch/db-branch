@@ -263,8 +263,9 @@ export function Portal() {
   const userId = session?.user.id;
   const ready = !!bases.data && bases.data.choices.length > 0 && !!mine.data;
   useEffect(() => {
-    if (ready && userId && showsTour(session) && location.pathname !== "/account" && !seenTour.has(userId)) {
+    if (ready && userId && showsTour(session) && location.pathname !== "/account" && !session.tour_seen && !seenTour.has(userId)) {
       seenTour.mark(userId);
+      api.setPreferences({ tour_seen: true }).catch(() => {});
       setTouring(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

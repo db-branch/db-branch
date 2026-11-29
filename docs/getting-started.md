@@ -1,0 +1,68 @@
+# Getting Started：サンプル Base と初回ガイドツアー
+
+db-branch を導入した直後に、手元のダンプファイルなしで動作確認できる **サンプル Base（`shop`）のワンクリック作成** と、初回ログインした管理者向けの **ガイドツアー** を備えています。
+
+## サンプル Base（`shop`）について
+
+組み込みの合成データセット `shop` には、EC サイトを模擬した以下の 4 テーブルが含まれています。
+
+| テーブル | 件数 | 主なカラム |
+|---|---|---|
+| `customers` | 10,000 | `id`, `name`, `email`, `created_at` |
+| `products` | 100 | `id`, `name`, `price` |
+| `orders` | 50,000 | `id`, `customer_id`, `status`, `created_at` |
+| `order_items` | 50,000 | `order_id`, `product_id`, `quantity` |
+
+MySQL と PostgreSQL の両方に対応しています。
+
+- **MySQL**: デフォルトは `mysql@8.4.13`（既に MySQL 8.x などの適切なランタイムが導入済みであれば再利用します）。`shop` データベースにテーブルが作成されます。
+- **PostgreSQL**: カタログ既定の最新 PostgreSQL ランタイム（未導入の場合に自動インストール）を使用します。デフォルトの `postgres` データベースにテーブルが作成されます。
+
+> [!NOTE]
+> 対応ランタイムが未インストールの場合、サンプル Base 作成時にカタログの既定ランタイムを自動ダウンロード・インストールします（目安: MySQL は x86_64 で約 80 MB / arm64 で約 800 MB・所要 30〜60 秒、PostgreSQL は約 10 MB・所要 15〜30 秒）。既に導入済みの場合は約 5 秒で完了します。
+
+## Web コンソールから作成する
+
+1. 管理者アカウント（`admin`）でログインします（初期パスワード設定後に初回ガイドツアーが自動で開きます）。
+2. Base がまだ 1 つもない状態の空画面では、**Sample Base** カードからエンジン（MySQL / PostgreSQL）を選んで **Create a sample Base** を押します（名前は `shop` で作成されます）。既に他の Base がある場合は、**Bases** 画面上部の **Sample base** ボタンからドロワーを開き、名前・エンジン・配置ノードを指定して **Create a sample Base** を押します。
+3. 作成完了後、**Branches** 画面から `shop` を元にしたブランチを作成し、表示された接続 DSN を使ってクエリを実行できます。
+
+### サンプルクエリ例
+
+```sql
+SELECT o.status,
+       COUNT(DISTINCT o.id) AS orders_count,
+       SUM(oi.quantity * p.price) AS revenue
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN products p ON p.id = oi.product_id
+GROUP BY o.status
+ORDER BY revenue DESC;
+```
+
+## CLI・API から作成する
+
+CLI からは `db-branch base create-sample` で作成できます。
+
+```sh
+# MySQL 8.4 のサンプル Base "shop" を作成して完了まで待機
+db-branch base create-sample
+
+# PostgreSQL で別名指定、完了を待たずに返却
+db-branch base create-sample --engine postgres --name pgshop --no-wait
+```
+
+REST API では [`POST /v1/bases/sample`](api.md)（必要権限: `base.create`）を使用します。同名 Base が既に存在する場合は `409 already_exists` が返ります。
+
+## 初回管理者ガイドツアー
+
+初期パスワード設定を完了した `admin`（`scope: full`）ユーザーが初めてコンソールを開くと、以下の流れを案内するインタラクティブツアーが自動表示されます。
+
+1. **ようこそ**: サンプルデータから最初のブランチ作成までの全体像
+2. **サンプル Base の作成**: エンジン選択とワンクリック作成（既に `ready` な Base がある環境では作成・待機ステップを自動スキップ）
+3. **作成完了の待機**: ランタイム取得と Base ロードの進捗確認
+4. **ブランチ作成**: 既存の Base を壊さず Copy-on-Write で即時分岐
+5. **接続 DSN のコピー**: 接続文字列をコピーしてアプリやクライアントから利用
+6. **次のステップ**: 運用ドキュメント・REST API リファレンスへの案内
+
+ツアーはいつでもスキップでき、上部ナビゲーションバーの **Tour** ボタンから再表示できます。完了／スキップ状態はユーザー単位のプリファレンス（`GET/PUT /v1/account/preferences`）に保存されます。

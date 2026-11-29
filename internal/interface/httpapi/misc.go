@@ -269,6 +269,10 @@ type sessionJSON struct {
 	MustChangePassword bool `json:"must_change_password"`
 	// Language is the user's chosen console language ("": the browser's).
 	Language string `json:"language"`
+	// AdminTourSeen and TourSeen record whether the admin / user first-visit
+	// tours have been shown for this user.
+	AdminTourSeen bool `json:"admin_tour_seen"`
+	TourSeen      bool `json:"tour_seen"`
 	// Can tells the console which of consoleActions the user may do, so
 	// it shows only the pages and buttons that work for them.
 	Can map[string]bool `json:"can"`
@@ -327,7 +331,10 @@ func (s *Server) sessionView(ctx context.Context, sess auth.Session) sessionJSON
 	}
 	v.BranchPrefix = branchPrefix(p)
 	_, v.CanChangePassword = s.passwordChanger(sess)
-	v.Language = s.language(ctx, sess.User)
+	prefs := s.preferences(ctx, sess.User)
+	v.Language = prefs["language"]
+	v.AdminTourSeen = prefs["admin_tour_seen"] == "1"
+	v.TourSeen = prefs["tour_seen"] == "1"
 	return v
 }
 

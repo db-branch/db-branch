@@ -68,6 +68,20 @@ describe("sessions", () => {
     expect(get("/v1/account/preferences").language).toBe("ja");
     expect(get("/v1/auth/session").language).toBe("ja");
     expect(b.state.keep).toBe(true);
+    expect(call("PUT", "/v1/account/preferences", { admin_tour_seen: true }).status).toBe(200);
+    expect(get("/v1/auth/session").admin_tour_seen).toBe(true);
+    expect(get("/v1/auth/session").language).toBe("ja");
+  });
+  it("creates a sample base and installs its runtime when missing", () => {
+    b.state.installed = [];
+    b.state.bases = [];
+    const res = call("POST", "/v1/bases/sample", { engine: "postgres" });
+    expect(res.status).toBe(202);
+    const id = (res.body as Operation).id;
+    vi.advanceTimersByTime(5000);
+    expect(op(id).state).toBe("succeeded");
+    expect(base("shop").runtime).toContain("postgres@");
+    expect(call("POST", "/v1/bases/sample", { engine: "mysql" }).status).toBe(409);
   });
   it("takes a password change only if it is long enough", () => {
     expect(call("PUT", "/v1/auth/password", { current_password: "a", new_password: "short" }).body).toMatchObject({ error: { code: "weak_password" } });

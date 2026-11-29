@@ -69,6 +69,39 @@ func (a *App) baseCommand() *cobra.Command {
 	create.Flags().StringVar(&node, "node", "", "cluster node to create it on (default: this node)")
 	create.Flags().StringVar(&replicas, "replicas", "", "nodes that keep a copy: all (default), origin, or node1,node2 (the origin always does)")
 
+	var sampleEngine, sampleName, sampleNode, sampleReplicas string
+	createSample := &cobra.Command{
+		Use:   "create-sample [--engine mysql|postgres] [--name shop]",
+		Short: "Create a sample base from built-in synthetic data, installing a runtime if needed",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			n, err := domain.ParseName(sampleName)
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"engine": sampleEngine, "name": n.String()}
+			if sampleNode != "" {
+				body["node"] = sampleNode
+			}
+			if sampleReplicas != "" {
+				nodes, err := parseReplicas(sampleReplicas)
+				if err != nil {
+					return err
+				}
+				body["replica_nodes"] = nodes
+			}
+			c, err := a.client()
+			if err != nil {
+				return err
+			}
+			return a.start(cmd.Context(), c, "POST", "/v1/bases/sample", body, noWait)
+		},
+	}
+	createSample.Flags().StringVar(&sampleEngine, "engine", string(domain.MySQL), "database engine: mysql or postgres")
+	createSample.Flags().StringVar(&sampleName, "name", domain.SampleBaseName, "base name")
+	createSample.Flags().StringVar(&sampleNode, "node", "", "cluster node to create it on (default: this node)")
+	createSample.Flags().StringVar(&sampleReplicas, "replicas", "", "nodes that keep a copy: all (default), origin, or node1,node2 (the origin always does)")
+
 	snapshot := &cobra.Command{
 		Use:   "snapshot <name>",
 		Short: "Stop the base server cleanly and take a new snapshot",
@@ -77,7 +110,7 @@ func (a *App) baseCommand() *cobra.Command {
 			return a.start(cmd.Context(), c, "POST", "/v1/bases/"+n.String()+"/snapshots", nil, noWait)
 		}),
 	}
-	for _, c := range []*cobra.Command{create, snapshot} {
+	for _, c := range []*cobra.Command{create, createSample, snapshot} {
 		c.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
 	}
 
@@ -150,7 +183,7 @@ func (a *App) baseCommand() *cobra.Command {
 		return cmd
 	}
 	// base mask is hidden from the 1.0 CLI surface (DECISIONS.md 8-c).
-	cmd.AddCommand(create, snapshot, list, show,
+	cmd.AddCommand(create, createSample, snapshot, list, show,
 		simple("start", "Start the base server (to load more data before the next snapshot)", "POST", "/start"),
 		simple("stop", "Stop the base server cleanly", "POST", "/stop"),
 		simple("delete", "Delete a base no branch uses", "DELETE", ""),

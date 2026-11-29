@@ -35,4 +35,21 @@ describe("TourCard", () => {
     expect(html).not.toContain(">Next<");
     expect(html).not.toContain(">Skip tour<");
   });
+  it("リンク一覧があればカード内に描画する", () => {
+    const html = renderToStaticMarkup(
+      <TourCard
+        id="t"
+        title="Next steps"
+        body="Read more."
+        index={3}
+        total={4}
+        links={[{ label: "Getting started guide", href: "https://db-branch.com/docs/getting-started/" }]}
+        onNext={noop}
+        onBack={noop}
+        onSkip={noop}
+      />,
+    );
+    expect(html).toContain('href="https://db-branch.com/docs/getting-started/"');
+    expect(html).toContain("Getting started guide");
+  });
 });

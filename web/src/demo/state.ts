@@ -52,6 +52,8 @@ export type State = {
   user: Who | null;
   csrf: string;
   language: string;
+  adminTourSeen?: boolean;
+  tourSeen?: boolean;
   // keep: the next reload (a language switch) keeps this state.
   keep: boolean;
   installed: string[];
