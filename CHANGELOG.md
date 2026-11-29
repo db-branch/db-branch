@@ -15,6 +15,8 @@ Fixes console updates that failed on single-node clusters, and keeps older modul
 
 ### Fixed
 
+- **The agent no longer stays stopped after several module packages are upgraded at once.** Each module package restarts the agent from its maintainer scripts (the `0.1.4` modules also in `postrm upgrade`), which could exceed systemd's default start limit (5 starts in 10 s). `db-branch.service` now sets `StartLimitIntervalSec=0`; a crash loop is still slowed by `RestartSec=5s`.
+
 - **Prevent old modules (`0.1.4`) from stalling updates and isolate module startup/configure failures (`UPD-MODHANG`)**:
   - Fixed single-node `wireUpdates` omitting the node's running `Modules` and `ModuleProblems`, which caused single-node `update apply` rollouts upgrading modules (such as `db-branch-proxysql`) to fail with `"node did not report <pkg> <ver> within 15m0s"` and `/v1/updates` to show `nodes[0].modules = {}`.
   - Added `Info.HostStreams` capability negotiation in `pkg/ext/plugin` while keeping `Handshake.ProtocolVersion = 1` so older modules (such as `0.1.4`) are not offered newer broker streams like `UsersID`, eliminating `[ERR] plugin: plugin acceptAndServe error: timeout waiting for accept` logs and idle stream waits.
