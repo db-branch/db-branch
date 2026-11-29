@@ -552,3 +552,77 @@ func TestProxySQLScripts_引数分岐に従ってsystemd操作を行う(t *testi
 		}
 	})
 }
+
+func TestPostinst_dpkgトリガーで同一トランザクションの再起動を1回にまとめる(t *testing.T) {
+	t.Run("DPKG実行中にdpkg-triggerが使えるならconfigureでは再起動せずtriggeredで1回再起動する", func(t *testing.T) {
+		s := newScriptEnv(t, true)
+		s.writeStub("dpkg-trigger", "#!/bin/sh\necho \"dpkg-trigger $*\" >> \"$CALL_LOG\"\nexit 0\n")
+		out, err := s.run("scripts/postinst", []string{
+			"DPKG_MAINTSCRIPT_PACKAGE=db-branch",
+			"STUB_GROUP_DB_BRANCH=1",
+			"STUB_USER_DB_BRANCH=1",
+			"STUB_GROUP_ADMIN=1",
+			"STUB_ENABLED=1",
+		}, "configure", "0.4.3")
+		if err != nil {
+			t.Fatalf("postinst configure with dpkg-trigger failed: %v\n%s", err, out)
+		}
+		calls := s.calls()
+		if !slices.Contains(calls, "dpkg-trigger --no-await db-branch-restart") {
+			t.Errorf("expected dpkg-trigger call, got: %v", calls)
+		}
+		if slices.Contains(calls, "systemctl restart db-branch.service") || slices.Contains(calls, "systemctl try-restart db-branch.service") {
+			t.Errorf("configure must defer restart when dpkg-trigger succeeds: %v", calls)
+		}
+
+		// triggered phase runs the actual restart once.
+		out, err = s.run("scripts/postinst", []string{"STUB_ENABLED=1"}, "triggered", "db-branch-restart /usr/lib/db-branch/modules")
+		if err != nil {
+			t.Fatalf("postinst triggered failed: %v\n%s", err, out)
+		}
+		if !slices.Contains(s.calls(), "systemctl restart db-branch.service") {
+			t.Errorf("triggered must restart enabled service: %v", s.calls())
+		}
+	})
+
+	t.Run("triggeredはdisabledならtry-restartしpolicy-rc.dが101なら再起動しない", func(t *testing.T) {
+		s := newScriptEnv(t, true)
+		if out, err := s.run("scripts/postinst", []string{"STUB_ENABLED=0"}, "triggered", "/usr/lib/db-branch/modules"); err != nil {
+			t.Fatalf("postinst triggered (disabled) failed: %v\n%s", err, out)
+		}
+		if !slices.Contains(s.calls(), "systemctl try-restart db-branch.service") {
+			t.Errorf("expected try-restart for disabled service: %v", s.calls())
+		}
+
+		sPolicy := newScriptEnv(t, true)
+		sPolicy.installPolicyRCD(101)
+		if out, err := sPolicy.run("scripts/postinst", []string{"STUB_ENABLED=1"}, "triggered", "db-branch-restart"); err != nil {
+			t.Fatalf("postinst triggered with policy-rc.d=101 failed: %v\n%s", err, out)
+		}
+		if slices.Contains(sPolicy.calls(), "systemctl restart db-branch.service") {
+			t.Errorf("policy-rc.d 101 must prevent restart in triggered: %v", sPolicy.calls())
+		}
+	})
+
+	t.Run("proxysqlはdb-branchがトリガーを登録済みなら直接try-restartしない", func(t *testing.T) {
+		for _, entry := range []string{
+			"/usr/lib/db-branch/modules db-branch/noawait\n",
+			"/usr/lib/db-branch/modules db-branch\n",
+		} {
+			s := newScriptEnv(t, true)
+			s.touch("var/lib/dpkg/triggers/File", entry)
+			if out, err := s.run("proxysql/postinst", []string{"DPKG_MAINTSCRIPT_PACKAGE=db-branch-proxysql"}, "configure", "0.4.3"); err != nil {
+				t.Fatalf("proxysql/postinst (%q) failed: %v\n%s", entry, err, out)
+			}
+			if slices.Contains(s.calls(), "systemctl try-restart db-branch.service") {
+				t.Errorf("proxysql/postinst (%q) must skip direct try-restart when trigger is registered: %v", entry, s.calls())
+			}
+			if out, err := s.run("proxysql/restart-agent", []string{"DPKG_MAINTSCRIPT_PACKAGE=db-branch-proxysql"}, "remove"); err != nil {
+				t.Fatalf("proxysql/restart-agent (%q) failed: %v\n%s", entry, err, out)
+			}
+			if slices.Contains(s.calls(), "systemctl try-restart db-branch.service") {
+				t.Errorf("proxysql/restart-agent (%q) must skip direct try-restart when trigger is registered: %v", entry, s.calls())
+			}
+		}
+	})
+}

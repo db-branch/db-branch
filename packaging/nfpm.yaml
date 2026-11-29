@@ -85,3 +85,9 @@ scripts:
   postinstall: packaging/scripts/postinst
   preremove: packaging/scripts/prerm
   postremove: packaging/scripts/postrm
+
+deb:
+  triggers:
+    interest_noawait:
+      - /usr/lib/db-branch/modules
+      - db-branch-restart

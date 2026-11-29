@@ -219,10 +219,16 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		offerRuntimes()
 		srv.Runtimes = a.Runtimes
 	}
+	problems := &moduleProblems{m: map[string]string{}}
+	if cl != nil {
+		problems.onChange = cl.beatNow
+	}
 	mods, err := plugin.Load(ModulesDir, log)
 	if err != nil {
 		log.Error("loading modules", "err", err)
+		recordLoadErrors(problems, err)
 	}
+	reg := &moduleRegistry{}
 	var loaded []ext.Module
 	var loadedNames []string
 	moduleSettings := map[string][]ext.Setting{}
@@ -231,13 +237,17 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		loaded = append(loaded, m.Module)
 		loadedNames = append(loadedNames, m.Info.Name)
 		moduleSettings[m.Info.Name] = m.Info.Settings
-		srv.Modules = append(srv.Modules, m.Info.Name+" "+m.Info.Version)
+		if m.Module.Starter == nil {
+			reg.add(m.Info.Name, m.Info.Version)
+		}
 		if m.Module.RequiresLicense {
 			srv.PaidModules = append(srv.PaidModules, m.Info.Name)
 		}
 	}
 	defer cancelRun()
 	srv.Ext, srv.Log = ext.Combine(loaded), log
+	srv.ActiveModules = reg.list
+	srv.ModuleProblems = problems.all
 	srv.ExtHandlers = map[string]ext.Handler{}
 	for _, m := range mods {
 		if m.Module.Handler != nil {
@@ -290,17 +300,18 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 			srv.Auth.RevokeTokens = tokens.RevokeByOwner
 		}
 	}
-	startModules(runCtx, a, cfg, node, mods, srv.BranchHost(), srv.ModuleAPI, newUserHost(srv.Auth, tokens, log), log)
+	var onStarted func()
 	if cl != nil {
-		cl.modules = srv.Modules
+		onStarted = cl.beatNow
+	}
+	starter := startModules(runCtx, a, cfg, node, mods, srv.BranchHost(), srv.ModuleAPI, newUserHost(srv.Auth, tokens, log), reg, problems, onStarted, log)
+	go starter.retryLoop(runCtx)
+	srv.Modules = reg.list()
+	if cl != nil {
+		cl.modulesFn = reg.list
 		cl.checkpoints = svcCheckpoints(a)
 		cl.beatNow()
 	}
-	problems := &moduleProblems{m: map[string]string{}}
-	if cl != nil {
-		problems.onChange = cl.beatNow
-	}
-	srv.ModuleProblems = problems.all
 	arc := &arcNode{ctl: &arccap.Controller{Sys: zfsarc.System, Initial: func() (uint64, error) { return initialArc(cfg, zfsarc.System) }}}
 	nodes := func() int { return 1 }
 	if cl == nil {
@@ -324,7 +335,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	if svc, err := a.Branches(); err == nil {
 		var rolled func(context.Context) map[string]string
 		var rolling func(context.Context) bool
-		if upd := wireUpdates(runCtx, svc.Store, cl, node, bus, log); upd != nil {
+		if upd := wireUpdates(runCtx, svc.Store, cl, node, reg.list, problems.all, bus, log); upd != nil {
 			srv.Updates, rolled, rolling = upd, upd.Rolled, upd.Running
 		}
 		leading := func() bool { return true }

@@ -10,6 +10,22 @@ policy_allows() {
 	return 0
 }
 
+restart_agent() {
+	if [ -z "$1" ]; then
+		if policy_allows db-branch.service restart; then
+			systemctl restart db-branch.service
+		fi
+	elif systemctl is-enabled --quiet db-branch.service 2>/dev/null; then
+		if policy_allows db-branch.service restart; then
+			systemctl restart db-branch.service
+		fi
+	else
+		if policy_allows db-branch.service try-restart; then
+			systemctl try-restart db-branch.service
+		fi
+	fi
+}
+
 case "$1" in
 configure)
 	if [ -z "${DPKG_ROOT:-}" ]; then
@@ -39,18 +55,17 @@ configure)
 		systemctl daemon-reload
 		if [ -z "$2" ]; then
 			systemctl enable db-branch.service >/dev/null
-			if policy_allows db-branch.service restart; then
-				systemctl restart db-branch.service
-			fi
-		elif systemctl is-enabled --quiet db-branch.service 2>/dev/null; then
-			if policy_allows db-branch.service restart; then
-				systemctl restart db-branch.service
-			fi
-		else
-			if policy_allows db-branch.service try-restart; then
-				systemctl try-restart db-branch.service
-			fi
 		fi
+		if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ] && command -v dpkg-trigger >/dev/null 2>&1 && dpkg-trigger --no-await db-branch-restart >/dev/null 2>&1; then
+			:
+		else
+			restart_agent "$2"
+		fi
+	fi
+	;;
+triggered)
+	if [ -z "${DPKG_ROOT:-}" ] && [ -d "${DB_BRANCH_PKG_ROOT:-}/run/systemd/system" ]; then
+		restart_agent triggered
 	fi
 	;;
 abort-upgrade|abort-remove|abort-deconfigure)

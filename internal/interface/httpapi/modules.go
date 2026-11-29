@@ -72,7 +72,7 @@ func (s *Server) loadedModules(ctx context.Context) (map[string]map[string]strin
 		}
 	}
 	if s.Cluster == nil {
-		add(s.Node, s.Modules)
+		add(s.Node, s.activeModules())
 		if s.ModuleProblems != nil {
 			problems[s.Node] = s.ModuleProblems()
 		}

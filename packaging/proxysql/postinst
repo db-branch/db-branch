@@ -13,6 +13,11 @@ policy_allows() {
 	return 0
 }
 
+core_handles_module_trigger() {
+	[ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ] &&
+		grep -Eqs '^/usr/lib/db-branch/modules[[:space:]]+db-branch(/noawait)?$' "${DB_BRANCH_PKG_ROOT:-}/var/lib/dpkg/triggers/File" 2>/dev/null
+}
+
 case "$1" in
 configure)
 	if [ -z "${DPKG_ROOT:-}" ] && [ -d "${DB_BRANCH_PKG_ROOT:-}/run/systemd/system" ]; then
@@ -23,7 +28,7 @@ configure)
 				systemctl enable proxysql.service >/dev/null 2>&1 || true
 			fi
 		fi
-		if policy_allows db-branch.service try-restart; then
+		if ! core_handles_module_trigger && policy_allows db-branch.service try-restart; then
 			systemctl try-restart db-branch.service || true
 		fi
 	fi

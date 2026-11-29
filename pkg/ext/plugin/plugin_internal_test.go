@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/rpc"
 	"os"
 	"strings"
 	"syscall"
@@ -713,5 +714,87 @@ func Test認証と認可と監査とブランチ方針をRPC越しに運ぶ(t *t
 		if gotExt != tcCase.wantExtend || gotCap != tcCase.wantTTLCap {
 			t.Errorf("%+v: extend=%v cap=%v, want %v %v", tcCase.info, gotExt, gotCap, tcCase.wantExtend, tcCase.wantTTLCap)
 		}
+	}
+}
+
+type legacyRPCServer struct {
+	gotArgs chan StartArgs
+	broker  *goplugin.MuxBroker
+}
+
+func (s *legacyRPCServer) Info(_ struct{}, out *Info) error {
+	*out = Info{Name: "legacy", Version: "0.1.4", Starter: true} // HostStreams == 0
+	return nil
+}
+
+func (s *legacyRPCServer) Start(a StartArgs, _ *RPCError) error {
+	s.gotArgs <- a
+	if conn, err := s.broker.Dial(a.StoreID); err == nil {
+		_ = conn.Close()
+	}
+	return nil
+}
+
+type legacyPlugin struct{ srv *legacyRPCServer }
+
+func (p *legacyPlugin) Server(b *goplugin.MuxBroker) (any, error) {
+	p.srv.broker = b
+	return p.srv, nil
+}
+func (p *legacyPlugin) Client(b *goplugin.MuxBroker, c *rpc.Client) (any, error) {
+	return &Remote{c: c, broker: b}, nil
+}
+
+func TestStart_古いモジュールはUsersストリームを開かずタイムアウトエラーを出さない(t *testing.T) {
+	srv := &legacyRPCServer{gotArgs: make(chan StartArgs, 1)}
+	c, _ := goplugin.TestPluginRPCConn(t, map[string]goplugin.Plugin{pluginName: &legacyPlugin{srv: srv}}, nil)
+	t.Cleanup(func() { c.Close() })
+	raw, err := c.Dispense(pluginName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := raw.(*Remote)
+	if err := r.Start(context.Background(), ext.Host{Node: "n1", Store: memStore{}, Users: &fakeUserHost{}}); err != nil {
+		t.Fatalf("Start legacy module: %v", err)
+	}
+	got := <-srv.gotArgs
+	if got.StoreID == 0 {
+		t.Error("expected StoreID to be passed")
+	}
+	if got.UsersID != 0 {
+		t.Errorf("UsersID = %d, want 0 for legacy module without HostStreams", got.UsersID)
+	}
+}
+
+type blockingModule struct {
+	unblock chan struct{}
+}
+
+func (b blockingModule) Start(context.Context, ext.Host) error {
+	<-b.unblock
+	return nil
+}
+
+func (b blockingModule) Configure(context.Context, map[string]string) error {
+	<-b.unblock
+	return nil
+}
+
+func TestRemote_呼び出し期限を過ぎたStartとConfigureは即座にタイムアウトを返す(t *testing.T) {
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+	bm := blockingModule{unblock: unblock}
+	r := remoteFor(t, ext.Module{Name: "slow", Starter: bm, Configurable: bm})
+
+	tCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := r.Start(tCtx, ext.Host{Node: "n1", Store: memStore{}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Start err = %v, want DeadlineExceeded", err)
+	}
+
+	tCtx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	if err := r.Configure(tCtx2, map[string]string{"k": "v"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Configure err = %v, want DeadlineExceeded", err)
 	}
 }

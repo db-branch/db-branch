@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prevent old modules (`0.1.4`) from stalling updates and isolate module startup/configure failures (`UPD-MODHANG`)**:
+  - Fixed single-node `wireUpdates` omitting the node's running `Modules` and `ModuleProblems`, which caused single-node `update apply` rollouts upgrading modules (such as `db-branch-proxysql`) to fail with `"node did not report <pkg> <ver> within 15m0s"` and `/v1/updates` to show `nodes[0].modules = {}`.
+  - Added `Info.HostStreams` capability negotiation in `pkg/ext/plugin` while keeping `Handshake.ProtocolVersion = 1` so older modules (such as `0.1.4`) are not offered newer broker streams like `UsersID`, eliminating `[ERR] plugin: plugin acceptAndServe error: timeout waiting for accept` logs and idle stream waits.
+  - Added timeouts (`StartTimeout`, `ControlTimeout`, `moduleCallTimeout`, and context-aware `Remote.call`), parallelized module `Load`/`Start`/`Configure` with non-stacking in-flight guards and background `Start` retries, reported only working modules alongside `Load`/`Start` failures in `ModuleProblems`, and surfaced `ModuleProblems` in update rollout timeout errors.
+  - Added dpkg `interest-noawait` triggers (`/usr/lib/db-branch/modules` and `db-branch-restart`) to `db-branch` and trigger awareness to `db-branch-proxysql` so upgrading core and modules in one transaction restarts `db-branch.service` once at the end instead of interrupting agent startup mid-load.
+
 ### Changed
 
 - **Clarify cluster update wording (`UPD-WORDING`)**: verified on the live cluster that rolling updates (`db-branch update apply`) and package upgrades restart only `db-branch.service` while `db-branch-mysqld@*`, `db-branch-postgres@*`, `db-branch-rt@*`, and `proxysql.service` keep running without dropping direct or ProxySQL connections; updated the Settings → Updates confirmation and hint text (`en`/`ja`), CLI `update apply` output, `docs/updates.md`, and `api/openapi.yaml` to state that database servers keep running and only the updating node's API and console are briefly unavailable.

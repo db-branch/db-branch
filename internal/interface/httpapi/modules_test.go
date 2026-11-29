@@ -332,3 +332,41 @@ func TestModules_既定4つ以外はbetaとbeta_availableを返す(t *testing.T)
 		t.Errorf("beta_available should be omitted when none are beta: %v", body["beta_available"])
 	}
 }
+
+func TestActiveModules_動的コールバックがcapabilitiesとmodulesとmetricsに反映される(t *testing.T) {
+	f := newFixture(t)
+	mods := []string{"proxysql 0.4.3"}
+	f.srv.ActiveModules = func() []string { return mods }
+	f.srv.ModuleAdmin = &fakeModules{specs: []domain.ModuleSpec{
+		{Name: "auth", Version: "0.1.4", Wanted: true},
+		{Name: "proxysql", Version: "0.4.3", Wanted: true},
+	}}
+
+	_, caps := f.do(t, "GET", "/v1/capabilities", nil)
+	if got := caps["modules"].([]any); len(got) != 1 || got[0] != "proxysql 0.4.3" {
+		t.Fatalf("capabilities modules = %v", got)
+	}
+	_, list := f.do(t, "GET", "/v1/modules", nil)
+	items := list["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["nodes"].([]any)[0].(map[string]any)["loaded"] != "" {
+		t.Fatalf("initial /v1/modules items = %v", items)
+	}
+
+	// Simulate auth recovering via retry.
+	mods = []string{"proxysql 0.4.3", "auth 0.1.4"}
+	_, caps = f.do(t, "GET", "/v1/capabilities", nil)
+	if got := caps["modules"].([]any); len(got) != 2 || got[1] != "auth 0.1.4" {
+		t.Fatalf("recovered capabilities modules = %v", got)
+	}
+	_, list = f.do(t, "GET", "/v1/modules", nil)
+	items = list["items"].([]any)
+	authNode := items[0].(map[string]any)["nodes"].([]any)[0].(map[string]any)
+	if authNode["loaded"] != "0.1.4" || authNode["current"] != true {
+		t.Errorf("recovered auth node = %v", authNode)
+	}
+	_, cluster := f.do(t, "GET", "/v1/cluster", nil)
+	nodeMods := cluster["nodes"].([]any)[0].(map[string]any)["modules"].([]any)
+	if len(nodeMods) != 2 || nodeMods[1] != "auth 0.1.4" {
+		t.Errorf("/v1/cluster node modules = %v", nodeMods)
+	}
+}

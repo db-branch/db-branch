@@ -51,7 +51,8 @@ type clusterRuntime struct {
 	// checkpoints is whether this node's storage supports checkpoints, for the heartbeat.
 	checkpoints bool
 	// modules are the modules this agent runs, for the heartbeat.
-	modules []string
+	modules   []string
+	modulesFn func() []string
 	// moduleChanged is called when the recorded modules change. Optional.
 	moduleChanged func()
 	// problems returns this node's module problems for the heartbeat. Optional.

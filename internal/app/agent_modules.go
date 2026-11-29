@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -154,7 +155,9 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	lic := &licensing.Service{Root: licenseRoot(), Clock: time.Now, Nodes: nodes, Settings: set}
 	lic.Trial, _ = svc.Store.(domain.TrialStore)
 	var applyMu sync.Mutex
+	var cfgMu sync.Mutex
 	applied := map[string]string{}
+	inFlight := map[string]bool{}
 	apply := func() {
 		applyMu.Lock()
 		defer applyMu.Unlock()
@@ -252,6 +255,13 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 				trial = at.Format(time.RFC3339)
 			}
 		}
+		timeout := moduleCallTimeout
+		type cfgTask struct {
+			mod     *plugin.Loaded
+			values  map[string]string
+			payload string
+		}
+		var tasks []cfgTask
 		for _, m := range mods {
 			if m.Module.Configurable == nil {
 				continue
@@ -262,19 +272,53 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			}
 			v[ext.LicenseKey], v[ext.NodesKey], v[ext.TrialKey] = core["license.key"], strconv.Itoa(nodes()), trial
 			b, _ := json.Marshal(v)
-			if applied[m.Info.Name] == string(b) {
-				continue
+			payload := string(b)
+			cfgMu.Lock()
+			busy := inFlight[m.Info.Name]
+			donePayload := applied[m.Info.Name]
+			if !busy && donePayload != payload {
+				inFlight[m.Info.Name] = true
+				tasks = append(tasks, cfgTask{mod: m, values: v, payload: payload})
 			}
-			if err := m.Module.Configurable.Configure(ctx, v); err != nil {
-				if problems.set(m.Info.Name, err.Error()) {
-					log.Warn("configuring module", "module", m.Info.Name, "err", err)
+			cfgMu.Unlock()
+		}
+		if len(tasks) > 0 {
+			var wg sync.WaitGroup
+			for _, t := range tasks {
+				wg.Add(1)
+				go func(t cfgTask) {
+					defer wg.Done()
+					callCtx, cancel := context.WithTimeout(ctx, timeout)
+					err := t.mod.Module.Configurable.Configure(callCtx, t.values)
+					cancel()
+					cfgMu.Lock()
+					delete(inFlight, t.mod.Info.Name)
+					if err == nil {
+						applied[t.mod.Info.Name] = t.payload
+					}
+					cfgMu.Unlock()
+					if err != nil {
+						if problems.set(t.mod.Info.Name, err.Error()) {
+							log.Warn("configuring module", "module", t.mod.Info.Name, "err", err)
+						}
+						return
+					}
+					if problems.set(t.mod.Info.Name, "") {
+						log.Info("module configured", "module", t.mod.Info.Name)
+					}
+				}(t)
+			}
+			if waitGroupTimeout(ctx, &wg, timeout+50*time.Millisecond) {
+				cfgMu.Lock()
+				for _, t := range tasks {
+					if inFlight[t.mod.Info.Name] {
+						if problems.set(t.mod.Info.Name, fmt.Sprintf("configure timed out after %s", timeout)) {
+							log.Warn("configuring module timed out", "module", t.mod.Info.Name, "timeout", timeout)
+						}
+					}
 				}
-				continue
+				cfgMu.Unlock()
 			}
-			if problems.set(m.Info.Name, "") {
-				log.Info("module configured", "module", m.Info.Name)
-			}
-			applied[m.Info.Name] = string(b)
 		}
 	}
 	apply()
@@ -323,7 +367,16 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 		if err != nil {
 			return nil
 		}
-		pending := domain.PendingModules(specs, loadedNames)
+		active := loadedNames
+		if srv.ActiveModules != nil {
+			entries := srv.ActiveModules()
+			active = make([]string, 0, len(entries))
+			for _, e := range entries {
+				name, _, _ := strings.Cut(e, " ")
+				active = append(active, name)
+			}
+		}
+		pending := domain.PendingModules(specs, active)
 		for _, engine := range domain.PendingRuntimeModules(specs, loadedRuntimes) {
 			pending = append(pending, domain.RuntimeModuleName(engine))
 		}
@@ -581,10 +634,11 @@ func (a *arcNode) report() (uint64, string) {
 	return a.ctl.EffectiveMB(), p
 }
 
-// moduleProblems are the last Configure or module-sync errors on this node
-// (e.g. "licence expired" or sync failure), shown in the console and metrics.
+// moduleProblems are the last Start/Load, Configure, or module-sync errors on
+// this node (e.g. "licence expired" or sync failure), shown in the console and metrics.
 type moduleProblems struct {
 	mu       sync.Mutex
+	start    map[string]string
 	m        map[string]string
 	sync     map[string]string
 	onChange func()
@@ -596,18 +650,16 @@ func (p *moduleProblems) notifyChange() {
 	}
 }
 
-// set records a module's configure problem ("" when none) and reports whether
-// it changed, so it is logged once rather than at every retry.
-func (p *moduleProblems) set(name, problem string) bool {
+func (p *moduleProblems) setIn(target *map[string]string, name, problem string) bool {
 	p.mu.Lock()
-	if p.m == nil {
-		p.m = map[string]string{}
+	if *target == nil {
+		*target = map[string]string{}
 	}
-	changed := p.m[name] != problem
+	changed := (*target)[name] != problem
 	if problem == "" {
-		delete(p.m, name)
+		delete(*target, name)
 	} else {
-		p.m[name] = problem
+		(*target)[name] = problem
 	}
 	p.mu.Unlock()
 	if changed {
@@ -616,23 +668,20 @@ func (p *moduleProblems) set(name, problem string) bool {
 	return changed
 }
 
+// set records a module's configure problem ("" when none) and reports whether
+// it changed, so it is logged once rather than at every retry.
+func (p *moduleProblems) set(name, problem string) bool {
+	return p.setIn(&p.m, name, problem)
+}
+
+// setStart records a module's load or start problem ("" when none).
+func (p *moduleProblems) setStart(name, problem string) bool {
+	return p.setIn(&p.start, name, problem)
+}
+
 // setSync records a module's sync or version-mismatch problem ("" when none).
 func (p *moduleProblems) setSync(name, problem string) bool {
-	p.mu.Lock()
-	if p.sync == nil {
-		p.sync = map[string]string{}
-	}
-	changed := p.sync[name] != problem
-	if problem == "" {
-		delete(p.sync, name)
-	} else {
-		p.sync[name] = problem
-	}
-	p.mu.Unlock()
-	if changed {
-		p.notifyChange()
-	}
-	return changed
+	return p.setIn(&p.sync, name, problem)
 }
 
 // clearSyncExcept removes sync problems for modules not in keep.
@@ -656,17 +705,243 @@ func (p *moduleProblems) all() map[string]string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := map[string]string{}
-	for k, v := range p.m {
-		out[k] = v
-	}
-	for k, v := range p.sync {
-		if prev, ok := out[k]; ok && prev != "" {
-			out[k] = prev + "; " + v
-		} else {
-			out[k] = v
+	appendMap := func(src map[string]string) {
+		for k, v := range src {
+			if prev, ok := out[k]; ok && prev != "" {
+				out[k] = prev + "; " + v
+			} else {
+				out[k] = v
+			}
 		}
 	}
+	appendMap(p.start)
+	appendMap(p.m)
+	appendMap(p.sync)
 	return out
+}
+
+// moduleCallTimeout bounds per-module Start and Configure calls so one slow
+// or hung module cannot block other modules or agent startup.
+var moduleCallTimeout = 10 * time.Second
+
+func waitGroupTimeout(ctx context.Context, wg *sync.WaitGroup, d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return false
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// moduleRegistry tracks modules currently active on this node (loaded and, if
+// they have a Starter, successfully started).
+type moduleRegistry struct {
+	mu      sync.RWMutex
+	entries []string
+	names   []string
+	seen    map[string]bool
+}
+
+func (r *moduleRegistry) add(name, version string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]bool{}
+	}
+	if r.seen[name] {
+		return false
+	}
+	r.seen[name] = true
+	r.names = append(r.names, name)
+	r.entries = append(r.entries, name+" "+version)
+	return true
+}
+
+func (r *moduleRegistry) list() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.entries...)
+}
+
+func recordLoadErrors(problems *moduleProblems, err error) {
+	if err == nil || problems == nil {
+		return
+	}
+	var walk func(error)
+	walk = func(e error) {
+		var le *plugin.LoadError
+		if errors.As(e, &le) {
+			problems.setStart(le.Name, "load failed: "+le.Err.Error())
+			return
+		}
+		if j, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range j.Unwrap() {
+				walk(sub)
+			}
+		}
+	}
+	walk(err)
+}
+
+type moduleStarter struct {
+	mods      []*plugin.Loaded
+	hostOf    func(name string) ext.Host
+	reg       *moduleRegistry
+	problems  *moduleProblems
+	onStarted func()
+	timeout   time.Duration
+	log       *slog.Logger
+
+	mu       sync.Mutex
+	started  map[string]bool
+	inFlight map[string]bool
+	failures map[string]int
+	nextTry  map[string]time.Time
+}
+
+func (s *moduleStarter) isInFlight(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inFlight[name]
+}
+
+func (s *moduleStarter) startAll(ctx context.Context) {
+	s.runDue(ctx, true)
+}
+
+func (s *moduleStarter) retryDue(ctx context.Context, force bool) {
+	s.runDue(ctx, force)
+}
+
+func (s *moduleStarter) runDue(ctx context.Context, force bool) {
+	var due []*plugin.Loaded
+	now := time.Now()
+	for _, m := range s.mods {
+		if m.Module.Starter == nil {
+			continue
+		}
+		s.mu.Lock()
+		ok := !s.started[m.Info.Name] && !s.inFlight[m.Info.Name] && (force || now.After(s.nextTry[m.Info.Name]))
+		if ok {
+			if s.inFlight == nil {
+				s.inFlight = map[string]bool{}
+			}
+			s.inFlight[m.Info.Name] = true
+			due = append(due, m)
+		}
+		s.mu.Unlock()
+	}
+	if len(due) == 0 {
+		return
+	}
+	timeout := s.timeout
+	if timeout <= 0 {
+		timeout = moduleCallTimeout
+	}
+	var wg sync.WaitGroup
+	for _, m := range due {
+		wg.Add(1)
+		go func(m *plugin.Loaded) {
+			defer wg.Done()
+			h := s.hostOf(m.Info.Name)
+			if h.DataDir != "" {
+				if err := os.MkdirAll(h.DataDir, 0o700); err != nil {
+					s.finishAttempt(m, fmt.Errorf("module directory: %w", err))
+					return
+				}
+			}
+			callCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := m.Module.Starter.Start(callCtx, h)
+			cancel()
+			s.finishAttempt(m, err)
+		}(m)
+	}
+	if waitGroupTimeout(ctx, &wg, timeout+50*time.Millisecond) {
+		s.mu.Lock()
+		for _, m := range due {
+			if s.inFlight[m.Info.Name] {
+				msg := fmt.Sprintf("start timed out after %s", timeout)
+				if s.problems != nil && s.problems.setStart(m.Info.Name, msg) {
+					s.log.Warn("starting module timed out", "module", m.Info.Name, "timeout", timeout)
+				}
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *moduleStarter) finishAttempt(m *plugin.Loaded, err error) {
+	name := m.Info.Name
+	s.mu.Lock()
+	delete(s.inFlight, name)
+	if err == nil {
+		if s.started == nil {
+			s.started = map[string]bool{}
+		}
+		s.started[name] = true
+		delete(s.failures, name)
+		delete(s.nextTry, name)
+		s.mu.Unlock()
+		if s.reg != nil {
+			s.reg.add(name, m.Info.Version)
+		}
+		if s.problems != nil && s.problems.setStart(name, "") {
+			s.log.Info("module started", "module", name)
+		}
+		if s.onStarted != nil {
+			s.onStarted()
+		}
+		return
+	}
+	if s.failures == nil {
+		s.failures = map[string]int{}
+	}
+	if s.nextTry == nil {
+		s.nextTry = map[string]time.Time{}
+	}
+	s.failures[name]++
+	base := 5 * time.Second
+	if errors.Is(err, context.DeadlineExceeded) {
+		base = 30 * time.Second
+	}
+	delay := retry.ExponentialDelay(base, 5*time.Minute, s.failures[name])
+	s.nextTry[name] = time.Now().Add(delay)
+	s.mu.Unlock()
+	if s.problems != nil && s.problems.setStart(name, "start failed: "+err.Error()) {
+		s.log.Error("starting module", "module", name, "err", err)
+	}
+}
+
+func (s *moduleStarter) retryLoop(ctx context.Context) {
+	for {
+		s.mu.Lock()
+		pending := false
+		for _, m := range s.mods {
+			if m.Module.Starter != nil && !s.started[m.Info.Name] {
+				pending = true
+				break
+			}
+		}
+		s.mu.Unlock()
+		if !pending {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+			s.retryDue(ctx, false)
+		}
+	}
 }
 
 // wireModuleHooks lets modules configure branch servers (recording) and
@@ -693,7 +968,7 @@ func wireModuleHooks(svc *dbbranch.Service, m ext.Module) {
 
 // startModules gives each module its host: node-local directory and its
 // cluster-wide store (unavailable before `db-branch init`).
-func startModules(ctx context.Context, a *App, cfg config.Config, node string, mods []*plugin.Loaded, branches ext.BranchHost, api func(module string) ext.ModuleAPI, users ext.UserStore, log *slog.Logger) {
+func startModules(ctx context.Context, a *App, cfg config.Config, node string, mods []*plugin.Loaded, branches ext.BranchHost, api func(module string) ext.ModuleAPI, users ext.UserStore, reg *moduleRegistry, problems *moduleProblems, onStarted func(), log *slog.Logger) *moduleStarter {
 	var data domain.ModuleDataStore
 	var tokens *token.Service
 	if svc, err := a.Branches(); err == nil {
@@ -702,20 +977,26 @@ func startModules(ctx context.Context, a *App, cfg config.Config, node string, m
 			tokens = &token.Service{Store: ts, Clock: time.Now}
 		}
 	}
-	for _, m := range mods {
-		if m.Module.Starter == nil {
-			continue
-		}
-		dir := filepath.Join(cfg.DataDir, "modules", m.Info.Name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			log.Error("module directory", "module", m.Info.Name, "err", err)
-			continue
-		}
-		h := ext.Host{Node: node, DataDir: dir, Store: moduleStoreFor(m.Info.Name, data, tokens, log), Branches: branches, API: api(m.Info.Name), Users: users}
-		if err := m.Module.Starter.Start(ctx, h); err != nil {
-			log.Error("starting module", "module", m.Info.Name, "err", err)
-		}
+	starter := &moduleStarter{
+		mods: mods,
+		hostOf: func(name string) ext.Host {
+			return ext.Host{
+				Node:     node,
+				DataDir:  filepath.Join(cfg.DataDir, "modules", name),
+				Store:    moduleStoreFor(name, data, tokens, log),
+				Branches: branches,
+				API:      api(name),
+				Users:    users,
+			}
+		},
+		reg:       reg,
+		problems:  problems,
+		onStarted: onStarted,
+		timeout:   moduleCallTimeout,
+		log:       log,
 	}
+	starter.startAll(ctx)
+	return starter
 }
 
 func moduleStoreFor(name string, data domain.ModuleDataStore, tokens *token.Service, log *slog.Logger) ext.Store {

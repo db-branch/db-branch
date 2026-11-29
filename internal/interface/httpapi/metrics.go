@@ -47,7 +47,7 @@ func (s *Server) status(ctx context.Context) (ClusterStatus, error) {
 
 // single is the cluster of one node.
 func (s *Server) single(ctx context.Context) ClusterStatus {
-	n := NodeStatus{Name: s.Node, Host: s.Host, Version: s.Version, Leader: true, Voter: true, Modules: s.Modules}
+	n := NodeStatus{Name: s.Node, Host: s.Host, Version: s.Version, Leader: true, Voter: true, Modules: s.activeModules()}
 	if s.System != nil {
 		n.System = s.System(ctx)
 	}

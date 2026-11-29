@@ -787,6 +787,38 @@ func TestPluginLoad_子プロセスへホスト環境変数を継承しない(t 
 	}
 }
 
+func TestPluginLoad_1つのモジュールが起動でハングしても他モジュールがロードされLoadErrorを返す(t *testing.T) {
+	prev := plugin.StartTimeout
+	plugin.StartTimeout = 2 * time.Second
+	t.Cleanup(func() { plugin.StartTimeout = prev })
+
+	out := filepath.Join(t.TempDir(), "audit.jsonl")
+	dir := moduleDir(t, out)
+	// Add a hanging executable before "10-test" alphabetically.
+	hangBin := filepath.Join(dir, "05-hang")
+	if err := os.WriteFile(hangBin, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	mods, err := plugin.LoadForTest(dir, dir, asRoot, quiet())
+	elapsed := time.Since(start)
+	for _, m := range mods {
+		defer m.Close()
+	}
+
+	if len(mods) != 1 || mods[0].Info.Name != "test-module" {
+		t.Fatalf("mods = %+v, err=%v, want [test-module]", mods, err)
+	}
+	var le *plugin.LoadError
+	if !errors.As(err, &le) || le.Name != "05-hang" || le.Path != hangBin {
+		t.Fatalf("err = %v, want *plugin.LoadError for 05-hang", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("Load took %v, want fast StartTimeout", elapsed)
+	}
+}
+
 type memStore map[string][]byte
 
 func (m memStore) List(context.Context) (map[string][]byte, error) { return m, nil }
