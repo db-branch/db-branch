@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-29
+
+The console's module list shows only the generally available modules (`audit`, `auth`, `history`, `proxysql`); others are marked beta.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `32`). Upgrade with Settings → Updates in the console, `db-branch update apply 0.4.3`, or `apt update && apt upgrade` on each node.
+- Modules you already use stay visible and keep working even when they are not in the list; they are only marked beta. To list every module again, run `db-branch settings set core modules.listed='*'`.
+
 ### Changed
 
 - **Filter console & API module availability list and mark beta modules (`UX-MODLIST`)**: `GET /v1/modules` `available` and the Web Console Modules page now list only `audit,auth,history,proxysql` by default, configurable via the core `modules.listed` cluster setting (comma-separated module names or `*` for all; empty restores the default) without changing Raft protocol (`put_settings`). Already recorded/installed modules remain visible in `items`, license verification continues to inspect all APT packages, and `db-branch module install <name>` / `POST /v1/modules` continue to accept any valid module name. Modules outside the default four are marked with `beta: true` / `beta_available` in `GET /v1/modules`, a `Beta` / `ベータ` badge in the Web Console, and `(beta)` in `db-branch module list`.
