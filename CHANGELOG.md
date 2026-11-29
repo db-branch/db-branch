@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-29
+
+Fixes console updates that failed on single-node clusters, and keeps older modules from stalling the agent.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `32`). Upgrade with Settings → Updates in the console, `db-branch update apply 0.4.4`, or `apt update && apt upgrade` on each node.
+- **Single-node clusters**: an update from the console to `0.4.3` could end with "node did not report db-branch-proxysql 0.4.3 within 15m0s" although the packages were installed. Apply `0.4.4` the same way; it completes and the module records catch up. Branches and bases keep running during an update; only the node's API and console are unavailable for a few seconds.
+
 ### Fixed
 
 - **Prevent old modules (`0.1.4`) from stalling updates and isolate module startup/configure failures (`UPD-MODHANG`)**:
