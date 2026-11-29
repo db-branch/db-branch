@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-29
+
+A one-click sample Base and guided tours for a fresh install, and console updates from `0.x` to `1.x` so that 1.0 can be applied from the console.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `32`). Upgrade from `0.4.1` with Settings → Updates in the console, `db-branch update apply 0.4.2`, or `apt update && apt upgrade` on each node.
+- **To apply 1.0 from the console later, upgrade to `0.4.2` first.** `0.4.1` and earlier treat `1.x` as a manual major update.
+- While the cluster mixes `0.4.1` and `0.4.2`, a language change saved through a `0.4.1` node can clear the new "tour seen" flags of that user; the tour is then shown once more. Nothing else is affected.
+
 ### Added
 
 - **Account menu tour launcher & expanded Portal user tour (`UX-TOUR`)**: moved the tour trigger into the account menu (**Take the tour** / **ツアーを開始**) on both the admin console and user Portal (removing the separate header/sidebar **Tour** button), allowed admins to launch the user Portal tour manually from the menu without auto-opening it, and upgraded the user Portal tour to dynamically guide users through creating a Branch, copying connection info, extending TTL, saving Checkpoints, and Reset/Delete (with dedicated guidance when no Base is available or `branch.create` is not permitted).
