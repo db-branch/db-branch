@@ -57,6 +57,7 @@ func TestSampleBase_既定のMySQLサンプルを作成し既にあるランタ�
 	rt := &sampleRuntimes{
 		installed: []domain.RuntimeRef{
 			{Engine: domain.MySQL, Version: "5.7.44"},
+			{Engine: domain.MySQL, Version: "8.0.43"},
 			{Engine: domain.MySQL, Version: "8.4.13"},
 		},
 		available: map[domain.Engine][]domain.RuntimeRef{
@@ -91,14 +92,14 @@ func TestSampleBase_既定のMySQLサンプルを作成し既にあるランタ�
 		t.Fatalf("op state = %s, err = %q", op.State, op.Error)
 	}
 	if len(rt.installs) != 0 {
-		t.Errorf("expected no runtime install when 8.4.13 is already installed, got %v", rt.installs)
+		t.Errorf("expected no runtime install when 8.0.43 is already installed, got %v", rt.installs)
 	}
 	b, ok := f.branches.bases["shop"]
 	if !ok {
 		t.Fatal("shop base was not created")
 	}
-	if b.Runtime.String() != "mysql@8.4.13" {
-		t.Errorf("runtime = %s, want mysql@8.4.13", b.Runtime)
+	if b.Runtime.String() != "mysql@8.0.43" {
+		t.Errorf("runtime = %s, want mysql@8.0.43", b.Runtime)
 	}
 	if b.Description != domain.SampleBaseDescription {
 		t.Errorf("description = %q", b.Description)
@@ -111,11 +112,16 @@ func TestSampleBase_既定のMySQLサンプルを作成し既にあるランタ�
 func TestSampleBase_ランタイム未導入時はカタログ既定版を入れてから作成する(t *testing.T) {
 	f := newFixture(t)
 	rt := &sampleRuntimes{
-		installed: []domain.RuntimeRef{{Engine: domain.MySQL, Version: "5.7.44"}}, // 5.x is unsuitable for WITH RECURSIVE
+		installed: []domain.RuntimeRef{
+			{Engine: domain.MySQL, Version: "5.7.44"}, // 5.x is unsuitable for WITH RECURSIVE
+			{Engine: domain.MySQL, Version: "8.4.13"}, // 8.4 is installed, but default sample wants 8.0
+			{Engine: domain.Postgres, Version: "19.0"}, // 19 is installed, but default sample wants 18
+		},
 		available: map[domain.Engine][]domain.RuntimeRef{
 			domain.MySQL: {
 				{Engine: domain.MySQL, Version: "9.6.0"},
 				{Engine: domain.MySQL, Version: "8.4.13"},
+				{Engine: domain.MySQL, Version: "8.0.46"},
 			},
 			domain.Postgres: {
 				{Engine: domain.Postgres, Version: "19.0"},
@@ -145,17 +151,17 @@ func TestSampleBase_ランタイム未導入時はカタログ既定版を入れ
 	if op.State != operation.Succeeded {
 		t.Fatalf("postgres op state = %s, err = %q", op.State, op.Error)
 	}
-	if len(rt.installs) != 1 || rt.installs[0].String() != "postgres@19.0" {
-		t.Errorf("installed = %v, want [postgres@19.0]", rt.installs)
+	if len(rt.installs) != 1 || rt.installs[0].String() != "postgres@18.7" {
+		t.Errorf("installed = %v, want [postgres@18.7]", rt.installs)
 	}
-	if len(cl.added) != 1 || cl.added[0] != "postgres@19.0" {
-		t.Errorf("cluster AddRuntime = %v, want [postgres@19.0]", cl.added)
+	if len(cl.added) != 1 || cl.added[0] != "postgres@18.7" {
+		t.Errorf("cluster AddRuntime = %v, want [postgres@18.7]", cl.added)
 	}
 	if !strings.Contains(dumpSaw, "generate_series") {
 		t.Errorf("postgres dump missing generate_series")
 	}
 
-	// MySQL with only 5.7 installed installs 8.4.13.
+	// MySQL with 5.7 and 8.4 installed still installs 8.0.46.
 	resp, body = f.do(t, "POST", "/v1/bases/sample", map[string]any{"engine": "mysql"})
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("mysql status = %d, body = %v", resp.StatusCode, body)
@@ -164,8 +170,73 @@ func TestSampleBase_ランタイム未導入時はカタログ既定版を入れ
 	if op.State != operation.Succeeded {
 		t.Fatalf("mysql op state = %s, err = %q", op.State, op.Error)
 	}
-	if f.branches.bases["shop"].Runtime.String() != "mysql@8.4.13" {
-		t.Errorf("mysql runtime = %s, want mysql@8.4.13", f.branches.bases["shop"].Runtime)
+	if f.branches.bases["shop"].Runtime.String() != "mysql@8.0.46" {
+		t.Errorf("mysql runtime = %s, want mysql@8.0.46", f.branches.bases["shop"].Runtime)
+	}
+}
+
+func TestSampleBase_runtime指定で任意の適格版を使え不正指定は400で拒否する(t *testing.T) {
+	f := newFixture(t)
+	rt := &sampleRuntimes{
+		installed: []domain.RuntimeRef{{Engine: domain.MySQL, Version: "8.4.13"}},
+		available: map[domain.Engine][]domain.RuntimeRef{
+			domain.MySQL: {
+				{Engine: domain.MySQL, Version: "8.4.13"},
+				{Engine: domain.MySQL, Version: "8.0.46"},
+			},
+			domain.Postgres: {
+				{Engine: domain.Postgres, Version: "19.0"},
+				{Engine: domain.Postgres, Version: "18.7"},
+			},
+		},
+	}
+	f.srv.Runtimes = rt
+
+	// Explicit mysql@8.4.13 reuses installed runtime.
+	resp, body := f.do(t, "POST", "/v1/bases/sample", map[string]any{"engine": "mysql", "runtime": "mysql@8.4.13"})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("explicit mysql status = %d, body = %v", resp.StatusCode, body)
+	}
+	op := f.waitOp(t, body["id"].(string))
+	if op.State != operation.Succeeded {
+		t.Fatalf("explicit mysql op = %s (%s)", op.State, op.Error)
+	}
+	if f.branches.bases["shop"].Runtime.String() != "mysql@8.4.13" || len(rt.installs) != 0 {
+		t.Errorf("runtime = %s, installs = %v, want mysql@8.4.13 and no installs", f.branches.bases["shop"].Runtime, rt.installs)
+	}
+
+	// Omitting engine infers it from runtime.
+	resp, body = f.do(t, "POST", "/v1/bases/sample", map[string]any{"runtime": "postgres@19.0", "name": "pg19"})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("explicit pg19 status = %d, body = %v", resp.StatusCode, body)
+	}
+	op = f.waitOp(t, body["id"].(string))
+	if op.State != operation.Succeeded {
+		t.Fatalf("explicit pg19 op = %s (%s)", op.State, op.Error)
+	}
+	if f.branches.bases["pg19"].Runtime.String() != "postgres@19.0" {
+		t.Errorf("pg19 runtime = %s, want postgres@19.0", f.branches.bases["pg19"].Runtime)
+	}
+
+	// Invalid / mismatched / unsuitable runtime -> 400.
+	badCases := []map[string]any{
+		{"engine": "mysql", "runtime": "postgres@18.7"},
+		{"engine": "mysql", "runtime": "mysql@5.7.44"},
+		{"runtime": "mysql@5.7.44"},
+		{"runtime": "mysql@latest"},
+		{"engine": "oracle", "runtime": "mysql@8.4.13"},
+	}
+	for _, req := range badCases {
+		resp, _ := f.do(t, "POST", "/v1/bases/sample", req)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("req %v status = %d, want 400", req, resp.StatusCode)
+		}
+	}
+
+	// Unknown version not installed and not in catalog -> 422.
+	resp, _ = f.do(t, "POST", "/v1/bases/sample", map[string]any{"runtime": "mysql@8.0.99", "name": "shop2"})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("missing runtime status = %d, want 422", resp.StatusCode)
 	}
 }
 

@@ -127,6 +127,7 @@ const JAPANESE_SHORT = new Set([
   "Copy connection info",
   "Next steps",
   "Getting started guide",
+  "Upgrading a Branch",
   "Checkpoints & restore",
   "Creating sample Base…",
   "Creating sample Base ({phase})…",

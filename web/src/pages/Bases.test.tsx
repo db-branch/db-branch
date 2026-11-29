@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Base, Branch } from "../api";
 import { setLanguage } from "../lib/i18n";
 import { AnonymousCard } from "./BaseAnonymous";
-import { BaseBody, SampleBaseCard } from "./Bases";
+import { BaseBody, SampleBaseCard, SampleBaseForm } from "./Bases";
 
 const noop = () => {};
 
@@ -72,23 +72,92 @@ describe("AnonymousCard", () => {
 });
 
 describe("SampleBaseCard", () => {
-  it("shows MySQL/PostgreSQL engine selector, download estimate, and sample base action", () => {
+  it("shows MySQL/PostgreSQL engine selector, target version, upgrade note, and sample base action", () => {
     const h = renderToStaticMarkup(
-      <SampleBaseCard engine="mysql" onEngineChange={noop} installedRuntimes={[]} busy={false} phase="" error={null} onCreate={noop} onCustom={noop} />,
+      <SampleBaseCard
+        engine="mysql"
+        onEngineChange={noop}
+        installedRuntimes={["mysql@8.4.13"]}
+        availableRuntimes={["mysql@8.0.46", "mysql@8.4.13"]}
+        busy={false}
+        phase=""
+        error={null}
+        onCreate={noop}
+        onCustom={noop}
+      />,
     );
     expect(h).toContain('data-tour="sample-base"');
     expect(h).toContain("MySQL");
     expect(h).toContain("PostgreSQL");
+    expect(h).toContain("mysql@8.0.46");
     expect(h).toContain("80 MB");
+    expect(h).toContain("Branch → Upgrade");
     expect(h).toContain("Create a sample Base");
   });
 
-  it("shows PostgreSQL estimate and Japanese text when language is ja", () => {
+  it("shows PostgreSQL 18 version, reuse estimate, and Japanese text when language is ja", () => {
     setLanguage("ja");
     const h = renderToStaticMarkup(
-      <SampleBaseCard engine="postgres" onEngineChange={noop} installedRuntimes={[]} busy={false} phase="" error={null} onCreate={noop} onCustom={noop} />,
+      <SampleBaseCard
+        engine="postgres"
+        onEngineChange={noop}
+        installedRuntimes={[]}
+        availableRuntimes={["postgres@19.0", "postgres@18.7"]}
+        busy={false}
+        phase=""
+        error={null}
+        onCreate={noop}
+        onCustom={noop}
+      />,
     );
+    expect(h).toContain("postgres@18.7");
     expect(h).toContain("10 MB");
+    expect(h).toContain("作った Branch で新しい版への更新（Branch → Upgrade）を試せます。");
     expect(h).toContain("サンプルの Base を作成");
+  });
+});
+
+describe("SampleBaseForm", () => {
+  it("shows the resolved runtime and upgrade hint in the drawer form (en/ja)", () => {
+    const en = renderToStaticMarkup(
+      <SampleBaseForm
+        name="shop"
+        onNameChange={noop}
+        engine="mysql"
+        onEngineChange={noop}
+        runtimes={["mysql@8.0.43"]}
+        availableRuntimes={["mysql@8.0.46"]}
+        nodes={[{ name: "node-1" }, { name: "node-2", down: true }]}
+        target="node-1"
+        onNodeChange={noop}
+        busy={false}
+        error={null}
+        onSubmit={noop}
+      />,
+    );
+    expect(en).toContain("mysql@8.0.43");
+    expect(en).toContain("about 5 seconds");
+    expect(en).toContain("Branch → Upgrade");
+    expect(en).toMatch(/<option[^>]*value="node-2"[^>]*disabled/);
+
+    setLanguage("ja");
+    const jaHtml = renderToStaticMarkup(
+      <SampleBaseForm
+        name="shop"
+        onNameChange={noop}
+        engine="postgres"
+        onEngineChange={noop}
+        runtimes={["postgres@18.6"]}
+        availableRuntimes={["postgres@19.0", "postgres@18.7"]}
+        nodes={[]}
+        target=""
+        onNodeChange={noop}
+        busy={false}
+        error={null}
+        onSubmit={noop}
+      />,
+    );
+    expect(jaHtml).toContain("postgres@18.6 で Base を作成します。");
+    expect(jaHtml).toContain("作った Branch で新しい版への更新（Branch → Upgrade）を試せます。");
   });
 });

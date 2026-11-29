@@ -519,7 +519,7 @@ export const api = {
 
   bases: () => call<{ items: Base[] }>("GET", "/v1/bases").then((r) => r.items),
   createBase: (b: { name: string; runtime: string; dump?: string; node?: string; description?: string; replica_nodes?: string[] | null }) => call<Operation>("POST", "/v1/bases", b),
-  createSampleBase: (b: { engine?: string; name?: string; node?: string; replica_nodes?: string[] | null }) => call<Operation>("POST", "/v1/bases/sample", b),
+  createSampleBase: (b: { engine?: string; runtime?: string; name?: string; node?: string; replica_nodes?: string[] | null }) => call<Operation>("POST", "/v1/bases/sample", b),
   deleteBase: (name: string) => call<Operation>("DELETE", `/v1/bases/${name}`),
   snapshotBase: (name: string) => call<Operation>("POST", `/v1/bases/${name}/snapshots`),
   describeBase: (name: string, description: string) => call<Base>("PATCH", `/v1/bases/${name}`, { description }),

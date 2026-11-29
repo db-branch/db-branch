@@ -6,6 +6,7 @@ import type { APIToken, Base, BaseRefresh, Branch, Checkpoint, HistoryTx, MergeR
 import { ownerPrefix } from "../lib/branchname";
 import { parseDurationMs } from "../lib/duration";
 import { t } from "../lib/i18n";
+import { isSampleRuntimeSuitable, pickSampleRuntime } from "../lib/sample";
 import { upgradeProblem, type Finding, type UpgradeResult } from "../lib/upgrade";
 import {
   ADMIN,
@@ -985,18 +986,39 @@ export class DemoBackend {
       return busy(rec, "base.create", "provisioning", work(size), { k: "base.ready", name, snapshot: !!dump, grow: 0 });
     });
     a("POST", "/v1/bases/sample", "admin", (c) => {
-      const eng = String(c.body.engine || "mysql");
+      const reqRuntime = c.body.runtime ? String(c.body.runtime) : "";
+      let eng = String(c.body.engine || "");
+      if (reqRuntime) {
+        if (!/^[a-z][a-z0-9-]*@[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+(\.[a-z0-9]+)*)?$/.test(reqRuntime)) {
+          return fail(400, "invalid_request", `invalid runtime "${reqRuntime}"`);
+        }
+        const rtEng = runtimeEngine(reqRuntime);
+        if (!eng) eng = rtEng;
+        if (rtEng !== eng) return fail(400, "invalid_request", `runtime ${reqRuntime} does not match engine ${eng}`);
+        if (!isSampleRuntimeSuitable(reqRuntime)) return fail(400, "invalid_request", `runtime ${reqRuntime} is not suitable for the sample base`);
+      }
+      if (!eng) eng = "mysql";
       if (eng !== "mysql" && eng !== "postgres") return fail(400, "invalid_request", "sample base supports mysql and postgres");
       const name = String(c.body.name || "shop");
       if (name.length > MAX_NAME || !NAME.test(name)) return fail(400, "invalid_request", "invalid base name");
       if (this.base(name)) return fail(409, "already_exists", `base ${name} already exists`);
       const node = c.body.node ? String(c.body.node) : NODES[0];
       if (!NODES.includes(node)) return fail(400, "invalid_request", `no node ${node}`);
-      let runtime = s().installed.find((r) => r.startsWith(`${eng}@`) && !r.startsWith("mysql@5."));
-      if (!runtime) {
-        runtime = eng === "mysql" ? "mysql@8.4.13" : s().available.find((r) => r.engine === eng)?.runtime ?? "postgres@19.0";
-        if (!s().installed.includes(runtime)) s().installed.push(runtime);
-        s().available = s().available.filter((r) => r.runtime !== runtime);
+      let runtime = reqRuntime;
+      if (runtime) {
+        if (!s().installed.includes(runtime)) {
+          if (!s().available.some((r) => r.runtime === runtime)) return fail(422, "runtime_unavailable", `runtime ${runtime} is not available`);
+          s().installed.push(runtime);
+          s().available = s().available.filter((r) => r.runtime !== runtime);
+        }
+      } else {
+        const picked = pickSampleRuntime(eng, s().installed, s().available.map((r) => r.runtime));
+        runtime = picked.runtime;
+        if (!runtime) return fail(422, "runtime_unavailable", `no suitable ${eng} runtime available`);
+        if (!picked.installed) {
+          s().installed.push(runtime);
+          s().available = s().available.filter((r) => r.runtime !== runtime);
+        }
       }
       const rec: BaseRec = {
         name,

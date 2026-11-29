@@ -112,6 +112,7 @@ export function adminTourSteps({ includeSample, lang }: { includeSample: boolean
       body: t("Your Branch is ready to query. Explore Checkpoints, the SQL runner, MCP tokens, or the guides below."),
       links: [
         { label: t("Getting started guide"), href: docLang === "ja" ? "https://db-branch.com/ja/" : "https://db-branch.com/docs/getting-started/" },
+        { label: t("Upgrading a Branch"), href: docLang === "ja" ? "https://db-branch.com/ja/docs/branch-upgrade/" : "https://db-branch.com/docs/branch-upgrade/" },
         { label: t("MCP for AI agents"), href: "https://db-branch.com/docs/mcp/" },
         { label: t("Checkpoints & restore"), href: "https://db-branch.com/docs/checkpoints/" },
       ],

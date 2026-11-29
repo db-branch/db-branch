@@ -37,4 +37,23 @@ func TestBaseCreateSample_既定値とオプションでサンプルBase作成AP
 	if code, _, _ := runAPI(t, api, "base", "create-sample", "--replicas", "a,,b"); code == 0 {
 		t.Error("invalid --replicas should fail")
 	}
+
+	if code, _, errOut := runAPI(t, api, "base", "create-sample", "--runtime", "postgres@19.0"); code != 0 {
+		t.Fatalf("create-sample --runtime postgres@19.0 exit %d: %s", code, errOut)
+	}
+	body = api.bodies["POST /v1/bases/sample"].(map[string]any)
+	if body["runtime"] != "postgres@19.0" {
+		t.Errorf("runtime = %v, want postgres@19.0", body["runtime"])
+	}
+	if _, hasEngine := body["engine"]; hasEngine {
+		t.Errorf("engine should be omitted when --engine is not set alongside --runtime, got %v", body["engine"])
+	}
+
+	if code, _, errOut := runAPI(t, api, "base", "create-sample", "--engine", "mysql", "--runtime", "mysql@8.4.13"); code != 0 {
+		t.Fatalf("create-sample --engine mysql --runtime mysql@8.4.13 exit %d: %s", code, errOut)
+	}
+	body = api.bodies["POST /v1/bases/sample"].(map[string]any)
+	if body["engine"] != "mysql" || body["runtime"] != "mysql@8.4.13" {
+		t.Errorf("explicit body = %v, want engine=mysql runtime=mysql@8.4.13", body)
+	}
 }

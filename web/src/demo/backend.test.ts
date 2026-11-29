@@ -73,15 +73,28 @@ describe("sessions", () => {
     expect(get("/v1/auth/session").language).toBe("ja");
   });
   it("creates a sample base and installs its runtime when missing", () => {
-    b.state.installed = [];
+    b.state.installed = ["mysql@8.4.13", "postgres@19.0"];
     b.state.bases = [];
     const res = call("POST", "/v1/bases/sample", { engine: "postgres" });
     expect(res.status).toBe(202);
     const id = (res.body as Operation).id;
     vi.advanceTimersByTime(5000);
     expect(op(id).state).toBe("succeeded");
-    expect(base("shop").runtime).toContain("postgres@");
+    expect(base("shop").runtime).toBe("postgres@18.7");
     expect(call("POST", "/v1/bases/sample", { engine: "mysql" }).status).toBe(409);
+
+    const res2 = call("POST", "/v1/bases/sample", { engine: "mysql", name: "myshop" });
+    expect(res2.status).toBe(202);
+    vi.advanceTimersByTime(5000);
+    expect(base("myshop").runtime).toBe("mysql@8.0.43");
+
+    const res3 = call("POST", "/v1/bases/sample", { runtime: "mysql@8.4.13", name: "my84" });
+    expect(res3.status).toBe(202);
+    vi.advanceTimersByTime(5000);
+    expect(base("my84").runtime).toBe("mysql@8.4.13");
+
+    expect(call("POST", "/v1/bases/sample", { engine: "mysql", runtime: "postgres@18.7", name: "bad1" }).status).toBe(400);
+    expect(call("POST", "/v1/bases/sample", { runtime: "mysql@5.7.44", name: "bad2" }).status).toBe(400);
   });
   it("takes a password change only if it is long enough", () => {
     expect(call("PUT", "/v1/auth/password", { current_password: "a", new_password: "short" }).body).toMatchObject({ error: { code: "weak_password" } });
