@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,7 +21,23 @@ func TestWireUpdates_単一ノードでも稼働中モジュールと問題を�
 	version = "0.4.3"
 	t.Cleanup(func() { version = prevVersion })
 
-	st := &filestore.Store{Path: filepath.Join(t.TempDir(), "state.json")}
+	// wireUpdates starts a supervision loop that writes the state until ctx is
+	// cancelled; t.TempDir's cleanup could race a write still in flight. Stop
+	// the loop first and retry the removal briefly.
+	dir, err := os.MkdirTemp("", "wireupdates-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		for i := 0; i < 50; i++ {
+			if os.RemoveAll(dir) == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	st := &filestore.Store{Path: filepath.Join(dir, "state.json")}
 	now := time.Now().UTC()
 	if err := st.PutModule(ctx, domain.ModuleSpec{Name: "proxysql", Version: "0.4.1", Wanted: true}); err != nil {
 		t.Fatal(err)
@@ -72,14 +89,23 @@ func TestWireUpdates_単一ノードでも稼働中モジュールと問題を�
 		t.Errorf("view nodes = %+v", v.Nodes)
 	}
 
-	// wireUpdates also runs its own supervision loop, which may finish the
-	// rollout first; then this Tick answers ErrConflict ("the rollout is done").
-	if err := upd.Tick(ctx); err != nil && !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("Tick: %v", err)
-	}
-	gotR, err := st.GetRollout(ctx)
-	if err != nil {
-		t.Fatal(err)
+	// wireUpdates also runs its own supervision loop, which may tick first:
+	// then a Tick here answers ErrConflict ("the rollout is done"), or the node
+	// is done one tick before the rollout. Tick until the rollout settles.
+	var gotR domain.Rollout
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := upd.Tick(ctx); err != nil && !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("Tick: %v", err)
+		}
+		var err error
+		if gotR, err = st.GetRollout(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if gotR.Status == domain.RolloutDone || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if gotR.Status != domain.RolloutDone || gotR.Nodes["n1"].State != domain.NodeDone {
 		t.Errorf("rollout = %+v, want done", gotR)
