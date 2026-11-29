@@ -168,6 +168,7 @@ describe("PanelView", () => {
     const h = view(false);
     expect(h).not.toContain('role="dialog"');
     expect(h).not.toContain("inert");
+    expect(h).toContain('data-tour="checkpoints"');
   });
   it("opens the modal with the same panel in it, and takes the one on the page out of reach", () => {
     const h = view(true);

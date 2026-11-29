@@ -158,9 +158,10 @@ describe("Japanese UI rendering", () => {
   it("renders TourCard and tourSteps titles and buttons in Japanese", () => {
     setLanguage("ja");
     const steps = tourSteps("alice-");
-    expect(steps[0].title).toBe("Base を選ぶ");
+    const baseStep = steps.find((s) => s.id === "base")!;
+    expect(baseStep.title).toBe("Base を選ぶ");
     const html = renderToStaticMarkup(
-      <TourCard id="t" title={steps[0].title} body={steps[0].body} index={0} total={steps.length} onNext={noop} onBack={noop} onSkip={noop} />,
+      <TourCard id="t" title={baseStep.title} body={baseStep.body} index={1} total={steps.length} onNext={noop} onBack={noop} onSkip={noop} />,
     );
     expect(html).toContain("Base を選ぶ");
     expect(html).toContain("ツアーをスキップ");

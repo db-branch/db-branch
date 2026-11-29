@@ -113,11 +113,15 @@ const JAPANESE_SHORT = new Set([
   "Unknown",
   "Clear filters",
   // Tour headings & buttons
+  "Take the tour",
   "Choose a Base",
   "Name your Branch",
   "Set the lifetime",
   "Create it",
   "Your branches",
+  "Extend the lifetime",
+  "Save a Checkpoint",
+  "Reset or Delete",
   "Skip tour",
   "Back",
   "Next",
@@ -260,8 +264,22 @@ describe("ja", () => {
 
   it("Tour・Modules・Demo 設定・ClientFilePanel のすべての文言が ja.ts に訳を持つ", () => {
     const missing: string[] = [];
-    for (const step of tourSteps("alice-")) {
-      if (!(step.title in ja)) missing.push(`tour title: ${step.title}`);
+    const userTourVariants = [
+      tourSteps("{prefix}"),
+      tourSteps({ prefix: "{prefix}", hasBases: true, canCreate: true, hasBranches: false, lang: "en" }),
+      tourSteps(undefined),
+      tourSteps({ hasBases: false, canCreate: true, canManageBases: false, hasBranches: true, lang: "en" }),
+      tourSteps({ hasBases: false, canCreate: true, canManageBases: true, hasBranches: false, lang: "en" }),
+      tourSteps({ hasBases: true, canCreate: false, hasBranches: true, lang: "en" }),
+    ];
+    for (const steps of userTourVariants) {
+      for (const step of steps) {
+        if (!(step.title in ja)) missing.push(`tour title: ${step.title}`);
+        if (!(step.body in ja)) missing.push(`tour body: ${step.body}`);
+        for (const link of step.links ?? []) {
+          if (!(link.label in ja)) missing.push(`tour link: ${link.label}`);
+        }
+      }
     }
     for (const step of adminTourSteps({ includeSample: true, lang: "en" })) {
       if (!(step.title in ja)) missing.push(`admin tour title: ${step.title}`);

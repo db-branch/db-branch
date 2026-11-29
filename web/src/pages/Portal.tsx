@@ -2,10 +2,10 @@
 // pick a base, get a branch and its connection, manage your own branches.
 // It works without logging in for public snapshots.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, Branch, onUnauthorized, PublicBase, Session, ssoReturn } from "../api";
+import { api, ApiError, Branch, managesBases, onUnauthorized, PublicBase, Session, ssoReturn } from "../api";
 import { Login, Mark } from "../App";
 import { AccountMenu, AccountPage, LanguagePicker } from "../components/account";
-import { allowed, BranchRow, Job, SnapInfo } from "../components/branchcard";
+import { allowed, allowedAction, BranchRow, Job, SnapInfo } from "../components/branchcard";
 import { BranchHistory } from "../components/branchhistory";
 import { FirstPassword } from "../components/firstpassword";
 import { SqlRunner } from "../components/sqlrunner";
@@ -14,12 +14,12 @@ import { hasHistoryModule } from "../lib/history";
 import { Empty, ErrorLine } from "../components/ui";
 import { Limits, NewBranch, NewBranchSkeleton } from "../components/newbranch";
 import { Choice } from "../lib/bases";
-import { chooseLanguage, remembered as rememberedLanguage, setLanguage, t } from "../lib/i18n";
+import { chooseLanguage, language, remembered as rememberedLanguage, setLanguage, t } from "../lib/i18n";
 import { errorText, LocalizedError, serverError } from "../lib/errors";
 import { useCapabilities } from "../lib/caps";
 import { disconnect, useNow } from "../lib/live";
 import { sortBranches } from "../lib/branches";
-import { seenTour, showsTour, tourSteps } from "../lib/tour";
+import { canStartUserTour, nextStepAfterEvent, seenTour, showsTour, tourSteps, UserTourOptions, userTourRoute } from "../lib/tour";
 import { Tour } from "../components/tour";
 import { Icon } from "../components/marks";
 
@@ -66,6 +66,27 @@ export function nextPortalSessionAction(s: Session | null): "anonymous" | "first
   return s.must_change_password ? "first_password" : "in";
 }
 
+export function portalCreateState(session: Session | null, choicesCount: number | undefined): "loading" | "no-create" | "no-base" | "ready" {
+  if (session && !allowed(session.can, "branch.create")) return "no-create";
+  if (choicesCount === undefined) return "loading";
+  return choicesCount > 0 ? "ready" : "no-base";
+}
+
+export function portalTourPermissions(canMap: Record<string, boolean> | undefined) {
+  const canReset = !canMap
+    ? true
+    : "branch.reset" in canMap || "branch.delete" in canMap
+      ? !!canMap["branch.reset"] || !!canMap["branch.delete"]
+      : true;
+  return {
+    canCreate: allowed(canMap, "branch.create"),
+    canConnect: allowed(canMap, "branch.connect"),
+    canExtend: allowedAction(canMap, "branch.extend", "branch.update"),
+    canCheckpoint: allowed(canMap, "branch.checkpoint"),
+    canReset,
+  };
+}
+
 type Snaps = Record<string, Record<string, SnapInfo>>;
 type Offer = { choices: Choice[]; snaps: Snaps; limits?: Limits; perBase?: Record<string, Limits> };
 
@@ -76,19 +97,26 @@ export function Portal() {
   const [ssoError, setSsoError] = useState<unknown>();
   const [local, setLocal] = useState<string[]>(remembered());
   const [fresh, setFresh] = useState<string | null>(null);
-  const [touring, setTouring] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourCreatedBranch, setTourCreatedBranch] = useState<string | null>(null);
+  const [tourStep, setTourStep] = useState(0);
+  const [tourChecked, setTourChecked] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   // The branch's own page is /branch/<name>; anything else is the list.
   const [path, setPath] = useState(location.pathname);
   const pathRef = useRef(path);
   pathRef.current = path;
   useEffect(() => {
-    const onPop = () => setPath(location.pathname);
+    const onPop = () => {
+      pathRef.current = location.pathname;
+      setPath(location.pathname);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const go = useCallback((href: string) => {
     history.pushState(null, "", href);
+    pathRef.current = location.pathname;
     setPath(location.pathname);
     window.scrollTo(0, 0);
   }, []);
@@ -136,6 +164,7 @@ export function Portal() {
     if (!session && !mustChange) return;
     return onUnauthorized(() => {
       disconnect();
+      setTourOpen(false);
       setMustChange(false);
       setSession(null);
       setSigningIn(true);
@@ -233,6 +262,7 @@ export function Portal() {
       // Its connection is on its page: go there unless the person went elsewhere meanwhile.
       if (pathRef.current === "/") go(pageOf(job.name));
       setAnnounce(t("{name} is ready. Its connection is open.", { name: job.name }));
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-user-branch-ready", { detail: { name: job.name } }));
     } catch (err) {
       if (!alive.current) return;
       setJobs((js) => js.map((j) => (j.name === job.name ? { ...j, state: "failed", error: err } : j)));
@@ -259,18 +289,108 @@ export function Portal() {
     [...jobs.map((j) => j.name), ...(fresh ? [fresh] : [])],
   );
 
-  // First visit: open the tour once the form and the list are on the page.
+  // First visit: open the tour once the bases and branches have loaded.
   const userId = session?.user.id;
-  const ready = !!bases.data && bases.data.choices.length > 0 && !!mine.data;
+  const createState = portalCreateState(session ?? null, bases.data?.choices.length);
+  const ready = !!bases.data && !!mine.data;
+  const canAutoTour = ready && showsTour(session) && location.pathname !== "/account";
+  const canMenuTour = canStartUserTour(session);
+
+  const buildTourOptions = useCallback(
+    (forceHasBranches = false): UserTourOptions => {
+      const perms = portalTourPermissions(session?.can);
+      return {
+        prefix: session?.branch_prefix,
+        hasBases: (bases.data?.choices.length ?? 0) > 0,
+        canCreate: perms.canCreate,
+        canManageBases: managesBases(),
+        hasBranches: forceHasBranches || rows.length > 0 || !!tourCreatedBranch,
+        canConnect: perms.canConnect,
+        canExtend: perms.canExtend,
+        canCheckpoint: perms.canCheckpoint,
+        canReset: perms.canReset,
+        lang: language(),
+      };
+    },
+    [session, bases.data, rows.length, tourCreatedBranch],
+  );
+
+  const activeTourSteps = tourOpen && ready ? tourSteps(buildTourOptions()) : [];
+  const safeTourStep = activeTourSteps.length > 0 ? Math.min(tourStep, activeTourSteps.length - 1) : 0;
+  const currentTourStep = tourOpen ? activeTourSteps[safeTourStep] : undefined;
+
   useEffect(() => {
-    if (ready && userId && showsTour(session) && location.pathname !== "/account" && !session.tour_seen && !seenTour.has(userId)) {
+    if (!canAutoTour || !userId || tourChecked === userId) return;
+    setTourChecked(userId);
+    if (!session.tour_seen && !seenTour.has(userId)) {
       seenTour.mark(userId);
       api.setPreferences({ tour_seen: true }).catch(() => {});
-      setTouring(true);
+      setTourCreatedBranch(null);
+      setTourStep(0);
+      setTourOpen(true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, userId]);
-  const canTour = ready && showsTour(session) && location.pathname !== "/account";
+  }, [canAutoTour, userId, tourChecked, session]);
+
+  const startTour = () => {
+    if (!canMenuTour) return;
+    if (location.pathname !== "/") go("/");
+    setTourCreatedBranch(null);
+    setTourStep(0);
+    setTourOpen(true);
+    if (session) {
+      seenTour.mark(session.user.id);
+      api.setPreferences({ tour_seen: true }).catch(() => {});
+    }
+  };
+
+  const goToTourStep = useCallback(
+    (idx: number) => {
+      const s = activeTourSteps[idx];
+      setTourStep(idx);
+      if (!s) return;
+      const nextRoute = userTourRoute(s.id, pathRef.current, rows);
+      if (nextRoute) go(nextRoute);
+    },
+    [activeTourSteps, rows, go],
+  );
+
+  useEffect(() => {
+    if (!tourOpen || !currentTourStep) return;
+    const advance = (ev: "branch-ready" | "dsn-copied" | "branch-extended" | "checkpoint-saved", branchNameForReady?: string) => {
+      const nextSteps = ev === "branch-ready" ? tourSteps(buildTourOptions(true)) : activeTourSteps;
+      const nextIdx = nextStepAfterEvent(nextSteps, safeTourStep, ev);
+      if (nextIdx === null) return;
+      if (ev === "branch-ready") {
+        setTourCreatedBranch(branchNameForReady ?? "__created__");
+        if (branchNameForReady) {
+          const targetRoute = pageOf(branchNameForReady);
+          if (pathRef.current !== targetRoute) go(targetRoute);
+        }
+        setTourStep(nextIdx);
+        return;
+      }
+      const nextRoute = userTourRoute(nextSteps[nextIdx].id, pathRef.current, rows);
+      if (nextRoute) go(nextRoute);
+      setTourStep(nextIdx);
+    };
+    const onBranchReady = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { name?: string } | undefined;
+      advance("branch-ready", detail?.name);
+    };
+    const onDsnCopied = () => advance("dsn-copied");
+    const onExtended = () => advance("branch-extended");
+    const onCheckpointSaved = () => advance("checkpoint-saved");
+    window.addEventListener("dbb:tour-user-branch-ready", onBranchReady);
+    window.addEventListener("dbb:tour-dsn-copied", onDsnCopied);
+    window.addEventListener("dbb:tour-branch-extended", onExtended);
+    window.addEventListener("dbb:tour-checkpoint-saved", onCheckpointSaved);
+    return () => {
+      window.removeEventListener("dbb:tour-user-branch-ready", onBranchReady);
+      window.removeEventListener("dbb:tour-dsn-copied", onDsnCopied);
+      window.removeEventListener("dbb:tour-branch-extended", onExtended);
+      window.removeEventListener("dbb:tour-checkpoint-saved", onCheckpointSaved);
+    };
+  }, [tourOpen, currentTourStep, activeTourSteps, safeTourStep, buildTourOptions, rows, go]);
 
   if (mustChange)
     return (
@@ -302,13 +422,17 @@ export function Portal() {
           <Mark /> db-branch
         </a>
         <span className="spacer" />
-        {canTour && (
-          <button type="button" className="text-button" onClick={() => setTouring(true)}>
-            {t("Tour")}
-          </button>
-        )}
         {session ? (
-          <AccountMenu session={session} where="user" onSignOut={() => (location.pathname === "/account" ? location.assign("/") : setSession(null))} />
+          <AccountMenu
+            session={session}
+            where="user"
+            onStartTour={canMenuTour ? startTour : undefined}
+            onSignOut={() => {
+              setTourOpen(false);
+              if (location.pathname === "/account") location.assign("/");
+              else setSession(null);
+            }}
+          />
         ) : (
           <>
             <LanguagePicker />
@@ -373,15 +497,22 @@ export function Portal() {
         </main>
       ) : (
       <main className={`portal-main portal-two ${rows.length > 0 ? "has-mine" : ""}`}>
-        <section className="portal-get">
+        <section className="portal-get" data-tour="portal-get">
           <h1>{t("Get a database")}</h1>
           <p className="muted">{t("A full copy of a base, ready in seconds. Change anything; it never touches the original.")}</p>
           <ErrorLine error={bases.error} />
-          {!bases.data && !bases.error && <NewBranchSkeleton />}
-          {bases.data && bases.data.choices.length === 0 && (
-            <Empty line={session ? t("No Base is available to you yet. Ask an administrator to create a Base, take a Snapshot of it and give you access.") : t("No Snapshot is open to everyone yet. Sign in to see the Bases shared with you, or ask an administrator to publish a Snapshot.")} />
+          {createState === "no-create" && (
+            <div data-tour="no-create">
+              <Empty line={t("Your role cannot create Branches. Ask an administrator if you need permission to create one.")} />
+            </div>
           )}
-          {bases.data && bases.data.choices.length > 0 && (
+          {createState === "loading" && !bases.error && <NewBranchSkeleton />}
+          {createState === "no-base" && (
+            <div data-tour="no-base">
+              <Empty line={session ? t("No Base is available to you yet. Ask an administrator to create a Base, take a Snapshot of it and give you access.") : t("No Snapshot is open to everyone yet. Sign in to see the Bases shared with you, or ask an administrator to publish a Snapshot.")} />
+            </div>
+          )}
+          {createState === "ready" && bases.data && (
             <NewBranch
               key={session ? "signed-in" : "anonymous"}
               choices={bases.data.choices}
@@ -400,7 +531,7 @@ export function Portal() {
               {session ? t("Your branches") : t("Branches made in this browser")}
               {rows.length > 0 && <span className="count">{rows.length}</span>}
             </h2>
-            {bases.data && bases.data.choices.length > 0 && newBranchButton}
+            {createState === "ready" && newBranchButton}
           </div>
           <ErrorLine error={mine.error} />
           <div className="sr-only" role="status" aria-live="polite">
@@ -415,8 +546,8 @@ export function Portal() {
           )}
           {mine.data && rows.length === 0 && (
             <Empty
-              line={bases.data && bases.data.choices.length === 0 ? t("No branches yet.") : t("No branches yet. Choose a Base, then press Create branch to get your first one.")}
-              action={bases.data && bases.data.choices.length > 0 ? newBranchButton : undefined}
+              line={createState !== "ready" ? t("No branches yet.") : t("No branches yet. Choose a Base, then press Create branch to get your first one.")}
+              action={createState === "ready" ? newBranchButton : undefined}
             />
           )}
           {rows.length > 0 && (
@@ -447,7 +578,15 @@ export function Portal() {
         </section>
       </main>
       )}
-      {touring && canTour && <Tour steps={tourSteps(session?.branch_prefix)} onClose={() => setTouring(false)} />}
+      {tourOpen && canMenuTour && activeTourSteps.length > 0 && (
+        <Tour
+          steps={activeTourSteps}
+          stepIndex={safeTourStep}
+          onStepChange={goToTourStep}
+          dynamic
+          onClose={() => setTourOpen(false)}
+        />
+      )}
       <footer className="portal-foot muted small">© 2026 DB Branch · {t("db-branch is open source under the Apache License 2.0")}</footer>
     </div>
   );

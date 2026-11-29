@@ -354,12 +354,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         </div>
         <SideNav items={nav} active={activeId(route)} open={open} onToggle={toggle} onGo={go} />
         <span className="spacer" />
-        {canTour && (
-          <button type="button" className="nav-action tour-trigger" onClick={startTour}>
-            {t("Tour")}
-          </button>
-        )}
-        <AccountMenu session={session} where="admin" onSignOut={onLogout} />
+        <AccountMenu session={session} where="admin" onStartTour={canTour ? startTour : undefined} onSignOut={onLogout} />
         <span className="nav-foot" title={t("db-branch is open source under the Apache License 2.0")}>
           © 2026 DB Branch
         </span>

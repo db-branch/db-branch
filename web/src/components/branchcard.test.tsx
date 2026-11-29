@@ -52,6 +52,11 @@ describe("BranchRow as the page of the branch", () => {
     for (const l of ["Snapshot", "Runtime", "Node", "Owner", "Created", "Expires", "Storage"]) expect(h).toContain(l);
     expect(h).toContain("Reset");
     expect(h).toContain("Delete");
+    expect(h).toContain('data-tour="extend-4h"');
+    expect(h).toContain('data-tour="ttl-line"');
+    expect(h).toContain('data-tour="branch-ttl"');
+    expect(h).toContain('data-tour="branch-reset"');
+    expect(h).toContain('data-tour="branch-danger"');
     expect(h).not.toContain("aria-expanded");
     expect(h).not.toContain('href="/branch/alice-feature-x"');
     // Snapshot precedes Runtime on its own wide row so Runtime never gets an empty grid cell.

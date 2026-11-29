@@ -2,9 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { api, type Branch, type Session } from "./api";
 import { visiblePages } from "./App";
+import { AccountMenu } from "./components/account";
 import { BranchRow } from "./components/branchcard";
 import { BranchView } from "./components/branchview";
 import { buildNav } from "./lib/nav";
+import { showsAdminTour } from "./lib/tour";
 import { Bases } from "./pages/Bases";
 import { Branches } from "./pages/Branches";
 
@@ -152,5 +154,32 @@ describe("TestApp_MaintainerにBranchesが表示され権限のないボタン�
     await setSession({ ...maintainerSession, can: { ...maintainerSession.can, "base.create": false } });
     const basesHtml = renderToStaticMarkup(<Bases />);
     expect(basesHtml).not.toContain("> Base<");
+  });
+
+  it("管理コンソールの AccountMenu は admin のみ Take the tour を表示し、maintainer には表示しない", async () => {
+    await setSession(maintainerSession);
+    const maintMenu = renderToStaticMarkup(
+      <AccountMenu
+        session={maintainerSession}
+        where="admin"
+        onStartTour={showsAdminTour(maintainerSession) ? noop : undefined}
+        onSignOut={noop}
+        defaultOpen
+      />,
+    );
+    expect(maintMenu).not.toContain("Take the tour");
+
+    const adminSess: Session = { user: { id: "admin", name: "admin", roles: ["admin"] }, csrf_token: "csrf" };
+    await setSession(adminSess);
+    const adminMenu = renderToStaticMarkup(
+      <AccountMenu
+        session={adminSess}
+        where="admin"
+        onStartTour={showsAdminTour(adminSess) ? noop : undefined}
+        onSignOut={noop}
+        defaultOpen
+      />,
+    );
+    expect(adminMenu).toContain("Take the tour");
   });
 });

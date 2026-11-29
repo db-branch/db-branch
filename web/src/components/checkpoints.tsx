@@ -98,7 +98,10 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     const label = name.trim();
     setWarning("");
     run(
-      api.createCheckpoint(b.name, label || undefined).then((cp) => setWarning(spaceWarning(cp))),
+      api.createCheckpoint(b.name, label || undefined).then((cp) => {
+        setWarning(spaceWarning(cp));
+        if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-checkpoint-saved"));
+      }),
       label ? t("Saved checkpoint {name}", { name: label }) : t("Saved checkpoint"),
     ).then(() => setName(""));
   };
@@ -178,7 +181,7 @@ export function PanelView({ p, open, hideTitle, onOpen, onClose, expandRef, onFo
   const [mergeTarget, setMergeTarget] = useState<{ checkpoint: string; line: number } | null>(null);
   return (
     <>
-      <section className="cps" aria-label="Checkpoints" inert={open}>
+      <section className="cps" aria-label="Checkpoints" data-tour="checkpoints" inert={open}>
         <PanelBody p={p} hideTitle={hideTitle} onExpand={onOpen} expandRef={expandRef} onFork={onFork} onMerge={(checkpoint, line) => setMergeTarget({ checkpoint, line })} />
       </section>
       {open && (

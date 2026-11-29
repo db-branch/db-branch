@@ -45,9 +45,21 @@ export function LanguagePicker() {
 }
 
 // AccountMenu is the signed-in person in the corner: who they are, their
-// settings, the other console, signing out.
-export function AccountMenu({ session, where, onSignOut }: { session: Session; where: "user" | "admin"; onSignOut: () => void }) {
-  const [open, setOpen] = useState(false);
+// settings, the tour trigger, the other console, signing out.
+export function AccountMenu({
+  session,
+  where,
+  onStartTour,
+  onSignOut,
+  defaultOpen = false,
+}: {
+  session: Session;
+  where: "user" | "admin";
+  onStartTour?: () => void;
+  onSignOut: () => void;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   const ref = useRef<HTMLDivElement>(null);
   const name = session.user.name || session.user.id;
   useEffect(() => {
@@ -63,7 +75,7 @@ export function AccountMenu({ session, where, onSignOut }: { session: Session; w
   }, [open]);
   return (
     <div className="account" ref={ref}>
-      <button className="account-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="account-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Avatar name={name} />
         <span className="account-name">{name}</span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -82,6 +94,18 @@ export function AccountMenu({ session, where, onSignOut }: { session: Session; w
           <a role="menuitem" href="/account">
             {t("Account settings")}
           </a>
+          {onStartTour && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onStartTour();
+              }}
+            >
+              {t("Take the tour")}
+            </button>
+          )}
           {where === "user" && managesBases() && (
             <a role="menuitem" href="/admin">
               {isAdmin() ? t("Admin console") : t("Manage bases and users")}
@@ -93,7 +117,7 @@ export function AccountMenu({ session, where, onSignOut }: { session: Session; w
             </a>
           )}
           <hr />
-          <button role="menuitem" onClick={() => api.signOut(onSignOut)}>
+          <button type="button" role="menuitem" onClick={() => api.signOut(onSignOut)}>
             {t("Sign out")}
           </button>
         </div>
