@@ -199,14 +199,17 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 	if !ok {
 		t.Fatalf("ModuleAdmin type = %T, want *module.Service", srv.ModuleAdmin)
 	}
-	mgr.Packages = fakeAppPackages{search: map[string]string{
+	// The wired service is shared with background goroutines started by
+	// wireModulesAndSettings, so do not swap its Packages (a data race):
+	// probe a copy that keeps the wired Listed setting.
+	mgr = &module.Service{Listed: mgr.Listed, Packages: fakeAppPackages{search: map[string]string{
 		"db-branch-audit":    "Audit",
 		"db-branch-auth":     "Auth",
 		"db-branch-history":  "History",
 		"db-branch-proxysql": "ProxySQL",
 		"db-branch-diff":     "Diff",
 		"db-branch-masking":  "Masking",
-	}}
+	}}}
 
 	// Default listed: 4 modules; Available (for licensing) still sees all 6.
 	listed, err := mgr.ListedAvailable(ctx)
