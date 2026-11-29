@@ -106,15 +106,37 @@ export const ja: Record<string, string> = {
   " (cut)": "（省略）",
 
   // Tour
+  "Take the tour": "ツアーを開始",
   "Choose a Base": "Base を選ぶ",
   "Name your Branch": "Branch に名前を付ける",
   "Set the lifetime": "有効期限を決める",
   "Create it": "作成する",
   "Your branches": "自分の Branch",
+  "Extend the lifetime": "有効期限を延ばす",
+  "Save a Checkpoint": "Checkpoint を保存",
+  "Reset or Delete": "リセットと削除",
+  "Branch creation is restricted": "Branch の作成が制限されています",
+  "No Base available yet": "利用できる Base がまだありません",
   "Skip tour": "ツアーをスキップ",
   "Back": "戻る",
   "Next": "次へ",
   "Done": "完了",
+  "Here you can create personal Branches from a Base, copy connection details, extend lifetimes, and save Checkpoints or Reset.":
+    "ここでは Base から自分用の Branch を作り、接続情報のコピー、有効期限の延長、Checkpoint の保存やリセットができます。",
+  "Here you can browse Branches shared with you and use the features your role allows.":
+    "ここでは共有されている Branch を見て、あなたの権限で許可された操作ができます。",
+  "Your role cannot create Branches. Ask an administrator if you need permission to create one.":
+    "現在の権限では Branch を作成できません。作成が必要なら管理者に相談してください。",
+  "Available Branches appear here. Open one to see its status and run any actions your role permits.":
+    "利用できる Branch がここに並びます。開くと状態の確認や、権限で許可された操作ができます。",
+  "No Base with a Snapshot is ready yet. Open the Admin console from your account menu to create a Base (or a sample Base) and take a Snapshot.":
+    "Snapshot 付きの Base がまだありません。アカウントメニューから管理コンソールを開き、Base（またはサンプルの Base）を作って Snapshot を取ってください。",
+  "No Base is available to you yet. Ask an administrator to create a Base, take a Snapshot of it, and give you access.":
+    "あなたが使える Base はまだありません。管理者に、Base と Snapshot の作成とアクセス権の付与を依頼してください。",
+  "Once a Base is ready and you create a Branch, it appears here. Open a Branch to copy its connection details, extend its TTL, or manage Checkpoints.":
+    "Base の準備ができて Branch を作ると、ここに並びます。開くと接続情報のコピー、TTL の延長、Checkpoint の管理ができます。",
+  "Branches you create appear here. Open a Branch to copy its connection details, extend its TTL, or manage Checkpoints.":
+    "作成した Branch はここに並びます。開くと接続情報のコピー、TTL の延長、Checkpoint の管理ができます。",
   "Pick the Base to copy. A Branch is cloned from a Snapshot of it, so you get the data as it was when the latest Snapshot was taken.":
     "コピー元の Base を選びます。Branch はその Base の Snapshot から複製されるので、最新の Snapshot を取った時点のデータが手に入ります。",
   "Every name starts with {prefix}, which is fixed for your account. The full name is also the database user name you connect with.":
@@ -123,6 +145,18 @@ export const ja: Record<string, string> = {
   "Choose how long the Branch lives. When its TTL runs out it is deleted; you can extend it before then.":
     "Branch を残す期間を選びます。TTL が切れると削除されます。それまでなら延長できます。",
   "Press \"Create branch\". Your Branch is ready in a few seconds.": "「Create branch」を押します。Branch は数秒でできあがります。",
+  "Press \"Create branch\". Your Branch is ready in a few seconds and opens automatically.":
+    "「Create branch」を押します。数秒で準備ができ、自動で詳細画面が開きます。",
+  "See the remaining TTL here and extend it with \"Keep for\" or \"Extend +4h\" before the Branch expires.":
+    "残りの有効期限がここに表示されます。期限が切れる前に「Keep for」や「Extend +4h」で延長できます。",
+  "Save a Checkpoint before risky changes so you can restore back to it anytime, or Fork a new Branch from it.":
+    "危険な変更の前に Checkpoint を保存しておくと、いつでもその時点へ戻したり、そこから新しい Branch を Fork したりできます。",
+  "Use \"Reset\" to return the Branch to its initial Snapshot data while keeping Checkpoints, or \"Delete\" when you are done.":
+    "Checkpoint を残したまま最初の Snapshot の状態へ戻すには「Reset」、使い終わったら「Delete」を使います。",
+  "You are ready to use your Branch. You can also run queries in the SQL runner or create MCP tokens in Account settings.":
+    "Branch を使う準備が整いました。SQL ランナーでクエリを実行したり、Account settings で MCP トークンを作ったりもできます。",
+  "Explore the guides below or manage your language and MCP tokens in Account settings.":
+    "下のガイドを読むか、Account settings で言語設定や MCP トークンを管理できます。",
   "Each Branch you make is listed here. Open one to see its connection details; the password stays hidden until you press \"Show password\". You can also extend, reset or delete a Branch.":
     "作った Branch はここに並びます。開くと接続情報が見られます。パスワードは「Show password」を押すまで隠れています。Branch の延長・リセット・削除もここでできます。",
   "Welcome to db-branch": "db-branch へようこそ",

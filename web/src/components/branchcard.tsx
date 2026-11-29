@@ -24,7 +24,7 @@ export type Job = { name: string; base: string; runtime: string; startedAt: numb
 // left to the server, which decides for the branch's owner.
 export const allowed = (can: Record<string, boolean> | undefined, action: string) => !can || !(action in can) || can[action];
 
-const allowedAction = (can: Record<string, boolean> | undefined, action: string, legacy?: string) =>
+export const allowedAction = (can: Record<string, boolean> | undefined, action: string, legacy?: string) =>
   !can ? true : action in can ? can[action] : legacy && legacy in can ? can[legacy] : true;
 
 // How long a "Confirm" stays armed before it goes back to the plain button.
@@ -115,6 +115,13 @@ export function BranchRow({
       )
       .finally(() => setWorking(false));
   };
+  const extend = (ttl: string, done: string) =>
+    run(
+      api.extendBranch(b.name, ttl).then(() => {
+        if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-branch-extended"));
+      }),
+      done,
+    );
   const cancel = () => {
     const was = confirm;
     ask({ type: "cancel" });
@@ -246,10 +253,11 @@ export function BranchRow({
             {manage && extendAllowed && (
               <button
                 type="button"
+                data-tour={open ? "extend-4h" : undefined}
                 className={soon || expired ? "primary" : ""}
                 disabled={!(ready || paused) || !!extendWhy || working}
                 title={extendWhy ?? t("Adds 4 hours to the time left")}
-                onClick={() => run(api.extendBranch(b.name, extendTtl(b.expires_at, now)), t("Extended by 4 hours"))}
+                onClick={() => extend(extendTtl(b.expires_at, now), t("Extended by 4 hours"))}
               >
                 {t("Extend +4h")}
               </button>
@@ -323,7 +331,7 @@ export function BranchRow({
             <dd title={formatDateTime(b.created_at)}>{relative(b.created_at)}</dd>
             <dt>Expires</dt>
             <dd className="wide">
-              <span className="ttl-line">
+              <span className="ttl-line" data-tour="ttl-line">
                 <TtlBar created={b.created_at} expires={b.expires_at} />
                 {b.expires_at && <span className="muted small">{formatDateTime(b.expires_at)}</span>}
               </span>
@@ -360,13 +368,13 @@ export function BranchRow({
           {manage ? (
             <div className="brow-manage">
               {more.length > 0 && ready && !extendWhy && (
-                <div className="brow-keep">
+                <div className="brow-keep" data-tour="branch-ttl">
                   <span className="field-label" id={`${detailsId}-keep`}>
                     {t("Keep for")}
                   </span>
                   <div className="segmented small" role="group" aria-labelledby={`${detailsId}-keep`}>
                     {more.map(([v, l]) => (
-                      <button type="button" key={v} aria-pressed={false} disabled={working} onClick={() => run(api.extendBranch(b.name, v), t("Extended"))}>
+                      <button type="button" key={v} aria-pressed={false} disabled={working} onClick={() => extend(v, t("Extended"))}>
                         {t(l)}
                       </button>
                     ))}
@@ -404,9 +412,9 @@ export function BranchRow({
                   </span>
                 </div>
               ) : (resetAllowed || deleteAllowed) ? (
-                <div className="brow-danger">
+                <div className="brow-danger" data-tour="branch-danger">
                   {resetAllowed && (
-                    <button type="button" ref={(el) => void (triggers.current.reset = el)} disabled={!!resetWhy || working} title={resetWhy ?? t("Back to the data it started with")} onClick={() => ask({ type: "ask", what: "reset" })}>
+                    <button type="button" data-tour="branch-reset" ref={(el) => void (triggers.current.reset = el)} disabled={!!resetWhy || working} title={resetWhy ?? t("Back to the data it started with")} onClick={() => ask({ type: "ask", what: "reset" })}>
                       {t("Reset")}
                     </button>
                   )}
