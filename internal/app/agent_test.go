@@ -49,14 +49,25 @@ func TestRunAgent_ソケットでAPIを出し止める指示で終わる(t *test
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	info, _ := os.Stat(c.Socket)
 	// Without the db-branch-admin group (a test machine) the socket is root's alone.
+	want := os.FileMode(0o660)
 	if _, err := user.LookupGroup(app.AdminGroup); err != nil {
-		if info.Mode().Perm() != 0o600 {
-			t.Errorf("socket mode = %v, want root only without the %s group", info.Mode().Perm(), app.AdminGroup)
+		want = 0o600
+	}
+	// The agent sets the mode right after listen creates the socket, so wait
+	// for it instead of reading the mode once (it raced under -race).
+	var mode os.FileMode
+	for {
+		if info, err := os.Stat(c.Socket); err == nil {
+			mode = info.Mode().Perm()
 		}
-	} else if info.Mode().Perm() != 0o660 {
-		t.Errorf("socket mode = %v", info.Mode().Perm())
+		if mode == want || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if mode != want {
+		t.Errorf("socket mode = %v, want %v (without the %s group: root only)", mode, want, app.AdminGroup)
 	}
 	var caps map[string]any
 	if err := cli.NewSocketClient(c.Socket).Do(ctx, "GET", "/v1/capabilities", nil, &caps); err != nil || caps["version"] != "test" {
