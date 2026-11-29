@@ -106,3 +106,13 @@ func main() {
 - ライセンス（masking）: `license.FeatureMasking` はどのプランにも入れない（トライアルにも入らない）。`Modules` に `masking` を名指しで書いたライセンスだけが `Has` で真になる（`*` は含まない）
 - ライセンス（diff）: `license.FeatureDiff`（`diff`）もどのプランにも入れない（オプトイン。`Modules` に `diff` を名指しで書いたライセンスだけが `Has` で真になる）。Lite は `history` で 3 ノードまで、Team は `roles`・`teams`・`history` で 5 ノードまで（無制限のコンソールユーザー自体は OSS コア標準）、Business は `roles`・`teams`・`audit`・`sso`・`history` で 10 ノードまで（`planFeatures` の 1 か所）。
 - `ext.Host.Users`（`ext.UserStore`）: `auth` モジュールとコアのユーザーストアを単一ソースで統合するポート。メールアドレス単位のアカウント作成・更新・削除・無効化・パスワード検証（client ごとのレート制限含む）をコアへ委譲し、モジュールのアンインストールやライセンス期限切れ時もパスワード付きコアユーザー（`admin` 同等）のままフォールバックする。また `Chain.Authenticate` は `ext.ErrStopAuth` を含むエラーを受け取った場合に後続の認証器へフォールバックしない。
+
+## プラグイン互換性・起動タイムアウト・部分障害の扱い
+
+- **プロトコル版と後方互換性（`Handshake.ProtocolVersion`）**: `pkg/ext/plugin` の `Handshake.ProtocolVersion` は互換性を保つ追加変更（`Info`・`StartArgs` へのフィールド追加や新ポート追加）では `1` のまま維持し、古いモジュールバイナリ（例: `0.1.4`）もそのまま読み込めるようにする。破壊的変更（既存フィールドや既存 RPC シグネチャの削除・意味変更）を行う場合のみ `ProtocolVersion` を上げる。
+- **ホスト側ブローカーストリームのネゴシエーション（`Info.HostStreams`）**: モジュールは `Plugin.Info` で対応するホスト側ストリーム（`StoreID`・`BranchesID`・`APIID`・`UsersID` 等）を宣言する。`HostStreams == 0` の古いバイナリには既存ストリーム（`StoreID`・`BranchesID`・`APIID`）のみを渡し、`UsersID` 等の新設ストリームは開かない。未対応ストリームの accept 待ちタイムアウトによる `[ERR] plugin: plugin acceptAndServe error` は出さず、使われないサービスとして無視する。
+- **起動・設定・報告の独立性と期限**:
+  - プラグイン起動（`StartTimeout` 既定 10 秒）とライフサイクル RPC（`Info` / `Start` / `Configure` の `ControlTimeout` 既定 10 秒）には期限を設ける。`Load`・`Start`・`Configure` はモジュールごとに並列実行し、1 つのモジュールがハング・失敗しても他のモジュールやエージェント本体の起動を止めない。
+  - `Load` や `Start` に失敗・タイムアウトしたモジュールは稼働中一覧（`/v1/capabilities`・`/v1/modules`・ハートビートの `modules`）に含めず、`ModuleProblems` に原因を記録し、`Start` はバックグラウンドで指数バックオフ（5 秒〜5 分）により再試行する。動いている他のモジュールはそのまま報告されるため、1 つの不調でノードの `modules` が空 `{}` になることはない。
+  - 単一ノード構成でも `GET /v1/updates` のノード報告に稼働中モジュール一覧と `ModuleProblems` を含め、ロールアウト完了判定と失敗理由の特定が正しく動く。
+- **パッケージ更新時のエージェント再起動集約**: `db-branch` パッケージは `/usr/lib/db-branch/modules` と `db-branch-restart` の dpkg `interest-noawait` トリガーを持ち、同一トランザクションで `db-branch` とモジュール（`db-branch-proxysql` など）を更新・導入・削除しても `db-branch.service` の再起動をトランザクション末尾の 1 回にまとめる。

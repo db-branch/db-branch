@@ -21,6 +21,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/settings"
 	"github.com/db-branch/db-branch/internal/usecase/token"
 	"github.com/db-branch/db-branch/pkg/ext"
+	"github.com/db-branch/db-branch/pkg/ext/plugin"
 )
 
 func TestWireModulesAndSettings_backupDirの危険なパスを拒否する(t *testing.T) {
@@ -652,3 +653,182 @@ func TestSweepExpiredTokens_クラスタではリーダーだけがGCを実行�
 		t.Fatalf("leader did not sweep tokens: %+v", list)
 	}
 }
+
+type stubStarter struct {
+	fn func(context.Context, ext.Host) error
+}
+
+func (s stubStarter) Start(ctx context.Context, h ext.Host) error { return s.fn(ctx, h) }
+
+type stubConfigurable struct {
+	fn func(context.Context, map[string]string) error
+}
+
+func (c stubConfigurable) Configure(ctx context.Context, v map[string]string) error {
+	return c.fn(ctx, v)
+}
+
+func TestModuleStarter_1つのモジュールがStartでハングや失敗しても他モジュールと起動は止まらず問題を出し再試行で復旧する(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	unblock := make(chan struct{})
+	var failA atomicBool
+	failA.Set(true)
+
+	aStarted := make(chan struct{}, 2)
+	bStarted := make(chan struct{}, 1)
+	var changed atomicInt
+
+	reg := &moduleRegistry{}
+	reg.add("proxysql", "0.4.3") // no Starter -> active immediately
+	problems := &moduleProblems{m: map[string]string{}, onChange: func() { changed.Add(1) }}
+
+	mods := []*plugin.Loaded{
+		{
+			Info: plugin.Info{Name: "a", Version: "0.1.4", Starter: true},
+			Module: ext.Module{Name: "a", Version: "0.1.4", Starter: stubStarter{fn: func(ctx context.Context, _ ext.Host) error {
+				if failA.Load() {
+					<-unblock
+					return errors.New("transient start err")
+				}
+				aStarted <- struct{}{}
+				return nil
+			}}},
+		},
+		{
+			Info: plugin.Info{Name: "b", Version: "0.1.4", Starter: true},
+			Module: ext.Module{Name: "b", Version: "0.1.4", Starter: stubStarter{fn: func(context.Context, ext.Host) error {
+				bStarted <- struct{}{}
+				return nil
+			}}},
+		},
+	}
+
+	starter := &moduleStarter{
+		mods:     mods,
+		hostOf:   func(name string) ext.Host { return ext.Host{Node: "n1", DataDir: filepath.Join(t.TempDir(), name)} },
+		reg:      reg,
+		problems: problems,
+		timeout:  50 * time.Millisecond,
+		log:      discardLog(),
+	}
+
+	start := time.Now()
+	starter.startAll(ctx)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("startAll blocked for %v", elapsed)
+	}
+
+	// Module B and proxysql are reported; A is missing and has a start problem.
+	select {
+	case <-bStarted:
+	default:
+		t.Fatal("module B did not start")
+	}
+	gotMods := reg.list()
+	if strings.Join(gotMods, ",") != "proxysql 0.4.3,b 0.1.4" {
+		t.Errorf("active modules = %v, want [proxysql 0.4.3 b 0.1.4]", gotMods)
+	}
+	if p := problems.all(); !strings.Contains(p["a"], "timed out") {
+		t.Errorf("problems = %v, want timeout problem for a", p)
+	}
+
+	// Unblock first attempt (returns error), then allow retry to succeed.
+	failA.Set(false)
+	close(unblock)
+	deadline := time.Now().Add(2 * time.Second)
+	for starter.isInFlight("a") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	starter.retryDue(ctx, true)
+	select {
+	case <-aStarted:
+	case <-time.After(time.Second):
+		t.Fatal("module A did not recover on retry")
+	}
+	if p := problems.all(); len(p) != 0 {
+		t.Errorf("problems after recovery = %v, want empty", p)
+	}
+	if got := reg.list(); len(got) != 3 {
+		t.Errorf("active modules after recovery = %v, want 3", got)
+	}
+}
+
+func TestWireModulesAndSettings_1つのモジュールがConfigureでハングしても他モジュールが設定され止まらない(t *testing.T) {
+	prev := moduleCallTimeout
+	moduleCallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { moduleCallTimeout = prev })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	svc := &dbbranch.Service{Store: st}
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	unblockA := make(chan struct{})
+	t.Cleanup(func() { close(unblockA) })
+	var bConfigured atomicInt
+
+	mods := []*plugin.Loaded{
+		{
+			Info: plugin.Info{Name: "a", Version: "0.1.4", Configurable: true},
+			Module: ext.Module{Name: "a", Version: "0.1.4", Configurable: stubConfigurable{fn: func(ctx context.Context, _ map[string]string) error {
+				select {
+				case <-unblockA:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}}},
+		},
+		{
+			Info: plugin.Info{Name: "b", Version: "0.4.3", Configurable: true},
+			Module: ext.Module{Name: "b", Version: "0.4.3", Configurable: stubConfigurable{fn: func(context.Context, map[string]string) error {
+				bConfigured.Add(1)
+				return nil
+			}}},
+		},
+	}
+
+	start := time.Now()
+	_ = wireModulesAndSettings(ctx, cfg, svc, srv, mods, nil, []string{"a", "b"}, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("wireModulesAndSettings blocked for %v", elapsed)
+	}
+	if bConfigured.Load() != 1 {
+		t.Errorf("b configured %d times, want 1", bConfigured.Load())
+	}
+	if p := problems.all(); !strings.Contains(p["a"], "deadline exceeded") && !strings.Contains(p["a"], "timed out") {
+		t.Errorf("problems = %v, want timeout for a", p)
+	}
+}
+
+func TestRecordLoadErrors_LoadErrorをmoduleProblemsへ記録する(t *testing.T) {
+	problems := &moduleProblems{m: map[string]string{}}
+	err := errors.Join(
+		&plugin.LoadError{Name: "auth", Path: "/usr/lib/db-branch/modules/auth", Err: errors.New("start timeout")},
+		errors.New("generic err"),
+	)
+	recordLoadErrors(problems, err)
+	p := problems.all()
+	if !strings.Contains(p["auth"], "start timeout") {
+		t.Errorf("problems = %v, want auth load error", p)
+	}
+}
+
+type atomicBool struct{ v sync.Mutex; b bool }
+
+func (a *atomicBool) Set(v bool) { a.v.Lock(); a.b = v; a.v.Unlock() }
+func (a *atomicBool) Load() bool { a.v.Lock(); defer a.v.Unlock(); return a.b }
+
+type atomicInt struct{ v sync.Mutex; n int }
+
+func (a *atomicInt) Add(d int)  { a.v.Lock(); a.n += d; a.v.Unlock() }
+func (a *atomicInt) Load() int  { a.v.Lock(); defer a.v.Unlock(); return a.n }

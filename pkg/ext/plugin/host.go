@@ -37,18 +37,18 @@ func (s *rpcServer) AfterRestore(a AfterRestoreArgs, out *RPCError) error {
 }
 
 // ServerOptions implements ext.ServerOptioner for a module that has one.
-func (r *Remote) ServerOptions(_ context.Context, b ext.ServerBranch) (ext.ServerOptions, error) {
+func (r *Remote) ServerOptions(ctx context.Context, b ext.ServerBranch) (ext.ServerOptions, error) {
 	var out ServerOptionsReply
-	if err := r.c.Call("Plugin.ServerOptions", b, &out); err != nil {
+	if err := r.call(ctx, "Plugin.ServerOptions", b, &out); err != nil {
 		return ext.ServerOptions{}, err
 	}
 	return out.Options, out.Err.err()
 }
 
 // AfterRestore implements ext.RestoreFinisher for a module that has one.
-func (r *Remote) AfterRestore(_ context.Context, b ext.ServerBranch, note string) error {
+func (r *Remote) AfterRestore(ctx context.Context, b ext.ServerBranch, note string) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.AfterRestore", AfterRestoreArgs{Branch: b, Note: note}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.AfterRestore", AfterRestoreArgs{Branch: b, Note: note}, &out); err != nil {
 		return err
 	}
 	return out.err()

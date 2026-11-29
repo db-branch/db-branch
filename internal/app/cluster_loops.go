@@ -121,7 +121,9 @@ func (c *clusterRuntime) heartbeat(ctx context.Context, log *slog.Logger) {
 		if c.arc != nil {
 			n.ArcMaxMB, n.ArcProblem = c.arc()
 		}
-		if c.modules != nil {
+		if c.modulesFn != nil {
+			n.Modules = c.modulesFn()
+		} else if c.modules != nil {
 			n.Modules = c.modules
 		}
 		if c.pool != "" {

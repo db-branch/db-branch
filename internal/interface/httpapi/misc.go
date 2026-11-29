@@ -321,7 +321,7 @@ func (s *Server) sessionView(ctx context.Context, sess auth.Session) sessionJSON
 	az := s.authorizer()
 	v.Can = map[string]bool{}
 	actions := append([]string{}, consoleActions...)
-	for _, m := range s.Modules { // a module's pages and API; entries are "name version"
+	for _, m := range s.activeModules() { // a module's pages and API; entries are "name version"
 		name, _, _ := strings.Cut(m, " ")
 		actions = append(actions, "ext."+name+".read", "ext."+name+".write")
 	}

@@ -556,6 +556,9 @@ func (s *Service) supervise(ctx context.Context, nodes []domain.Node) error {
 			msg := fmt.Sprintf("node did not report version %s within %s", r.Target, s.timeout())
 			if domain.CompareVersions(n.Version, r.Target) == 0 {
 				msg = fmt.Sprintf("node did not report %s within %s", strings.Join(missingModules(r, n), ", "), s.timeout())
+				if probs := formatModuleProblems(n.ModuleProblems); probs != "" {
+					msg += " (module problems: " + probs + ")"
+				}
 			}
 			return s.record(ctx, domain.RolloutEvent{Rollout: r.ID, Node: name, State: domain.NodeFailed, Error: msg})
 		}
@@ -591,6 +594,24 @@ func missingModules(r *domain.Rollout, n domain.Node) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func formatModuleProblems(problems map[string]string) string {
+	if len(problems) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(problems))
+	for name, msg := range problems {
+		if msg != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+": "+problems[name])
+	}
+	return strings.Join(parts, "; ")
 }
 
 // rolledOut reports whether node n runs the rollout's core version and every

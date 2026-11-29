@@ -142,6 +142,9 @@ type Server struct {
 	Ext ext.Module
 	// Modules lists the loaded modules as "name version" (/v1/capabilities).
 	Modules []string
+	// ActiveModules returns the currently started modules as "name version"
+	// dynamically when set; nil falls back to Modules.
+	ActiveModules func() []string
 	// ExtHandlers are the loaded modules' own APIs by module name, and
 	// ExtPages their console pages.
 	ExtHandlers map[string]ext.Handler
@@ -730,8 +733,15 @@ func items[T any](list []T) map[string]any {
 	return map[string]any{"items": list, "next_cursor": nil}
 }
 
+func (s *Server) activeModules() []string {
+	if s.ActiveModules != nil {
+		return s.ActiveModules()
+	}
+	return append([]string{}, s.Modules...)
+}
+
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
-	modules := append([]string{}, s.Modules...)
+	modules := s.activeModules()
 	probe := s.recordProbe(r.Context())
 	out := map[string]any{"version": s.Version, "node": s.Node, "modules": modules, "pages": s.modulePages(),
 		"record": recordAvailable(probe), "engines": s.engineViews(r.Context(), probe)}

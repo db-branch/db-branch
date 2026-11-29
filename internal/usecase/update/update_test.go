@@ -1193,3 +1193,26 @@ func TestApply_0から2のメジャー更新は断る(t *testing.T) {
 		t.Errorf("0->2 err = %v", err)
 	}
 }
+
+func TestTick_モジュール未報告タイムアウト時にModuleProblemsの原因を含める(t *testing.T) {
+	e := newEnv(t)
+	_, _ = e.Check(ctx)
+	apply(t, e, "1.2.0")
+	e.step(t, "n1")
+	e.nodes[0].Version = "1.2.0"
+	e.nodes[0].ModuleProblems = map[string]string{
+		"auth":  "start failed: context deadline exceeded",
+		"audit": "",
+	}
+	e.now = e.now.Add(update.DefaultTimeout + time.Second)
+	e.beat()
+	e.step(t, "n3")
+	r, _ := e.store.GetRollout(ctx)
+	if r.Nodes["n1"].State != domain.NodeFailed {
+		t.Fatalf("n1 = %+v", r.Nodes["n1"])
+	}
+	got := r.Nodes["n1"].Error
+	if !strings.Contains(got, "db-branch-auth 1.2.0") || !strings.Contains(got, "auth: start failed: context deadline exceeded") {
+		t.Errorf("error = %q, want missing module and ModuleProblems reason", got)
+	}
+}

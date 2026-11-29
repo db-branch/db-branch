@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -44,6 +45,33 @@ var Handshake = goplugin.HandshakeConfig{
 }
 
 const pluginName = "module"
+
+var (
+	// StartTimeout limits how long starting a module process and reading its
+	// initial Info may take before Load gives up on that module.
+	StartTimeout = 10 * time.Second
+	// ControlTimeout limits module lifecycle RPCs (Info, Start, Configure) when
+	// the caller passes a context without a deadline.
+	ControlTimeout = 10 * time.Second
+)
+
+// HostStreamMask identifies which brokered host services in StartArgs a
+// module binary knows how to dial. Older modules (built before this field
+// existed) leave HostStreams as 0, meaning StoreID, BranchesID, and APIID
+// (present since before 0.1.4) but not UsersID or later streams.
+type HostStreamMask uint32
+
+const (
+	hostStreamStore HostStreamMask = 1 << iota
+	hostStreamBranches
+	hostStreamAPI
+	hostStreamUsers
+)
+
+const (
+	legacyHostStreams  = hostStreamStore | hostStreamBranches | hostStreamAPI
+	currentHostStreams = hostStreamStore | hostStreamBranches | hostStreamAPI | hostStreamUsers
+)
 
 // Info describes a loaded module.
 type Info struct {
@@ -71,6 +99,8 @@ type Info struct {
 	Ports                           map[string]int
 	Settings                        []ext.Setting
 	Pages                           []ext.Page
+	// HostStreams declares which StartArgs broker streams this binary dials.
+	HostStreams HostStreamMask
 }
 
 // Serve runs m until the agent stops it. Call it from the module's main.
@@ -200,7 +230,8 @@ func (s *rpcServer) Info(_ struct{}, out *Info) error {
 		Handler: s.m.Handler != nil, Pages: s.m.Pages, Starter: s.m.Starter != nil,
 		Storage: s.m.Storage != nil, SharedStorage: s.m.SharedStorage,
 		Masker: s.m.Masker != nil, MaskPolicy: s.m.MaskPolicy != nil, RefreshFollower: s.m.RefreshFollower != nil,
-		ServerOptioner: s.m.ServerOptioner != nil, RestoreFinisher: s.m.RestoreFinisher != nil}
+		ServerOptioner: s.m.ServerOptioner != nil, RestoreFinisher: s.m.RestoreFinisher != nil,
+		HostStreams: currentHostStreams}
 	return nil
 }
 
@@ -633,33 +664,33 @@ func (s *rpcServer) MaskRecorded(a MaskRecordArgs, out *RPCError) error {
 	return nil
 }
 
-func (r *Remote) Mask(_ context.Context, j ext.MaskJob) (string, error) {
+func (r *Remote) Mask(ctx context.Context, j ext.MaskJob) (string, error) {
 	var out MaskReply
-	if err := r.c.Call("Plugin.Mask", j, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Mask", j, &out); err != nil {
 		return "", err
 	}
 	return out.Text, out.Err.err()
 }
 
-func (r *Remote) PrepareMask(_ context.Context, p ext.MaskPlan) (string, error) {
+func (r *Remote) PrepareMask(ctx context.Context, p ext.MaskPlan) (string, error) {
 	var out MaskReply
-	if err := r.c.Call("Plugin.PrepareMask", p, &out); err != nil {
+	if err := r.call(ctx, "Plugin.PrepareMask", p, &out); err != nil {
 		return "", err
 	}
 	return out.Text, out.Err.err()
 }
 
-func (r *Remote) VerifyMask(_ context.Context, p ext.MaskPlan) error {
+func (r *Remote) VerifyMask(ctx context.Context, p ext.MaskPlan) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.VerifyMask", p, &out); err != nil {
+	if err := r.call(ctx, "Plugin.VerifyMask", p, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
-func (r *Remote) MaskRecorded(_ context.Context, p ext.MaskPlan, snapshot string) error {
+func (r *Remote) MaskRecorded(ctx context.Context, p ext.MaskPlan, snapshot string) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.MaskRecorded", MaskRecordArgs{Plan: p, Snapshot: snapshot}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.MaskRecorded", MaskRecordArgs{Plan: p, Snapshot: snapshot}, &out); err != nil {
 		return err
 	}
 	return out.err()
@@ -682,9 +713,9 @@ func (s *rpcServer) AfterRefresh(a AfterRefreshArgs, out *AfterRefreshReply) err
 	return nil
 }
 
-func (r *Remote) AfterRefresh(_ context.Context, base, snapshot string) ([]ext.MaskRun, error) {
+func (r *Remote) AfterRefresh(ctx context.Context, base, snapshot string) ([]ext.MaskRun, error) {
 	var out AfterRefreshReply
-	if err := r.c.Call("Plugin.AfterRefresh", AfterRefreshArgs{Base: base, Snapshot: snapshot}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.AfterRefresh", AfterRefreshArgs{Base: base, Snapshot: snapshot}, &out); err != nil {
 		return nil, err
 	}
 	return out.Runs, out.Err.err()
@@ -742,99 +773,172 @@ func (s *rpcServer) Storage(c StorageCall, out *StorageReply) error {
 // storageRemote is a module's Storage seen from the agent.
 type storageRemote struct{ r *Remote }
 
-func (s storageRemote) call(c StorageCall) (StorageReply, error) {
+func (s storageRemote) call(ctx context.Context, c StorageCall) (StorageReply, error) {
 	var out StorageReply
-	if err := s.r.c.Call("Plugin.Storage", c, &out); err != nil {
+	if err := s.r.call(ctx, "Plugin.Storage", c, &out); err != nil {
 		return out, err
 	}
 	return out, out.Err.err()
 }
 
-func (s storageRemote) do(c StorageCall) error { _, err := s.call(c); return err }
+func (s storageRemote) do(ctx context.Context, c StorageCall) error { _, err := s.call(ctx, c); return err }
 
-func (s storageRemote) Create(_ context.Context, ds string, props map[string]string) error {
-	return s.do(StorageCall{Op: "create", Dataset: ds, Props: props})
+func (s storageRemote) Create(ctx context.Context, ds string, props map[string]string) error {
+	return s.do(ctx, StorageCall{Op: "create", Dataset: ds, Props: props})
 }
-func (s storageRemote) Snapshot(_ context.Context, ds, snap string) error {
-	return s.do(StorageCall{Op: "snapshot", Dataset: ds, Snapshot: snap})
+func (s storageRemote) Snapshot(ctx context.Context, ds, snap string) error {
+	return s.do(ctx, StorageCall{Op: "snapshot", Dataset: ds, Snapshot: snap})
 }
-func (s storageRemote) Clone(_ context.Context, ds, snap, target string) error {
-	return s.do(StorageCall{Op: "clone", Dataset: ds, Snapshot: snap, Target: target})
+func (s storageRemote) Clone(ctx context.Context, ds, snap, target string) error {
+	return s.do(ctx, StorageCall{Op: "clone", Dataset: ds, Snapshot: snap, Target: target})
 }
-func (s storageRemote) Rollback(_ context.Context, ds, snap string) error {
-	return s.do(StorageCall{Op: "rollback", Dataset: ds, Snapshot: snap})
+func (s storageRemote) Rollback(ctx context.Context, ds, snap string) error {
+	return s.do(ctx, StorageCall{Op: "rollback", Dataset: ds, Snapshot: snap})
 }
-func (s storageRemote) Destroy(_ context.Context, ds string) error {
-	return s.do(StorageCall{Op: "destroy", Dataset: ds})
+func (s storageRemote) Destroy(ctx context.Context, ds string) error {
+	return s.do(ctx, StorageCall{Op: "destroy", Dataset: ds})
 }
-func (s storageRemote) DestroySnapshot(_ context.Context, ds, snap string) error {
-	return s.do(StorageCall{Op: "destroy-snapshot", Dataset: ds, Snapshot: snap})
+func (s storageRemote) DestroySnapshot(ctx context.Context, ds, snap string) error {
+	return s.do(ctx, StorageCall{Op: "destroy-snapshot", Dataset: ds, Snapshot: snap})
 }
-func (s storageRemote) Exists(_ context.Context, ds string) (bool, error) {
-	out, err := s.call(StorageCall{Op: "exists", Dataset: ds})
+func (s storageRemote) Exists(ctx context.Context, ds string) (bool, error) {
+	out, err := s.call(ctx, StorageCall{Op: "exists", Dataset: ds})
 	return out.Exists, err
 }
-func (s storageRemote) Info(_ context.Context, ds string) (ext.DatasetInfo, error) {
-	out, err := s.call(StorageCall{Op: "info", Dataset: ds})
+func (s storageRemote) Info(ctx context.Context, ds string) (ext.DatasetInfo, error) {
+	out, err := s.call(ctx, StorageCall{Op: "info", Dataset: ds})
 	return out.Info, err
 }
-func (s storageRemote) Mounted(_ context.Context, parent string) ([]string, error) {
-	out, err := s.call(StorageCall{Op: "mounted", Dataset: parent})
+func (s storageRemote) Mounted(ctx context.Context, parent string) ([]string, error) {
+	out, err := s.call(ctx, StorageCall{Op: "mounted", Dataset: parent})
 	return out.Datasets, err
 }
-func (s storageRemote) Release(_ context.Context, ds string) error {
-	return s.do(StorageCall{Op: "release", Dataset: ds})
+func (s storageRemote) Release(ctx context.Context, ds string) error {
+	return s.do(ctx, StorageCall{Op: "release", Dataset: ds})
 }
 
 // Remote is a module seen from the agent. It implements every port; Info
 // says which ones the module really provides.
 type Remote struct {
-	c      *rpc.Client
-	broker *goplugin.MuxBroker
+	c         *rpc.Client
+	broker    *goplugin.MuxBroker
+	mu        sync.Mutex
+	infoKnown bool
+	streams   HostStreamMask
+}
+
+func withDefaultDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); !ok && d > 0 {
+		return context.WithTimeout(ctx, d)
+	}
+	return ctx, func() {}
+}
+
+func (r *Remote) call(ctx context.Context, method string, args, reply any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := r.c.Go(method, args, reply, make(chan *rpc.Call, 1)).Done
+	select {
+	case c := <-done:
+		return c.Error
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func acceptAndServe(b *goplugin.MuxBroker, id uint32, v any) {
+	conn, err := b.Accept(id)
+	if err != nil {
+		return
+	}
+	srv := rpc.NewServer()
+	if err := srv.RegisterName("Plugin", v); err != nil {
+		_ = conn.Close()
+		return
+	}
+	srv.ServeConn(conn)
+}
+
+func (r *Remote) hostStreams(ctx context.Context) (HostStreamMask, error) {
+	r.mu.Lock()
+	known, streams := r.infoKnown, r.streams
+	r.mu.Unlock()
+	if !known {
+		info, err := r.infoContext(ctx)
+		if err != nil {
+			return 0, err
+		}
+		streams = info.HostStreams
+	}
+	if streams == 0 {
+		return legacyHostStreams, nil
+	}
+	return streams, nil
 }
 
 // Serve passes a request to the module's Handler.
-func (r *Remote) Serve(_ context.Context, req ext.Request) (ext.Response, error) {
+func (r *Remote) Serve(ctx context.Context, req ext.Request) (ext.Response, error) {
 	var out ServeReply
-	if err := r.c.Call("Plugin.Serve", req, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Serve", req, &out); err != nil {
 		return ext.Response{}, err
 	}
 	return out.Response, out.Err.err()
 }
 
-// Start gives the module its host; the agent serves h.Store to it.
-func (r *Remote) Start(_ context.Context, h ext.Host) error {
+// Start gives the module its host; the agent serves only the brokered host
+// services the module supports so older modules never wait on unused streams.
+func (r *Remote) Start(ctx context.Context, h ext.Host) error {
+	ctx, cancel := withDefaultDeadline(ctx, ControlTimeout)
+	defer cancel()
+	streams, err := r.hostStreams(ctx)
+	if err != nil {
+		return err
+	}
 	id := r.broker.NextId()
-	go r.broker.AcceptAndServe(id, &StoreServer{S: h.Store})
+	go acceptAndServe(r.broker, id, &StoreServer{S: h.Store})
 	args := StartArgs{Node: h.Node, DataDir: h.DataDir, StoreID: id}
-	if h.Branches != nil {
+	if h.Branches != nil && streams&hostStreamBranches != 0 {
 		args.BranchesID = r.broker.NextId()
-		go r.broker.AcceptAndServe(args.BranchesID, &BranchHostServer{H: h.Branches})
+		go acceptAndServe(r.broker, args.BranchesID, &BranchHostServer{H: h.Branches})
 	}
-	if h.API != nil {
+	if h.API != nil && streams&hostStreamAPI != 0 {
 		args.APIID = r.broker.NextId()
-		go r.broker.AcceptAndServe(args.APIID, &APIServer{A: h.API})
+		go acceptAndServe(r.broker, args.APIID, &APIServer{A: h.API})
 	}
-	if h.Users != nil {
+	if h.Users != nil && streams&hostStreamUsers != 0 {
 		args.UsersID = r.broker.NextId()
-		go r.broker.AcceptAndServe(args.UsersID, &UserHostServer{U: h.Users})
+		go acceptAndServe(r.broker, args.UsersID, &UserHostServer{U: h.Users})
 	}
 	var out RPCError
-	if err := r.c.Call("Plugin.Start", args, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Start", args, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
-// Info asks the module what it is.
-func (r *Remote) Info() (Info, error) {
+func (r *Remote) infoContext(ctx context.Context) (Info, error) {
+	ctx, cancel := withDefaultDeadline(ctx, ControlTimeout)
+	defer cancel()
 	var out Info
-	return out, r.c.Call("Plugin.Info", struct{}{}, &out)
+	err := r.call(ctx, "Plugin.Info", struct{}{}, &out)
+	if err == nil {
+		r.mu.Lock()
+		r.streams = out.HostStreams
+		r.infoKnown = true
+		r.mu.Unlock()
+	}
+	return out, err
 }
 
-func (r *Remote) Authenticate(_ context.Context, c ext.Credentials) (ext.Principal, error) {
+// Info asks the module what it is.
+func (r *Remote) Info() (Info, error) {
+	return r.infoContext(context.Background())
+}
+
+func (r *Remote) Authenticate(ctx context.Context, c ext.Credentials) (ext.Principal, error) {
 	var out AuthenticateReply
-	if err := r.c.Call("Plugin.Authenticate", c, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Authenticate", c, &out); err != nil {
 		return ext.Principal{}, err
 	}
 	return out.Principal, out.Err.err()
@@ -843,43 +947,43 @@ func (r *Remote) Authenticate(_ context.Context, c ext.Credentials) (ext.Princip
 // passwordRemote is a remote Authenticator whose users change passwords.
 type passwordRemote struct{ *Remote }
 
-func (r passwordRemote) ChangePassword(_ context.Context, p ext.Principal, current, next string) error {
+func (r passwordRemote) ChangePassword(ctx context.Context, p ext.Principal, current, next string) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.ChangePassword", ChangePasswordArgs{Principal: p, Current: current, Next: next}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.ChangePassword", ChangePasswordArgs{Principal: p, Current: current, Next: next}, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
 // ResolvePrincipal implements ext.PrincipalResolver over RPC.
-func (r *Remote) ResolvePrincipal(_ context.Context, p ext.Principal) (ext.Principal, error) {
+func (r *Remote) ResolvePrincipal(ctx context.Context, p ext.Principal) (ext.Principal, error) {
 	var out AuthenticateReply
-	if err := r.c.Call("Plugin.ResolvePrincipal", p, &out); err != nil {
+	if err := r.call(ctx, "Plugin.ResolvePrincipal", p, &out); err != nil {
 		return ext.Principal{}, err
 	}
 	return out.Principal, out.Err.err()
 }
 
 // CheckBranch implements ext.BranchPolicy for a module that has one.
-func (r *Remote) CheckBranch(_ context.Context, p ext.Principal, req ext.BranchRequest) error {
+func (r *Remote) CheckBranch(ctx context.Context, p ext.Principal, req ext.BranchRequest) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.CheckBranch", BranchArgs{Principal: p, Request: req}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.CheckBranch", BranchArgs{Principal: p, Request: req}, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
 // SharesBranches implements ext.BranchPolicy.
-func (r *Remote) SharesBranches(_ context.Context, p ext.Principal, owner string) bool {
+func (r *Remote) SharesBranches(ctx context.Context, p ext.Principal, owner string) bool {
 	var out bool
-	return r.c.Call("Plugin.SharesBranches", BranchArgs{Principal: p, Owner: owner}, &out) == nil && out
+	return r.call(ctx, "Plugin.SharesBranches", BranchArgs{Principal: p, Owner: owner}, &out) == nil && out
 }
 
 type extendPolicyRemote struct{ *Remote }
 
-func (r extendPolicyRemote) CheckExtend(_ context.Context, p ext.Principal, req ext.BranchRequest) error {
+func (r extendPolicyRemote) CheckExtend(ctx context.Context, p ext.Principal, req ext.BranchRequest) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.CheckExtend", BranchArgs{Principal: p, Request: req}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.CheckExtend", BranchArgs{Principal: p, Request: req}, &out); err != nil {
 		return err
 	}
 	return out.err()
@@ -887,9 +991,9 @@ func (r extendPolicyRemote) CheckExtend(_ context.Context, p ext.Principal, req 
 
 type ttlCapPolicyRemote struct{ *Remote }
 
-func (r ttlCapPolicyRemote) MaxBranchTTL(_ context.Context, p ext.Principal, base string) (time.Duration, bool) {
+func (r ttlCapPolicyRemote) MaxBranchTTL(ctx context.Context, p ext.Principal, base string) (time.Duration, bool) {
 	var out BranchTTLCapReply
-	if err := r.c.Call("Plugin.MaxBranchTTL", BranchArgs{Principal: p, Request: ext.BranchRequest{Base: base}}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.MaxBranchTTL", BranchArgs{Principal: p, Request: ext.BranchRequest{Base: base}}, &out); err != nil {
 		return 0, false
 	}
 	return out.TTL, out.Capped
@@ -921,37 +1025,51 @@ func (r fullPolicyRemote) SharesBranches(ctx context.Context, p ext.Principal, o
 	return r.extendPolicyRemote.SharesBranches(ctx, p, owner)
 }
 
-func (r *Remote) Authorize(_ context.Context, p ext.Principal, action string, res ext.Resource) error {
+func (r *Remote) Authorize(ctx context.Context, p ext.Principal, action string, res ext.Resource) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.Authorize", AuthorizeArgs{Principal: p, Action: action, Resource: res}, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Authorize", AuthorizeArgs{Principal: p, Action: action, Resource: res}, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
-func (r *Remote) Record(_ context.Context, e ext.Event) error {
+func (r *Remote) Record(ctx context.Context, e ext.Event) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.Record", e, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Record", e, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
-func (r *Remote) Configure(_ context.Context, values map[string]string) error {
+func (r *Remote) Configure(ctx context.Context, values map[string]string) error {
+	ctx, cancel := withDefaultDeadline(ctx, ControlTimeout)
+	defer cancel()
 	var out RPCError
-	if err := r.c.Call("Plugin.Configure", values, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Configure", values, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
 
-func (r *Remote) Route(_ context.Context, c ext.RouteConfig) error {
+func (r *Remote) Route(ctx context.Context, c ext.RouteConfig) error {
 	var out RPCError
-	if err := r.c.Call("Plugin.Route", c, &out); err != nil {
+	if err := r.call(ctx, "Plugin.Route", c, &out); err != nil {
 		return err
 	}
 	return out.err()
 }
+
+// LoadError records a failure to validate or start a single module binary.
+// Name is the directory entry basename (matching Info.Name for standard
+// module binaries when Info could not be read).
+type LoadError struct {
+	Name string
+	Path string
+	Err  error
+}
+
+func (e *LoadError) Error() string { return fmt.Sprintf("module %s: %v", e.Path, e.Err) }
+func (e *LoadError) Unwrap() error { return e.Err }
 
 // Loaded is a running module.
 type Loaded struct {
@@ -1126,7 +1244,13 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 		return nil, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	var out []*Loaded
+	type candidate struct {
+		name string
+		path string
+		mod  *Loaded
+		err  error
+	}
+	var candidates []candidate
 	var errs []error
 	for _, e := range entries {
 		name := e.Name()
@@ -1134,7 +1258,7 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 		if e.Type()&(fs.ModeSocket|fs.ModeDevice|fs.ModeCharDevice) != 0 {
 			err := fmt.Errorf("%w: %s is not a regular file", ErrUntrusted, path)
 			log.Warn("skipping untrusted module", "path", path, "err", err)
-			errs = append(errs, err)
+			errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
 			continue
 		}
 		fd, err := unix.Openat(int(df.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -1142,18 +1266,17 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 			err = classifyOpenErr(path, err)
 			if errors.Is(err, ErrUntrusted) {
 				log.Warn("skipping untrusted module", "path", path, "err", err)
-				errs = append(errs, err)
 			} else {
 				log.Warn("skipping unreadable module", "path", path, "err", err)
-				errs = append(errs, fmt.Errorf("module %s: %w", path, err))
 			}
+			errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
 			continue
 		}
 		f := os.NewFile(uintptr(fd), path)
 		info, statErr := f.Stat()
 		_ = f.Close()
 		if statErr != nil {
-			errs = append(errs, fmt.Errorf("module %s: %w", path, statErr))
+			errs = append(errs, &LoadError{Name: name, Path: path, Err: statErr})
 			continue
 		}
 		if info.Mode().IsDir() || (info.Mode().IsRegular() && info.Mode().Perm()&0o111 == 0) {
@@ -1161,16 +1284,28 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 		}
 		if err := l.checkTrustInfo(path, info, false); err != nil {
 			log.Warn("skipping untrusted module", "path", path, "err", err)
-			errs = append(errs, err)
+			errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
 			continue
 		}
-		mod, err := start(path)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("module %s: %w", path, err))
+		candidates = append(candidates, candidate{name: name, path: path})
+	}
+	var wg sync.WaitGroup
+	for i := range candidates {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			candidates[i].mod, candidates[i].err = start(candidates[i].path)
+		}(i)
+	}
+	wg.Wait()
+	var out []*Loaded
+	for _, c := range candidates {
+		if c.err != nil {
+			errs = append(errs, &LoadError{Name: c.name, Path: c.path, Err: c.err})
 			continue
 		}
-		log.Info("module loaded", "name", mod.Info.Name, "version", mod.Info.Version, "path", path)
-		out = append(out, mod)
+		log.Info("module loaded", "name", c.mod.Info.Name, "version", c.mod.Info.Version, "path", c.path)
+		out = append(out, c.mod)
 	}
 	return out, errors.Join(errs...)
 }
@@ -1181,30 +1316,38 @@ func start(path string) (*Loaded, error) {
 	cmd := exec.Command(path)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=" + defaultModulePATH}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  Handshake,
 		Plugins:          map[string]goplugin.Plugin{pluginName: &modulePlugin{}},
 		Cmd:              cmd,
 		AllowedProtocols: []goplugin.Protocol{goplugin.ProtocolNetRPC},
+		StartTimeout:     StartTimeout,
 		// go-plugin would add the agent's whole environment (secrets included) to cmd.Env.
 		SkipHostEnv: true,
 		Logger:      hclog.New(&hclog.LoggerOptions{Output: io.Discard}),
 	})
-	rpcClient, err := client.Client()
-	if err != nil {
+	abort := func(err error) (*Loaded, error) {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		client.Kill()
 		return nil, err
+	}
+	rpcClient, err := client.Client()
+	if err != nil {
+		return abort(err)
 	}
 	raw, err := rpcClient.Dispense(pluginName)
 	if err != nil {
-		client.Kill()
-		return nil, err
+		return abort(err)
 	}
 	remote := raw.(*Remote)
-	info, err := remote.Info()
+	ctx, cancel := withDefaultDeadline(context.Background(), StartTimeout)
+	defer cancel()
+	info, err := remote.infoContext(ctx)
 	if err != nil {
-		client.Kill()
-		return nil, err
+		return abort(err)
 	}
 	m := ext.Module{Name: info.Name, Version: info.Version}
 	if info.Authenticator {

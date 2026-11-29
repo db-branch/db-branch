@@ -26,7 +26,7 @@ func (m raftMembers) Transfer() error { return m.s.TransferLeadership() }
 
 // wireUpdates builds the update service and runs its loop. It returns nil
 // when the state store cannot keep rollouts.
-func wireUpdates(ctx context.Context, store any, cl *clusterRuntime, node string, bus *operation.Bus, log *slog.Logger) *update.Service {
+func wireUpdates(ctx context.Context, store any, cl *clusterRuntime, node string, modules func() []string, nodeProblems func() map[string]string, bus *operation.Bus, log *slog.Logger) *update.Service {
 	us, ok := store.(domain.UpdateStore)
 	ms, ok2 := store.(domain.ModuleStore)
 	if !ok || !ok2 {
@@ -36,7 +36,16 @@ func wireUpdates(ctx context.Context, store any, cl *clusterRuntime, node string
 		Store: us, Modules: ms, Packages: apt.Packages{Run: execx.Runner{}}, Self: node, Clock: time.Now,
 		DownAfter: NodeDownAfter,
 		Nodes: func(context.Context) ([]domain.Node, error) {
-			return []domain.Node{{Name: node, Version: version, LastSeen: time.Now()}}, nil
+			n := domain.Node{Name: node, Version: version, LastSeen: time.Now()}
+			if modules != nil {
+				n.Modules = modules()
+			}
+			if nodeProblems != nil {
+				if p := nodeProblems(); len(p) > 0 {
+					n.ModuleProblems = p
+				}
+			}
+			return []domain.Node{n}, nil
 		},
 	}
 	if cl != nil {
