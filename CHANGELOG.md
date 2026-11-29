@@ -4,7 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-29
+
+Fixes console updates that failed on single-node clusters, and keeps older modules from stalling the agent.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `32`). Upgrade with Settings → Updates in the console, `db-branch update apply 0.4.4`, or `apt update && apt upgrade` on each node.
+- **Single-node clusters**: an update from the console to `0.4.3` could end with "node did not report db-branch-proxysql 0.4.3 within 15m0s" although the packages were installed. Apply `0.4.4` the same way; it completes and the module records catch up. Branches and bases keep running during an update; only the node's API and console are unavailable for a few seconds.
+
 ### Fixed
+
+- **The agent no longer stays stopped after several module packages are upgraded at once.** Each module package restarts the agent from its maintainer scripts (the `0.1.4` modules also in `postrm upgrade`), which could exceed systemd's default start limit (5 starts in 10 s). `db-branch.service` now sets `StartLimitIntervalSec=0`; a crash loop is still slowed by `RestartSec=5s`.
 
 - **Prevent old modules (`0.1.4`) from stalling updates and isolate module startup/configure failures (`UPD-MODHANG`)**:
   - Fixed single-node `wireUpdates` omitting the node's running `Modules` and `ModuleProblems`, which caused single-node `update apply` rollouts upgrading modules (such as `db-branch-proxysql`) to fail with `"node did not report <pkg> <ver> within 15m0s"` and `/v1/updates` to show `nodes[0].modules = {}`.
