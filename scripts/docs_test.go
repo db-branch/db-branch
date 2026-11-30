@@ -187,3 +187,46 @@ func TestDocs_OpenAPIバージョン1_0_0とGA表記が整合する(t *testing.T
 		}
 	}
 }
+
+func TestDocs_READMEの署名鍵指紋がaptSigningKeyFprと一致しビルド手順を含む(t *testing.T) {
+	fprRaw, err := os.ReadFile(filepath.Join("..", "packaging", "apt-signing-key.fpr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFpr := strings.TrimSpace(string(fprRaw))
+	if !regexp.MustCompile(`^[0-9A-F]{40}$`).MatchString(wantFpr) {
+		t.Fatalf("packaging/apt-signing-key.fpr = %q, want 40 uppercase hex chars", wantFpr)
+	}
+
+	readmeRaw, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme := string(readmeRaw)
+
+	if !strings.Contains(readme, wantFpr) {
+		t.Errorf("README.md does not contain signing key fingerprint %s from packaging/apt-signing-key.fpr", wantFpr)
+	}
+	foundFprs := regexp.MustCompile(`\b[0-9A-F]{40}\b`).FindAllString(readme, -1)
+	if len(foundFprs) == 0 {
+		t.Errorf("README.md contains no 40-char hex fingerprint")
+	}
+	for _, got := range foundFprs {
+		if got != wantFpr {
+			t.Errorf("README.md contains mismatched fingerprint %s, want %s (packaging/apt-signing-key.fpr)", got, wantFpr)
+		}
+	}
+
+	for _, want := range []string{
+		"gpg --show-keys",
+		"sha256sum -c",
+		"### Build from source",
+		"make build",
+		"make deb-oss",
+		"sudo apt install ./dist/",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md missing expected content %q", want)
+		}
+	}
+}

@@ -105,3 +105,91 @@ func TestMakefile_integrationにappを含みdebOssでTAGSを空にする(t *test
 		t.Errorf("Makefile deb-oss target must clear TAGS= with override")
 	}
 }
+
+func TestReleaseWorkflow_debとSHA256SUMSをGitHubReleaseへ添付する(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Needs       yaml.Node         `yaml:"needs"`
+			Permissions map[string]string `yaml:"permissions"`
+			Environment string            `yaml:"environment"`
+			Steps       []struct {
+				Uses string         `yaml:"uses"`
+				With map[string]any `yaml:"with"`
+				Run  string         `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+
+	decodeNeeds := func(n yaml.Node) []string {
+		switch n.Kind {
+		case yaml.ScalarNode:
+			return []string{n.Value}
+		case yaml.SequenceNode:
+			var out []string
+			for _, c := range n.Content {
+				out = append(out, c.Value)
+			}
+			return out
+		default:
+			return nil
+		}
+	}
+
+	debRel, ok := wf.Jobs["deb-release"]
+	if !ok {
+		t.Fatal("release.yml missing deb-release job")
+	}
+	if debRel.Environment != "release" {
+		t.Errorf("deb-release environment = %q, want release", debRel.Environment)
+	}
+	if debRel.Permissions["contents"] != "write" {
+		t.Errorf("deb-release permissions.contents = %q, want write", debRel.Permissions["contents"])
+	}
+	if !slices.Contains(decodeNeeds(debRel.Needs), "publish") {
+		t.Errorf("deb-release needs %v should include publish", decodeNeeds(debRel.Needs))
+	}
+
+	var downloadedDeb, hashedDeb, signedSums, uploadedRelease bool
+	for _, st := range debRel.Steps {
+		if strings.HasPrefix(st.Uses, "actions/download-artifact@") && st.With["pattern"] == "deb-*" {
+			downloadedDeb = true
+		}
+		if strings.Contains(st.Run, "sha256sum") && strings.Contains(st.Run, "*.deb") && strings.Contains(st.Run, "SHA256SUMS") {
+			hashedDeb = true
+		}
+		if strings.Contains(st.Run, "sign-sha256sums.sh") {
+			signedSums = true
+		}
+		if strings.Contains(st.Run, "gh release create") && strings.Contains(st.Run, "gh release upload") {
+			uploadedRelease = true
+		}
+	}
+	if !downloadedDeb || !hashedDeb || !signedSums || !uploadedRelease {
+		t.Errorf("deb-release missing required steps: downloadedDeb=%v hashedDeb=%v signedSums=%v uploadedRelease=%v",
+			downloadedDeb, hashedDeb, signedSums, uploadedRelease)
+	}
+
+	clientRel, ok := wf.Jobs["client-release"]
+	if !ok {
+		t.Fatal("release.yml missing client-release job")
+	}
+	if !slices.Contains(decodeNeeds(clientRel.Needs), "deb-release") {
+		t.Errorf("client-release needs %v must include deb-release so release creation and SHA256SUMS do not race", decodeNeeds(clientRel.Needs))
+	}
+	var clientIncludesDeb bool
+	for _, st := range clientRel.Steps {
+		if strings.Contains(st.Run, "sha256sum") && strings.Contains(st.Run, "*.deb") {
+			clientIncludesDeb = true
+		}
+	}
+	if !clientIncludesDeb {
+		t.Errorf("client-release SHA256SUMS generation must also include *.deb so it does not drop .deb checksums")
+	}
+}
