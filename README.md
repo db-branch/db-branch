@@ -79,9 +79,9 @@ The APT repository signing key fingerprint is `3F404C4E5D49FA653F8385692C6E89E34
 Each tagged release on [GitHub Releases](https://github.com/db-branch/db-branch/releases) also attaches the `.deb` packages (`db-branch` and `db-branch-proxysql` for `amd64` and `arm64`), `SHA256SUMS`, and `SHA256SUMS.asc` signed with the key above:
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing
 curl -fsSL https://apt.db-branch.com/db-branch.gpg | gpg --import
 gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./db-branch_<version>_<arch>.deb
 ```
 

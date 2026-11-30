@@ -152,11 +152,11 @@ func TestReleaseWorkflow_debとSHA256SUMSをGitHubReleaseへ添付する(t *test
 	if debRel.Permissions["contents"] != "write" {
 		t.Errorf("deb-release permissions.contents = %q, want write", debRel.Permissions["contents"])
 	}
-	if !slices.Contains(decodeNeeds(debRel.Needs), "publish") {
-		t.Errorf("deb-release needs %v should include publish", decodeNeeds(debRel.Needs))
+	if !slices.Contains(decodeNeeds(debRel.Needs), "publish") || !slices.Contains(decodeNeeds(debRel.Needs), "verify-tag") {
+		t.Errorf("deb-release needs %v should include verify-tag and publish", decodeNeeds(debRel.Needs))
 	}
 
-	var downloadedDeb, hashedDeb, signedSums, uploadedRelease bool
+	var downloadedDeb, hashedDeb, signedSums, uploadedRelease, deletedStaleAsc bool
 	for _, st := range debRel.Steps {
 		if strings.HasPrefix(st.Uses, "actions/download-artifact@") && st.With["pattern"] == "deb-*" {
 			downloadedDeb = true
@@ -170,10 +170,13 @@ func TestReleaseWorkflow_debとSHA256SUMSをGitHubReleaseへ添付する(t *test
 		if strings.Contains(st.Run, "gh release create") && strings.Contains(st.Run, "gh release upload") {
 			uploadedRelease = true
 		}
+		if strings.Contains(st.Run, "gh release delete-asset") && strings.Contains(st.Run, "SHA256SUMS.asc") {
+			deletedStaleAsc = true
+		}
 	}
-	if !downloadedDeb || !hashedDeb || !signedSums || !uploadedRelease {
-		t.Errorf("deb-release missing required steps: downloadedDeb=%v hashedDeb=%v signedSums=%v uploadedRelease=%v",
-			downloadedDeb, hashedDeb, signedSums, uploadedRelease)
+	if !downloadedDeb || !hashedDeb || !signedSums || !uploadedRelease || !deletedStaleAsc {
+		t.Errorf("deb-release missing required steps: downloadedDeb=%v hashedDeb=%v signedSums=%v uploadedRelease=%v deletedStaleAsc=%v",
+			downloadedDeb, hashedDeb, signedSums, uploadedRelease, deletedStaleAsc)
 	}
 
 	clientRel, ok := wf.Jobs["client-release"]
@@ -183,13 +186,23 @@ func TestReleaseWorkflow_debとSHA256SUMSをGitHubReleaseへ添付する(t *test
 	if !slices.Contains(decodeNeeds(clientRel.Needs), "deb-release") {
 		t.Errorf("client-release needs %v must include deb-release so release creation and SHA256SUMS do not race", decodeNeeds(clientRel.Needs))
 	}
-	var clientIncludesDeb bool
+	var clientDownloadedDeb, clientIncludesDeb, clientSignedSums, clientDeletedStaleAsc bool
 	for _, st := range clientRel.Steps {
+		if strings.HasPrefix(st.Uses, "actions/download-artifact@") && st.With["pattern"] == "deb-*" {
+			clientDownloadedDeb = true
+		}
 		if strings.Contains(st.Run, "sha256sum") && strings.Contains(st.Run, "*.deb") {
 			clientIncludesDeb = true
 		}
+		if strings.Contains(st.Run, "sign-sha256sums.sh") {
+			clientSignedSums = true
+		}
+		if strings.Contains(st.Run, "gh release delete-asset") && strings.Contains(st.Run, "SHA256SUMS.asc") {
+			clientDeletedStaleAsc = true
+		}
 	}
-	if !clientIncludesDeb {
-		t.Errorf("client-release SHA256SUMS generation must also include *.deb so it does not drop .deb checksums")
+	if !clientDownloadedDeb || !clientIncludesDeb || !clientSignedSums || !clientDeletedStaleAsc {
+		t.Errorf("client-release missing expected deb/signing steps: downloadedDeb=%v includesDeb=%v signedSums=%v deletedStaleAsc=%v",
+			clientDownloadedDeb, clientIncludesDeb, clientSignedSums, clientDeletedStaleAsc)
 	}
 }

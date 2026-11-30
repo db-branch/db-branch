@@ -144,6 +144,9 @@ jobs:
             gh release create "$tag" --title "$tag" --generate-notes || gh release view "$tag" >/dev/null 2>&1
           fi
           gh release upload "$tag" dist/deb/* --clobber
+          if [ ! -f dist/deb/SHA256SUMS.asc ]; then
+            gh release delete-asset "$tag" SHA256SUMS.asc -y >/dev/null 2>&1 || true
+          fi
 
   client-build-linux:
     needs: verify-tag
@@ -340,6 +343,9 @@ jobs:
             gh release create "$tag" --title "$tag" --generate-notes || gh release view "$tag" >/dev/null 2>&1
           fi
           gh release upload "$tag" dist/client/* --clobber
+          if [ ! -f dist/client/SHA256SUMS.asc ]; then
+            gh release delete-asset "$tag" SHA256SUMS.asc -y >/dev/null 2>&1 || true
+          fi
       - name: Update Homebrew tap (optional)
         run: |
           version=${GITHUB_REF_NAME#v}
