@@ -67,13 +67,57 @@ Test a migration, let an AI agent loose, or give every pull request its own copy
 Requirements: Ubuntu 24.04 LTS or 26.04 LTS, and a ZFS pool (the `zfsutils-linux` package is installed as a dependency).
 
 ```sh
+curl -fsSL https://apt.db-branch.com/db-branch.gpg | gpg --show-keys   # verify fingerprint: 3F404C4E5D49FA653F8385692C6E89E341D4D7A5
 curl -fsSL https://apt.db-branch.com/db-branch.gpg | sudo tee /usr/share/keyrings/db-branch.gpg >/dev/null
 echo "deb [signed-by=/usr/share/keyrings/db-branch.gpg] https://apt.db-branch.com stable main" | sudo tee /etc/apt/sources.list.d/db-branch.list
 sudo apt update && sudo apt install db-branch
 sudo db-branch init --pool <zpool>
 ```
 
-The repository signing key fingerprint is `3F404C4E5D49FA653F8385692C6E89E341D4D7A5`. `db-branch init` prints the initial admin password once.
+The APT repository signing key fingerprint is `3F404C4E5D49FA653F8385692C6E89E341D4D7A5` (also recorded in [`packaging/apt-signing-key.fpr`](packaging/apt-signing-key.fpr)). `db-branch init` prints the initial admin password once.
+
+Each tagged release on [GitHub Releases](https://github.com/db-branch/db-branch/releases) also attaches the `.deb` packages (`db-branch` and `db-branch-proxysql` for `amd64` and `arm64`), `SHA256SUMS`, and `SHA256SUMS.asc` signed with the key above:
+
+```sh
+curl -fsSL https://apt.db-branch.com/db-branch.gpg | gpg --import
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+sudo apt install ./db-branch_<version>_<arch>.deb
+```
+
+### Build from source
+
+To build and install the open-source (Apache-2.0) edition yourself without using `apt.db-branch.com`:
+
+**Prerequisites:**
+
+- Go 1.27.3 or later (per [`go.mod`](go.mod))
+- Node.js 26 and npm (required for building the embedded web console in `web/`, including `make deb-oss`)
+- `make` and `git` (used for version detection; or pass `VERSION=<version>` when building from a source archive)
+- `nfpm` (only for `make deb-oss`: `go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0`, with `$(go env GOPATH)/bin` on `PATH`)
+
+**Build the binary only:**
+
+```sh
+git clone https://github.com/db-branch/db-branch.git
+cd db-branch
+make build        # Go binary only (bin/db-branch); run `make web` first to embed the web console
+```
+
+**Build and install the `.deb` package (OSS edition, excludes paid modules):**
+
+```sh
+make deb-oss
+sudo apt install ./dist/db-branch_<version>_<arch>.deb
+sudo db-branch init --pool <zpool>
+```
+
+`make deb-oss` writes `db-branch_<version>_<arch>.deb` and `db-branch-proxysql_<version>_<arch>.deb` to `dist/`. If you also want ProxySQL cluster routing without using the APT repository, download and SHA-256-verify the pinned upstream `proxysql` package first and install them together:
+
+```sh
+scripts/fetch-proxysql.sh dist/upstream --no-source
+sudo apt install ./dist/db-branch_<version>_<arch>.deb ./dist/db-branch-proxysql_<version>_<arch>.deb ./dist/upstream/proxysql_*_$(dpkg --print-architecture).deb
+```
 
 ## First branch
 
@@ -141,6 +185,8 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 ## 日本語
 
 db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブランチを発行・リセット・破棄するツールです。コアは Apache-2.0 で、有償モジュール（認証/SSO・監査・履歴・差分・FSx ストレージ）は別パッケージ（クローズドソース、セルフホスト、ライセンスキー）です。
+
+APT 公開鍵の指紋（`3F404C4E5D49FA653F8385692C6E89E341D4D7A5`）は `gpg --show-keys` で照合でき、[GitHub Releases](https://github.com/db-branch/db-branch/releases) に添付される `.deb` と `SHA256SUMS`（`sha256sum -c`）の検証、またはソースからのビルド（`make build` / `make deb-oss`）も利用できます。手順は [Install](#install) を参照してください。
 
 Mac / Windows では、Multipass のコマンド1つで試せます: <https://db-branch.com/ja/docs/getting-started/#multipass-ですぐ試す>。日本語のサイトは <https://db-branch.com/ja/>、設計ドキュメントは [docs/](docs/) にあります（日本語）。
 

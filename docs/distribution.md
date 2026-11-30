@@ -46,6 +46,7 @@ sudo apt upgrade                    # db-branch と導入済みの db-branch-* �
   4. `make apt-repo` で署名した索引を作る
   5. R2 に上げる（`scripts/publish-apt.py`。`pool/` の新しいファイルを先に、索引を次に、`InRelease` を最後に。`pool/` は 1 年の immutable、索引と公開鍵は 60 秒のキャッシュ）
   6. 公開されたリポジトリに、利用者と同じ手順で `apt-get update` と `download` をして確かめる
+  7. 続いて `deb-release` ジョブが GitHub Release へ `.deb`（`db-branch` / `db-branch-proxysql`、amd64/arm64）と `SHA256SUMS` / `SHA256SUMS.asc` を添付する（`v1` 以降等で `client-release` も走る場合は `deb-release` の後に実行し、`SHA256SUMS` に `.deb` とクライアント書庫の両方を含めて署名・更新する）
 
 ## 公開先と設定
 
