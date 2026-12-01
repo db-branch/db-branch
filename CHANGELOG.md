@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Pre-install ELF compatibility check (`RT-ELF`)**: `db-branch runtime install` (`POST /v1/runtimes`) now inspects unpacked runtime ELF binaries and bundled shared libraries via `debug/elf` before marking an install complete, comparing required `GLIBC_*` / `GLIBCXX_*` / `CXXABI_*` versions against host `libc.so.6` / `libstdc++.so.6` `verdef` and verifying `DT_NEEDED` shared libraries against bundled `$ORIGIN` paths, compatibility links, `/etc/ld.so.cache`, and `ld.so` search paths. Incompatible builds fail cleanly without leaving partial files behind, returning structured reasons (`runtime_incompatible` and `RuntimeInstallResult` on the operation) with concrete missing libraries/versions, hints (such as OpenSSL 1.1 on Ubuntu 24.04+), and next-step guidance across CLI, API, and the Web Console (`Cluster` Engines panel, EN/JA). In clusters, all reachable nodes are checked and any failing node's name and reason are reported while rolling back the cluster runtime entry and newly unpacked files.
+
 ## [0.4.4] - 2026-11-29
 
 Fixes console updates that failed on single-node clusters, and keeps older modules from stalling the agent.

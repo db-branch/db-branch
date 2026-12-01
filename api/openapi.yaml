@@ -71,6 +71,7 @@ info:
     | 411 / 413 / 507 | `length_required`, `too_large`, `no_space` | Upload problems |
     | 415 | `unsupported_media_type` | `Content-Type` is not `application/json` |
     | 422 | `runtime_unavailable` | The runtime version is not offered |
+    | 422 | `runtime_incompatible` | The runtime build cannot run on one or more hosts (missing shared library or newer GLIBC/GLIBCXX/CXXABI) |
     | 422 | `upgrade_not_allowed` | The branch upgrade is not one db-branch does |
     | 422 | `query_failed` | The SQL statement failed |
     | 422 | `invalid_license`, `license_unusable`, `restore_failed` | The key or backup cannot be used |
@@ -1770,9 +1771,11 @@ paths:
       x-dbb-action: runtime.install
       x-dbb-token-scopes: [full]
       description: |-
-        Installs a runtime. In a cluster it is recorded for every node and installed on all of them, and nodes that join later install it too. Answers `202` with an operation of kind `runtime.install`.
+        Installs a runtime. In a cluster it checks compatibility and installs on every reachable node (and nodes that join later install it too); if any node is incompatible, the install fails with the node name and reason without leaving partial files behind. Answers `202` with an operation of kind `runtime.install` (and `RuntimeInstallResult` in `result`).
 
         **Action:** `runtime.install`. Needs a console session of an admin, the local socket, or a `full` token.
+      parameters:
+        - {$ref: '#/components/parameters/NodeQuery'}
       requestBody:
         required: true
         content:
@@ -1799,7 +1802,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '422':
-          description: 'runtime_unavailable: not in the catalog.'
+          description: 'runtime_unavailable: not in the catalog; runtime_incompatible: incompatible with the host.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -3766,6 +3769,10 @@ components:
               type: string
               description: Human-readable text in English. It may change; do not parse it.
               examples: ['branch feature-x: not found']
+            details:
+              type: object
+              additionalProperties: true
+              description: Optional structured details (for example host ELF compatibility issues on `runtime_incompatible`).
           required: [code, message]
       required: [error]
       example:
@@ -3818,7 +3825,8 @@ components:
           oneOf:
             - {$ref: '#/components/schemas/UpgradeResult'}
             - {$ref: '#/components/schemas/MergeResult'}
-          description: 'What the task reports besides success or failure, set when it finishes (`UpgradeResult` for `branch.upgrade` and `branch.create` with `runtime`; `MergeResult` for `branch.merge`). Absent for other kinds.'
+            - {$ref: '#/components/schemas/RuntimeInstallResult'}
+          description: 'What the task reports besides success or failure, set when it finishes (`UpgradeResult` for `branch.upgrade` and `branch.create` with `runtime`; `MergeResult` for `branch.merge`; `RuntimeInstallResult` for `runtime.install`). Absent for other kinds.'
       required: [id, kind, target, state, created_at, updated_at, seq]
       example:
         id: op_01JC8Z6Q4M7V3X2N9K5R8T1W0B
@@ -4339,6 +4347,50 @@ components:
           items: {$ref: '#/components/schemas/MergeConflict'}
         error: {type: string}
       required: [branch, target_line, source_line, status, inserted, updated, deleted]
+    CompatIssue:
+      type: object
+      description: One ELF or shared-library compatibility problem found on a host.
+      properties:
+        kind:
+          type: string
+          enum: [glibc, glibcxx, cxxabi, missing_library, wrong_arch]
+        binary: {type: string}
+        library: {type: string}
+        required: {type: string}
+        host: {type: string}
+        hint: {type: string}
+      required: [kind]
+    NodeInstallFailure:
+      type: object
+      description: Why a runtime install failed on one cluster node.
+      properties:
+        node: {type: string}
+        distro: {type: string}
+        code: {type: string}
+        error: {type: string}
+        issues:
+          type: array
+          items: {$ref: '#/components/schemas/CompatIssue'}
+        suggestion: {type: string}
+      required: [node, code, error]
+    RuntimeInstallResult:
+      type: object
+      description: The `result` of a `runtime.install` operation.
+      properties:
+        runtime: {$ref: '#/components/schemas/RuntimeRef'}
+        status:
+          type: string
+          enum: [installed, already_installed, failed]
+        code: {type: string}
+        error: {type: string}
+        issues:
+          type: array
+          items: {$ref: '#/components/schemas/CompatIssue'}
+        nodes:
+          type: array
+          items: {$ref: '#/components/schemas/NodeInstallFailure'}
+        suggestion: {type: string}
+      required: [runtime, status]
     MaskInfo:
       type: object
       description: How a snapshot was masked from another base.

@@ -80,6 +80,7 @@
 | 411 | `length_required` | `POST /v1/uploads` で `Content-Length` ヘッダが欠落 |
 | 413 | `too_large` | アップロード・JSON・MCP 本文の上限超過 |
 | 422 | `runtime_unavailable` | カタログにない・このアーキテクチャ向けがない |
+| 422 | `runtime_incompatible` | ランタイムの ELF がホストの glibc / libstdc++ / 共有ライブラリに合わない |
 | 422 | `upgrade_not_allowed` | 許可されないアップグレード経路（ダウングレード、LTS 飛び越し等） |
 | 422 | `invalid_license` / `license_unusable` | ライセンスキーの署名不正、または期限切れ・ノード上限超過 |
 | 422 | `query_failed` / `restore_failed` | `base sql` のクエリ失敗、またはバックアップ復元の失敗 |
@@ -568,7 +569,7 @@ GET  /v1/runtimes/available?engine=mysql
 → {"items": [{"runtime": "mysql@8.4.13", "engine": "mysql", "version": "8.4.13"}], "next_cursor": null}
 ```
 
-- インストールはリーダーが外部から取得し、他のノードはリーダーから受け取る（design.md §4）
+- インストールはリーダーが外部から取得し、他のノードはリーダーから受け取る（design.md §4）。展開後に各ノードで ELF の glibc / libstdc++ / 共有ライブラリ互換性を検査し、1 ノードでも合わなければ理由とノード名を `operation.error` / `operation.result` に返して展開物とクラスタ記録を残さない
 - 削除は全ノードから消す。ベースやブランチが使っていれば `409 in_use`
 
 ### 5.4 クラスタとノード

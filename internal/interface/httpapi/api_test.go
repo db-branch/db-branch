@@ -383,6 +383,7 @@ func (f *fakeBranches) StopBase(_ context.Context, n domain.Name) error {
 
 type fakeRuntimes struct {
 	installed  []domain.RuntimeRef
+	removed    []domain.RuntimeRef
 	listErr    error
 	removeErr  error
 	installErr error
@@ -395,7 +396,13 @@ func (r *fakeRuntimes) Install(_ context.Context, ref domain.RuntimeRef) error {
 	r.installed = append(r.installed, ref)
 	return nil
 }
-func (r *fakeRuntimes) Remove(context.Context, domain.RuntimeRef) error { return r.removeErr }
+func (r *fakeRuntimes) Remove(_ context.Context, ref domain.RuntimeRef) error {
+	if r.removeErr != nil {
+		return r.removeErr
+	}
+	r.removed = append(r.removed, ref)
+	return nil
+}
 func (r *fakeRuntimes) List(context.Context) ([]domain.RuntimeRef, error) {
 	return []domain.RuntimeRef{mysql84}, r.listErr
 }

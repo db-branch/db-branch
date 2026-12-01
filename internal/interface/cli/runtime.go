@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -55,8 +56,21 @@ func (a *App) runtimeCommand() *cobra.Command {
 		&cobra.Command{Use: "list", Short: "List installed versions", Args: cobra.NoArgs, RunE: list("/v1/runtimes")},
 		&cobra.Command{Use: "install <engine@version>", Short: "Install a version (in a cluster: on every node, fetched from the leader)", Args: cobra.ExactArgs(1),
 			RunE: withRef(func(cmd *cobra.Command, c Client, ref domain.RuntimeRef) error {
-				if err := a.start(cmd.Context(), c, "POST", "/v1/runtimes", map[string]any{"runtime": ref.String()}, false); err != nil {
+				op, err := a.startOp(cmd.Context(), c, "POST", "/v1/runtimes", map[string]any{"runtime": ref.String()}, false)
+				if err != nil {
 					return err
+				}
+				if op.State == "failed" {
+					return a.reportRuntimeInstallFailure(op)
+				}
+				if a.output == "json" {
+					if len(op.Result) > 0 {
+						var res domain.RuntimeInstallResult
+						if json.Unmarshal(op.Result, &res) == nil {
+							return a.printJSON(res)
+						}
+					}
+					return a.printJSON(domain.NewRuntimeInstallResult(ref, "", nil))
 				}
 				fmt.Fprintf(a.Stdout, "installed %s\n", ref)
 				return nil
@@ -71,4 +85,38 @@ func (a *App) runtimeCommand() *cobra.Command {
 			})},
 	)
 	return cmd
+}
+
+func (a *App) reportRuntimeInstallFailure(op operationJSON) error {
+	if len(op.Result) > 0 {
+		var res domain.RuntimeInstallResult
+		if json.Unmarshal(op.Result, &res) == nil {
+			if a.output == "json" {
+				_ = a.printJSON(res)
+			} else {
+				for _, n := range res.Nodes {
+					if n.Distro != "" {
+						fmt.Fprintf(a.Stderr, "node %s (%s): %s\n", n.Node, n.Distro, n.Error)
+					} else {
+						fmt.Fprintf(a.Stderr, "node %s: %s\n", n.Node, n.Error)
+					}
+					for _, issue := range n.Issues {
+						fmt.Fprintf(a.Stderr, "  - %s\n", issue.Format())
+					}
+				}
+				if len(res.Nodes) == 0 {
+					for _, issue := range res.Issues {
+						fmt.Fprintf(a.Stderr, "  - %s\n", issue.Format())
+					}
+				}
+				if res.Suggestion != "" {
+					fmt.Fprintf(a.Stderr, "Next step: %s\n", res.Suggestion)
+				}
+			}
+			if res.Code != "" {
+				return fmt.Errorf("%s failed (%s): %s", op.Kind, res.Code, op.Error)
+			}
+		}
+	}
+	return fmt.Errorf("%s failed: %s", op.Kind, op.Error)
 }

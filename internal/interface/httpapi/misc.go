@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -54,6 +56,10 @@ func (s *Server) availableRuntimes(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
+	node := r.URL.Query().Get("node")
+	if node != "" && s.forward(w, r, node) {
+		return
+	}
 	var in struct {
 		Runtime string `json:"runtime"`
 	}
@@ -65,19 +71,24 @@ func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	// In a cluster an engine is always installed everywhere: a branch may be
-	// placed or recreated on any node.
-	if s.Cluster != nil {
+	// In a cluster an engine is always installed everywhere unless a specific
+	// node target is requested (e.g. forwarded by installEverywhere).
+	if s.Cluster != nil && node == "" {
 		s.installEverywhere(w, r, ref)
 		return
 	}
-	s.accepted(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
-		func(ctx context.Context, report func(string)) error {
+	s.acceptedResult(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
+		func(ctx context.Context, report func(string)) (any, error) {
 			report("downloading")
 			err := s.Runtimes.Install(ctx, ref)
-			s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
+			if err != nil && errors.Is(err, domain.ErrRuntimeInstalled) && s.Cluster != nil {
+				return domain.RuntimeInstallResult{Runtime: ref, Status: "already_installed"}, nil
+			}
+			if err == nil {
+				s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
+			}
 			s.runtimesChanged()
-			return err
+			return domain.NewRuntimeInstallResult(ref, s.Node, err), err
 		})
 }
 
@@ -88,8 +99,13 @@ func (s *Server) runtimesChanged() {
 	}
 }
 
-// installEverywhere records ref for every node (each installs it, fetching
-// from the leader) and installs it here now.
+// PeerInstallPoll controls how often installEverywhere polls a peer node's operation.
+var PeerInstallPoll = 100 * time.Millisecond
+
+// installEverywhere checks compatibility and installs ref on every reachable node
+// before recording ref in the cluster store (so runtimeLoop never races with
+// pre-install checks and down/joining nodes get it once verified). If any node
+// is incompatible or fails, newly installed copies are rolled back.
 func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref domain.RuntimeRef) {
 	offered := false
 	for _, a := range s.Runtimes.Available(ref.Engine) {
@@ -99,19 +115,231 @@ func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref d
 		fail(w, fmt.Errorf("%s: %w", ref, domain.ErrRuntimeNotFound))
 		return
 	}
-	if err := s.Cluster.AddRuntime(r.Context(), ref); err != nil {
+	st, err := s.Cluster.Status(r.Context())
+	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.accepted(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
-		func(ctx context.Context, report func(string)) error {
-			err := s.Runtimes.Install(ctx, ref)
-			if errors.Is(err, domain.ErrRuntimeInstalled) {
-				return nil
+	var peers []string
+	for _, n := range st.Nodes {
+		if n.Name != s.Node && !n.Down {
+			peers = append(peers, n.Name)
+		}
+	}
+	principal := principalOf(r)
+	s.acceptedResult(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
+		func(ctx context.Context, report func(string)) (any, error) {
+			report("downloading")
+			localErr := s.Runtimes.Install(ctx, ref)
+			localInstalled := localErr == nil
+			if errors.Is(localErr, domain.ErrRuntimeInstalled) {
+				localErr = nil
 			}
 			s.runtimesChanged()
-			return err
+
+			type peerResult struct {
+				node      string
+				installed bool
+				failure   *domain.NodeInstallFailure
+			}
+			peerResults := make([]peerResult, len(peers))
+			if len(peers) > 0 {
+				var wg sync.WaitGroup
+				for i, peer := range peers {
+					wg.Add(1)
+					go func(idx int, name string) {
+						defer wg.Done()
+						installed, failure := s.installOnPeer(ctx, principal, name, ref)
+						peerResults[idx] = peerResult{node: name, installed: installed, failure: failure}
+					}(i, peer)
+				}
+				wg.Wait()
+			}
+
+			var failures []domain.NodeInstallFailure
+			if localErr != nil {
+				localRes := domain.NewRuntimeInstallResult(ref, s.Node, localErr)
+				if len(localRes.Nodes) > 0 {
+					failures = append(failures, localRes.Nodes...)
+				} else {
+					failures = append(failures, domain.NodeInstallFailure{
+						Node:       s.Node,
+						Code:       localRes.Code,
+						Error:      localErr.Error(),
+						Issues:     localRes.Issues,
+						Suggestion: localRes.Suggestion,
+					})
+				}
+			}
+			for _, pr := range peerResults {
+				if pr.failure != nil {
+					failures = append(failures, *pr.failure)
+				}
+			}
+
+			rollbackInstalled := func() {
+				if localInstalled {
+					_ = s.Runtimes.Remove(ctx, ref)
+					s.runtimesChanged()
+				}
+				for _, pr := range peerResults {
+					if pr.installed {
+						s.removeOnPeer(ctx, principal, pr.node, ref)
+					}
+				}
+			}
+
+			if len(failures) == 0 {
+				if err := s.Cluster.AddRuntime(ctx, ref); err != nil {
+					rollbackInstalled()
+					res := domain.NewRuntimeInstallResult(ref, s.Node, err)
+					return res, err
+				}
+				s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
+				return domain.NewRuntimeInstallResult(ref, "", nil), nil
+			}
+
+			rollbackInstalled()
+			return combineInstallFailures(ref, failures, localErr)
 		})
+}
+
+func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string, ref domain.RuntimeRef) (newlyInstalled bool, failure *domain.NodeInstallFailure) {
+	body, _ := json.Marshal(map[string]string{"runtime": ref.String()})
+	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodPost, "/v1/runtimes?node="+url.QueryEscape(node), bytes.NewReader(body))
+	if err != nil {
+		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	rec, err := s.forwardTo(req, node)
+	if err != nil {
+		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+	}
+	if rec.status >= 300 {
+		code, msg := errorCodeAndMessage(rec.body.Bytes())
+		if code == "" {
+			code = "install_failed"
+		}
+		return false, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
+	}
+	var op struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.body.Bytes(), &op); err != nil || op.ID == "" {
+		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation response from peer"}
+	}
+	for {
+		getReq, _ := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodGet, "/v1/operations/"+url.PathEscape(op.ID), nil)
+		getRec, err := s.forwardTo(getReq, node)
+		if err != nil {
+			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+		}
+		if getRec.status >= 300 {
+			code, msg := errorCodeAndMessage(getRec.body.Bytes())
+			if code == "" {
+				code = "install_failed"
+			}
+			if msg == "" {
+				msg = fmt.Sprintf("peer returned HTTP %d polling operation %s", getRec.status, op.ID)
+			}
+			return false, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
+		}
+		var opView struct {
+			State  string                       `json:"state"`
+			Error  string                       `json:"error"`
+			Result *domain.RuntimeInstallResult `json:"result"`
+		}
+		if err := json.Unmarshal(getRec.body.Bytes(), &opView); err != nil || opView.State == "" {
+			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation status from peer"}
+		}
+		switch opView.State {
+		case string(operation.Succeeded):
+			if opView.Result != nil && opView.Result.Status == "already_installed" {
+				return false, nil
+			}
+			return true, nil
+		case string(operation.Failed):
+			f := domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: opView.Error}
+			if opView.Result != nil {
+				if opView.Result.Code != "" {
+					f.Code = opView.Result.Code
+				}
+				if opView.Result.Error != "" {
+					f.Error = opView.Result.Error
+				}
+				f.Issues = opView.Result.Issues
+				f.Suggestion = opView.Result.Suggestion
+				if len(opView.Result.Nodes) > 0 && opView.Result.Nodes[0].Distro != "" {
+					f.Distro = opView.Result.Nodes[0].Distro
+				}
+			}
+			return false, &f
+		}
+		select {
+		case <-ctx.Done():
+			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: ctx.Err().Error()}
+		case <-time.After(PeerInstallPoll):
+		}
+	}
+}
+
+func (s *Server) removeOnPeer(ctx context.Context, p ext.Principal, node string, ref domain.RuntimeRef) {
+	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodDelete, "/v1/runtimes/"+url.PathEscape(string(ref.Engine))+"/"+url.PathEscape(ref.Version)+"?node="+url.QueryEscape(node), nil)
+	if err != nil {
+		return
+	}
+	_, _ = s.forwardTo(req, node)
+}
+
+func combineInstallFailures(ref domain.RuntimeRef, failures []domain.NodeInstallFailure, localErr error) (domain.RuntimeInstallResult, error) {
+	code := failures[0].Code
+	var issues []domain.CompatIssue
+	var suggestion string
+	parts := make([]string, 0, len(failures))
+	hasIncompat := errors.Is(localErr, domain.ErrRuntimeIncompatible)
+	for _, f := range failures {
+		if f.Code == "runtime_incompatible" {
+			hasIncompat = true
+			code = "runtime_incompatible"
+		}
+		if len(issues) == 0 && len(f.Issues) > 0 {
+			issues = f.Issues
+		}
+		if suggestion == "" && f.Suggestion != "" {
+			suggestion = f.Suggestion
+		}
+		parts = append(parts, f.Node+": "+f.Error)
+	}
+	if hasIncompat && suggestion == "" {
+		suggestion = domain.DefaultCompatSuggestion
+	}
+	msg := strings.Join(parts, "; ")
+	res := domain.RuntimeInstallResult{
+		Runtime:    ref,
+		Status:     "failed",
+		Code:       code,
+		Error:      msg,
+		Issues:     issues,
+		Nodes:      failures,
+		Suggestion: suggestion,
+	}
+	if hasIncompat {
+		return res, fmt.Errorf("%w: %s", domain.ErrRuntimeIncompatible, msg)
+	}
+	return res, errors.New(msg)
+}
+
+func errorCodeAndMessage(body []byte) (string, string) {
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &env) == nil && env.Error.Message != "" {
+		return env.Error.Code, env.Error.Message
+	}
+	return "", strings.TrimSpace(string(body))
 }
 
 // removeEverywhere stops installing ref on new nodes and removes it from

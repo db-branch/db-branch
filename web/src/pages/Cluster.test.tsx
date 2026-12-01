@@ -1,0 +1,119 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ClusterNode, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
+import { setLanguage } from "../lib/i18n";
+import { formatCompatIssue, RuntimeInstallFailures } from "./Cluster";
+
+const noop = () => {};
+
+const node = (name: string, runtimes: string[] = []): ClusterNode => ({
+  name,
+  host: "10.0.0.1",
+  version: "0.4.4",
+  leader: name === "node1",
+  voter: true,
+  down: false,
+  last_seen: null,
+  pool_size: 100,
+  pool_free: 50,
+  arc_max_mb: 0,
+  runtimes,
+  protocol: 32,
+  metrics: null,
+});
+
+afterEach(() => setLanguage("en"));
+
+describe("RuntimeInstallFailures", () => {
+  it("shows node name, distro, GLIBC/missing library reason, and next step in English and Japanese", () => {
+    const result: RuntimeInstallResult = {
+      runtime: "mysql@5.7.20",
+      status: "failed",
+      code: "runtime_incompatible",
+      error: "n2: mysql@5.7.20 cannot run on this host",
+      nodes: [
+        {
+          node: "n2",
+          distro: "ubuntu-24.04",
+          code: "runtime_incompatible",
+          error: "mysql@5.7.20 cannot run on this host",
+          issues: [
+            { kind: "glibc", binary: "bin/mysqld", library: "libc.so.6", required: "2.28", host: "2.27" },
+            {
+              kind: "missing_library",
+              binary: "bin/mysqld",
+              library: "libssl.so.1.1",
+              hint: "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer.",
+            },
+          ],
+        },
+      ],
+      suggestion: "Choose another version",
+    };
+    const ops: RuntimeInstallOperation[] = [
+      {
+        id: "op_fail",
+        kind: "runtime.install",
+        target: { resource: "runtime", name: "mysql@5.7.20" },
+        state: "failed",
+        error: result.error,
+        result,
+      },
+    ];
+
+    const en = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1"), node("n2")]} dismissed={[]} onDismiss={noop} />);
+    expect(en).toContain("Could not install mysql@5.7.20");
+    expect(en).toContain("n2");
+    expect(en).toContain("ubuntu-24.04");
+    expect(en).toContain("GLIBC_2.28");
+    expect(en).toContain("2.27");
+    expect(en).toContain("libssl.so.1.1");
+    expect(en).toContain("OpenSSL 1.1");
+    expect(en).toContain("Choose another version in the same major series");
+
+    setLanguage("ja");
+    const jaHtml = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1"), node("n2")]} dismissed={[]} onDismiss={noop} />);
+    expect(jaHtml).toContain("mysql@5.7.20 を導入できませんでした");
+    expect(jaHtml).toContain("GLIBC_2.28 以上を必要としますが、このホストは 2.27 です");
+    expect(jaHtml).toContain("Ubuntu 24.04 以降には入っていません");
+    expect(jaHtml).toContain("このホストで動作する同じメジャー系列の別のバージョンを選ぶ");
+  });
+
+  it("hides dismissed or superseded failures and handles non-compat errors", () => {
+    const ops: RuntimeInstallOperation[] = [
+      {
+        id: "op_new",
+        kind: "runtime.install",
+        target: { resource: "runtime", name: "mysql@8.4.13" },
+        state: "succeeded",
+      },
+      {
+        id: "op_old",
+        kind: "runtime.install",
+        target: { resource: "runtime", name: "mysql@8.4.13" },
+        state: "failed",
+        error: "transient",
+      },
+      {
+        id: "op_other",
+        kind: "runtime.install",
+        target: { resource: "runtime", name: "postgres@17.2" },
+        state: "failed",
+        error: "disk full",
+      },
+    ];
+    const html = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1")]} dismissed={[]} onDismiss={noop} />);
+    expect(html).not.toContain("mysql@8.4.13");
+    expect(html).toContain("postgres@17.2");
+    expect(html).toContain("disk full");
+
+    const dismissed = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1")]} dismissed={["op_other"]} onDismiss={noop} />);
+    expect(dismissed).toBe("");
+  });
+
+  it("formats glibcxx, cxxabi, and wrong_arch issues cleanly", () => {
+    expect(formatCompatIssue({ kind: "glibcxx", binary: "bin/mysqld", required: "3.4.32" })).toContain("GLIBCXX_3.4.32");
+    expect(formatCompatIssue({ kind: "cxxabi", binary: "bin/mysqld", required: "CXXABI_1.3.15", host: "1.3.13" })).toContain("CXXABI_1.3.15");
+    expect(formatCompatIssue({ kind: "wrong_arch", binary: "bin/mysqld", required: "EM_AARCH64", host: "amd64" })).toContain("EM_AARCH64");
+  });
+});

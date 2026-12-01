@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { osLabel, zfsLabel } from "../lib/system";
-import { api, can, ClusterNode, NodeSystem, Operation, Runtime } from "../api";
+import { api, can, ClusterNode, CompatIssue, NodeSystem, Operation, Runtime, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
 import { Engine, Icon, Status } from "../components/marks";
 import { Sparkline } from "../components/sparkline";
-import { Dialog, Drawer, ErrorLine, Info } from "../components/ui";
+import { Dialog, Drawer, ErrorLine, ErrorText, Info } from "../components/ui";
 import { bytes, relative } from "../lib/format";
+import { serverError } from "../lib/errors";
 import { useLive, useNow } from "../lib/live";
 import { t } from "../lib/i18n";
 
@@ -16,7 +17,8 @@ export function Cluster() {
   const { data: ops } = useLive(api.operations, ["operation"]);
   useNow(10000);
   // Installs in progress, by node.
-  const installing = (ops ?? []).filter((o) => o.kind === "runtime.install" && o.state === "running");
+  const installOps = (ops ?? []).filter((o) => o.kind === "runtime.install");
+  const installing = installOps.filter((o) => o.state === "running");
 
   return (
     <section className="page">
@@ -49,7 +51,7 @@ export function Cluster() {
           />
         ))}
       </div>
-      {cluster && <Engines nodes={cluster.nodes} installing={installing} />}
+      {cluster && <Engines nodes={cluster.nodes} installing={installing} installOps={installOps} />}
     </section>
   );
 }
@@ -180,16 +182,143 @@ function NodeMetrics({ node }: { node: string }) {
   );
 }
 
+function asInstallResult(raw: unknown): RuntimeInstallResult | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<RuntimeInstallResult>;
+  if (typeof r.runtime !== "string" || typeof r.status !== "string") return null;
+  return r as RuntimeInstallResult;
+}
+
+const HINT_KEYS = new Set([
+  "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer.",
+  "This build uses OpenSSL 1.0, which is not included in modern distributions.",
+  "Install libaio1t64 (or libaio1 on older releases).",
+  "Install libncurses6 (or libncurses5 on older releases).",
+  "Install libncurses6.",
+  "Install libnuma1.",
+  "Install libxml2.",
+  "This build links an ICU version from another distribution release.",
+  "Install libstdc++6.",
+]);
+
+export function formatCompatIssue(issue: CompatIssue): string {
+  const binary = issue.binary || "runtime";
+  let base: string;
+  switch (issue.kind) {
+    case "glibc":
+    case "glibcxx":
+    case "cxxabi": {
+      const prefix = issue.kind.toUpperCase();
+      const req = issue.required?.startsWith(prefix + "_") ? issue.required : `${prefix}_${issue.required ?? ""}`;
+      base = issue.host
+        ? t("{binary} requires {required} or newer, but this host provides {host}.", { binary, required: req, host: issue.host })
+        : t("{binary} requires {required}, which is not available on this host.", { binary, required: req });
+      break;
+    }
+    case "missing_library":
+      base = t("{binary} requires {library}, which is not installed on this host.", { binary, library: issue.library ?? "" });
+      break;
+    case "wrong_arch":
+      base = t("{binary} is built for {required}, not {host}.", { binary, required: issue.required ?? "", host: issue.host ?? "" });
+      break;
+    default:
+      base = `${binary} ${issue.library ?? ""} ${issue.required ?? ""}`.trim();
+  }
+  if (!issue.hint) return base;
+  const hint = HINT_KEYS.has(issue.hint) ? t(issue.hint) : issue.hint;
+  return `${base} (${hint})`;
+}
+
+export function RuntimeInstallFailures({
+  ops,
+  nodes,
+  dismissed,
+  onDismiss,
+}: {
+  ops: Array<Operation | RuntimeInstallOperation>;
+  nodes: ClusterNode[];
+  dismissed: string[];
+  onDismiss: (opId: string) => void;
+}) {
+  const latestByRuntime = new Map<string, Operation | RuntimeInstallOperation>();
+  for (const op of ops) {
+    if (!latestByRuntime.has(op.target.name)) {
+      latestByRuntime.set(op.target.name, op);
+    }
+  }
+  const failed = [...latestByRuntime.values()].filter(
+    (op) => op.state === "failed" && !dismissed.includes(op.id) && !nodes.every((n) => n.runtimes.includes(op.target.name)),
+  );
+  if (failed.length === 0) return null;
+
+  return (
+    <div className="install-failures">
+      {failed.map((op) => {
+        const res = asInstallResult(op.result);
+        const nodeFailures = res?.nodes ?? [];
+        const issues = res?.issues ?? [];
+        return (
+          <div key={op.id} className="upgrade-box upgrade-bad install-failure" role="alert">
+            <div className="install-failure-head">
+              <p className="upgrade-headline">{t("Could not install {runtime}", { runtime: op.target.name })}</p>
+              <button type="button" className="text-button" onClick={() => onDismiss(op.id)}>
+                {t("Dismiss")}
+              </button>
+            </div>
+            {nodeFailures.length > 0 ? (
+              <ul className="plain-list install-failure-list">
+                {nodeFailures.map((nf) => (
+                  <li key={nf.node}>
+                    <span className="mono strong">{nf.node}</span>
+                    {nf.distro && <span className="muted mono"> ({nf.distro})</span>}
+                    {nf.issues && nf.issues.length > 0 ? (
+                      <ul className="install-issue-list">
+                        {nf.issues.map((is, idx) => (
+                          <li key={idx}>{formatCompatIssue(is)}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="small">
+                        <ErrorText error={serverError(nf.error, nf.code || "unknown")} />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : issues.length > 0 ? (
+              <ul className="install-issue-list">
+                {issues.map((is, idx) => (
+                  <li key={idx}>{formatCompatIssue(is)}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="small upgrade-error">
+                <ErrorText error={op.error ? serverError(op.error, res?.code ?? "unknown") : t("Install failed.")} />
+              </p>
+            )}
+            {(res?.code === "runtime_incompatible" || res?.suggestion) && (
+              <p className="muted small">
+                {t("Choose another version in the same major series that supports this host, or check available versions.")}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // Engines lists every engine version against every node, so it is plain
 // where each one is, what uses it, and what can be added. Installing and
 // removing act on the whole cluster.
-function Engines({ nodes, installing }: { nodes: ClusterNode[]; installing: Operation[] }) {
+function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[]; installing: Operation[]; installOps?: Operation[] }) {
   const { data: available } = useLive(api.availableRuntimes, ["runtime"]);
   const { data: bases } = useLive(api.bases, ["base"]);
   const { data: branches } = useLive(api.branches, ["branch"]);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [dismissed, setDismissed] = useState<string[]>([]);
   const pending = (rt: string, node: string) => installing.some((o) => o.target.name === rt && (o.node ?? node) === node);
   const installed = [...new Set(nodes.flatMap((n) => n.runtimes))];
   const busy = [...new Set(installing.map((o) => o.target.name))].filter((r) => !installed.includes(r));
@@ -214,6 +343,7 @@ function Engines({ nodes, installing }: { nodes: ClusterNode[]; installing: Oper
         )}
       </header>
       <ErrorLine error={error} />
+      <RuntimeInstallFailures ops={installOps} nodes={nodes} dismissed={dismissed} onDismiss={(id) => setDismissed((d) => [...d, id])} />
       {rows.length === 0 ? (
         <p className="muted">{t("No engines yet. Add one to create bases.")}</p>
       ) : (

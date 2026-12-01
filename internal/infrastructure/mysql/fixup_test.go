@@ -1,11 +1,13 @@
 package mysql_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/infrastructure/mysql"
 )
 
@@ -62,6 +64,9 @@ func TestFixLibaio_どこにもなければ入れるべきパッケージを示�
 	if err == nil {
 		t.Fatal("want error, got nil")
 	}
+	if !errors.Is(err, domain.ErrRuntimeIncompatible) {
+		t.Errorf("error %v should wrap ErrRuntimeIncompatible", err)
+	}
 	if want := "libaio1t64"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q should mention %q", err, want)
 	}
@@ -112,7 +117,7 @@ func TestFixNcurses_要らないかシステムにあれば何もしない(t *te
 	if _, err := os.Lstat(filepath.Join(rt, "lib", "private")); !os.IsNotExist(err) {
 		t.Errorf("no link expected: %v", err)
 	}
-	if err := mysql.FixNcurses(rt, []string{"libncurses.so.5"}, []string{t.TempDir()}); err == nil || !strings.Contains(err.Error(), "libncurses") {
+	if err := mysql.FixNcurses(rt, []string{"libncurses.so.5"}, []string{t.TempDir()}); !errors.Is(err, domain.ErrRuntimeIncompatible) || !strings.Contains(err.Error(), "libncurses") {
 		t.Errorf("nothing to link to: %v", err)
 	}
 	blocked := t.TempDir()

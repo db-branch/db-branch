@@ -1384,3 +1384,101 @@ func TestSettings_setは設定も_clearもないと失敗する(t *testing.T) {
 		t.Error("want failure")
 	}
 }
+
+func TestRuntimeInstall_互換性エラー時は詳細と次の対処とクラスタノードを表示する(t *testing.T) {
+	api := newFakeAPI()
+	api.answers["POST /v1/runtimes"] = accepted("op_1", "runtime.install")
+	api.opStates = []map[string]any{{
+		"id":    "op_1",
+		"kind":  "runtime.install",
+		"state": "failed",
+		"error": "n2: mysql@5.7.20 (n2, ubuntu-24.04) cannot run on this host: bin/mysqld requires GLIBC_2.28 or newer, but this host provides 2.27",
+		"result": map[string]any{
+			"runtime": "mysql@5.7.20",
+			"status":  "failed",
+			"code":    "runtime_incompatible",
+			"error":   "n2: mysql@5.7.20 (n2, ubuntu-24.04) cannot run on this host: bin/mysqld requires GLIBC_2.28 or newer, but this host provides 2.27",
+			"nodes": []any{
+				map[string]any{
+					"node":   "n2",
+					"distro": "ubuntu-24.04",
+					"code":   "runtime_incompatible",
+					"error":  "mysql@5.7.20 (n2, ubuntu-24.04) cannot run on this host",
+					"issues": []any{
+						map[string]any{"kind": "glibc", "binary": "bin/mysqld", "library": "libc.so.6", "required": "2.28", "host": "2.27"},
+						map[string]any{"kind": "missing_library", "binary": "bin/mysqld", "library": "libssl.so.1.1", "hint": "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer."},
+					},
+				},
+			},
+			"suggestion": domain.DefaultCompatSuggestion,
+		},
+	}}
+
+	code, _, errOut := runAPI(t, api, "runtime", "install", "mysql@5.7.20")
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code")
+	}
+	for _, want := range []string{"n2", "ubuntu-24.04", "GLIBC_2.28", "libssl.so.1.1", "OpenSSL 1.1", "runtime_incompatible", "Choose another version"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr %q missing %q", errOut, want)
+		}
+	}
+
+	// Single-node issues without Nodes + JSON output mode.
+	api.opStates = []map[string]any{{
+		"id":    "op_1",
+		"kind":  "runtime.install",
+		"state": "failed",
+		"error": "mysql@5.7.20 cannot run on this host",
+		"result": map[string]any{
+			"runtime": "mysql@5.7.20",
+			"status":  "failed",
+			"code":    "runtime_incompatible",
+			"error":   "mysql@5.7.20 cannot run on this host",
+			"issues": []any{
+				map[string]any{"kind": "missing_library", "binary": "bin/mysqld", "library": "libssl.so.1.1"},
+			},
+			"suggestion": domain.DefaultCompatSuggestion,
+		},
+	}}
+	code, out, errOut := runAPI(t, api, "-o", "json", "runtime", "install", "mysql@5.7.20")
+	if code == 0 || !strings.Contains(out, `"runtime_incompatible"`) || !strings.Contains(errOut, "runtime_incompatible") {
+		t.Fatalf("json failure: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Single-node text mode with Issues only (no Nodes).
+	api.opStates = []map[string]any{{
+		"id":    "op_1",
+		"kind":  "runtime.install",
+		"state": "failed",
+		"error": "mysql@5.7.20 cannot run on this host",
+		"result": map[string]any{
+			"runtime":    "mysql@5.7.20",
+			"status":     "failed",
+			"code":       "runtime_incompatible",
+			"error":      "mysql@5.7.20 cannot run on this host",
+			"issues":     []any{map[string]any{"kind": "missing_library", "binary": "bin/mysqld", "library": "libssl.so.1.1"}},
+			"suggestion": domain.DefaultCompatSuggestion,
+		},
+	}}
+	code, _, errOut = runAPI(t, api, "runtime", "install", "mysql@5.7.20")
+	if code == 0 || !strings.Contains(errOut, "libssl.so.1.1") || !strings.Contains(errOut, "Next step:") {
+		t.Fatalf("single text failure: code=%d err=%q", code, errOut)
+	}
+}
+
+func TestRuntimeInstall_JSON成功と結果なし失敗を扱う(t *testing.T) {
+	api := newFakeAPI()
+	api.answers["POST /v1/runtimes"] = accepted("op_1", "runtime.install")
+	api.opStates = []map[string]any{{"id": "op_1", "state": "succeeded"}}
+	code, out, errOut := runAPI(t, api, "-o", "json", "runtime", "install", "mysql@8.4.13")
+	if code != 0 || !strings.Contains(out, `"installed"`) {
+		t.Fatalf("json ok: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	api.opStates = []map[string]any{{"id": "op_1", "kind": "runtime.install", "state": "failed", "error": "network error"}}
+	code, _, errOut = runAPI(t, api, "runtime", "install", "mysql@8.4.13")
+	if code == 0 || !strings.Contains(errOut, "network error") {
+		t.Fatalf("plain fail: code=%d err=%q", code, errOut)
+	}
+}

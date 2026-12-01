@@ -22,6 +22,7 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/artifact"
 	"github.com/db-branch/db-branch/internal/infrastructure/catalog"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
+	"github.com/db-branch/db-branch/internal/infrastructure/elfcheck"
 	"github.com/db-branch/db-branch/internal/infrastructure/execx"
 	"github.com/db-branch/db-branch/internal/infrastructure/filestore"
 	"github.com/db-branch/db-branch/internal/infrastructure/modstorage"
@@ -58,6 +59,7 @@ type App struct {
 	Runtimes  runtime.Service
 	branches  *dbbranch.Service
 	providers domain.ProviderSet
+	nodeName  string
 	// modStorage is set when the node runs on a module's storage.
 	modStorage *modstorage.Storage
 }
@@ -131,6 +133,7 @@ func New(cfg config.Config) (*App, error) {
 	distro, _ := osrelease.Distro(osrelease.Path)
 	run := execx.Runner{}
 	mysqlFixup := mysql.Fixup(mysql.SystemLibDirs(goruntime.GOARCH), mysql.NeededLibs)
+	a := &App{Config: cfg, nodeName: hostname()}
 	store := runtimestore.Store{
 		Dir: filepath.Join(cfg.DataDir, "runtimes"),
 		Run: run,
@@ -140,16 +143,20 @@ func New(cfg config.Config) (*App, error) {
 		},
 		// The runtime modules' PrepareRuntime, added when a module is attached.
 		RefFixups: map[domain.Engine]func(context.Context, domain.RuntimeRef, string) error{},
-	}
-	a := &App{
-		Config: cfg,
-		Runtimes: runtime.Service{
-			Catalog: cat,
-			Cache:   artifact.Cache{Dir: filepath.Join(cfg.DataDir, "artifacts"), Client: artifactHTTPClient()},
-			Store:   store,
-			Arch:    goruntime.GOARCH,
-			Distro:  distro,
+		Check: func(_ context.Context, ref domain.RuntimeRef, dir string) error {
+			host := elfcheck.LoadHost(goruntime.GOARCH, distro)
+			return elfcheck.CheckDir(ref, dir, host, elfcheck.Options{
+				Node:         a.nodeName,
+				ExtraLibDirs: elfcheck.EngineExtraLibDirs(ref.Engine),
+			})
 		},
+	}
+	a.Runtimes = runtime.Service{
+		Catalog: cat,
+		Cache:   artifact.Cache{Dir: filepath.Join(cfg.DataDir, "artifacts"), Client: artifactHTTPClient()},
+		Store:   store,
+		Arch:    goruntime.GOARCH,
+		Distro:  distro,
 	}
 	if pool == "" {
 		return a, nil
