@@ -372,7 +372,10 @@ var cfgWithNames = routing.Config{
 	MySQL: routing.Tables{
 		Servers: cfg.MySQL.Servers,
 		Users:   cfg.MySQL.Users,
-		Rules:   []routing.Rule{{ID: 1001, FlagIn: 100, Pattern: `/\*\s*db_branch\s*=\s*'feature-x'\s*\*/`, Hostgroup: 1001, Apply: true}},
+		Rules: []routing.Rule{
+			{ID: 1001, FlagIn: 100, Pattern: `/\*\s*db_branch\s*=\s*'feature-x'\s*\*/`, Hostgroup: 1001, Apply: true},
+			{ID: 1002, FlagIn: 100, Pattern: `/\*\s*db_branch\s*=\s*'pr-1'\s*\*/`, Hostgroup: 1002, Apply: true},
+		},
 	},
 }
 

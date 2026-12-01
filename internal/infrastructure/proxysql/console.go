@@ -65,13 +65,16 @@ func (m *Module) Serve(ctx context.Context, r ext.Request) (ext.Response, error)
 	return jsonError(http.StatusNotFound, "no such path"), nil
 }
 
-// stats reads this node's statistics. Once the routing is known, a statement
-// of a hostgroup it names no branch for belongs to a deleted branch.
+// stats reads this node's statistics. Once the routing is known, a server or
+// statement of a hostgroup it names no branch for belongs to a deleted branch.
 func (m *Module) stats(ctx context.Context) (Stats, error) {
 	names := m.branchNames()
 	st, err := m.admin.Stats(ctx, names)
 	if err != nil || names == nil {
 		return st, err
+	}
+	for i, b := range st.Backends {
+		st.Backends[i].Deleted = b.Branch == "" && b.Hostgroup != 0
 	}
 	for i, d := range st.Digests {
 		st.Digests[i].Deleted = d.Branch == "" && d.Hostgroup != 0

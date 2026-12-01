@@ -509,3 +509,49 @@ func TestSummarize_削除済みの印は合算しても残る(t *testing.T) {
 		t.Errorf("%+v", rep.Digests)
 	}
 }
+
+func TestServe_statsは設定にないブランチのサーバーも削除済みとする(t *testing.T) {
+	a, p := statsProxy(t)
+	p.tables["stats_mysql_connection_pool"] = [][]any{
+		{1001, "192.0.2.10", 40001, "ONLINE", 3, 4, 90, 1, 5000, 250},
+		{999, "192.0.2.11", 40002, "OFFLINE_HARD", 0, 0, 5, 9, 10, 0},
+	}
+	m := proxysql.NewModule(a)
+	var st proxysql.Stats
+	_ = json.Unmarshal(mustGet(t, m, "/stats", "").Body, &st)
+	if st.Backends[1].Deleted {
+		t.Errorf("before the first routing the name is unknown, not deleted: %+v", st.Backends[1])
+	}
+	if err := m.Route(ctx, cfgWithNames); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = json.Unmarshal(mustGet(t, m, "/stats", "").Body, &st)
+
+	if st.Backends[0].Deleted || st.Backends[0].Branch != "feature-x" || !st.Backends[1].Deleted {
+		t.Errorf("backends: %+v", st.Backends)
+	}
+}
+
+func TestSummarize_削除済みのサーバーは落ちたものとして数えない(t *testing.T) {
+	st := proxysql.Stats{Backends: []proxysql.Backend{
+		{Protocol: "mysql", Hostgroup: 1001, Branch: "feature-x", Status: "ONLINE"},
+		{Protocol: "mysql", Hostgroup: 999, Status: "OFFLINE_HARD", Deleted: true},
+		{Protocol: "mysql", Hostgroup: 1002, Branch: "pr-1", Status: "SHUNNED"},
+	}}
+
+	rep := proxysql.Summarize(time.Time{}, []proxysql.NodeReport{{Node: "n1", Stats: &st}})
+
+	if rep.Totals.BackendsDown != 1 {
+		t.Errorf("only pr-1 is down: %+v", rep.Totals)
+	}
+	var gone *proxysql.BranchRow
+	for i := range rep.Branches {
+		if rep.Branches[i].Hostgroup == 999 {
+			gone = &rep.Branches[i]
+		}
+	}
+	if gone == nil || !gone.Deleted || gone.Branch != "hostgroup 999" {
+		t.Errorf("the deleted branch keeps a row, marked: %+v", rep.Branches)
+	}
+}
