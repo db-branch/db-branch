@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-02
+
+Adds arbitrary minor-version runtime resolution from verified upstream catalogs, pre-install ELF compatibility checks, cluster-wide ProxySQL monitoring, point-in-time history restore in the CLI and console, GA audit/auth enhancements, and release checksum/build-from-source documentation.
+
+### Upgrade notes (read before upgrading)
+
+- **Raft Protocol `32` → `33`**: upgrade nodes one at a time, followers first and the leader last (`Settings → Updates` in the console, `db-branch update apply 0.4.5`, or `apt update && apt upgrade` on each node). Existing branches, database connections, leader failovers, and installs of built-in runtimes (`runtimes.json`) continue working while the cluster mixes `0.4.4` and `0.4.5`.
+- **Behavior until every node is on `0.4.5` (Protocol `33`)**: resolving and installing arbitrary upstream minor versions (`RT-ANYVER`, `put_runtime_artifacts` / `delete_runtime_artifacts`) requires Protocol `33` across the entire cluster. While any node remains on `0.4.4` (cluster Protocol `32`), `put_runtime_artifacts` is not written to the Raft log, `db-branch runtime install` for non-built-in versions fails cleanly (`runtime_unavailable`, rolling back any partial state on `0.4.5` nodes), and `0.4.4` nodes do not report `system.arch` in heartbeats (`db-branch runtime available` compatibility checks cover `0.4.5` nodes only until all nodes are updated). Once every node is on `0.4.5` and the cluster moves to Protocol `33`, do not downgrade a node to `0.4.4` or earlier.
+
 ### Added
 
 - **Arbitrary minor version runtime installation (`RT-ANYVER`, Issue #23 A)**: `db-branch runtime install` / `POST /v1/runtimes` and `db-branch runtime available [mysql|postgres] [series]` / `GET /v1/runtimes/available` now resolve any published minor version within the supported major series (MySQL `5.6`, `5.7`, `8.0`, `8.4`, `9.x`; PostgreSQL `17`, `18`, `19`) directly from official upstream repositories while keeping the embedded catalog (`runtimes.json`) offline/air-gap capable:
@@ -19,13 +28,12 @@ All notable changes to this project are documented here. The format follows [Kee
   - Added `ext.AuditFailClosedKey` (`_audit_fail_closed`) passed to modules via `Configurable.Configure`, and enforced `503 audit_unavailable` in `httpapi` when `audit.fail_closed=true` and `audit` is pending or reporting a load/start problem without an active `AuditSink`.
   - Exposed `audit` module `/status` metrics in `GET /v1/metrics`: `dbbranch_audit_dropped_total`, `dbbranch_audit_forward_failures_total{target="syslog|webhook"}`, `dbbranch_audit_verify_ok`, `dbbranch_audit_verify_entries`, and `dbbranch_audit_verify_timestamp_seconds`.
 - **Module data & user change stamps (`GA-AUTH`)**: added `domain.UserStamper` / `domain.ModuleDataStamper`, change stamps in `raftstore` / `filestore` (`UsersStamp` / `ModuleDataStamp`), and `Stamp` RPC in `pkg/ext/plugin` so modules can cache snapshots in memory while reflecting multi-node changes immediately.
+- **Build-from-source instructions and signed Release checksums**: added source build and APT signing key fingerprint verification (`packaging/apt-signing-key.fpr`) instructions to `README.md` (linked from `docs/distribution.md`), and attached `.deb` packages plus `SHA256SUMS` (and optional `SHA256SUMS.asc` signature via `scripts/sign-sha256sums.sh`) to GitHub Releases in `.github/workflows/release.yml`.
 
 ### Fixed
 
+- **ProxySQL deleted-branch backends and statement labels**: after routing is received, ProxySQL backends and top statements for hostgroups whose branch no longer exists are labeled as deleted (`Deleted (hostgroup N)` / `削除済み`) instead of raw hostgroup numbers, and retained `OFFLINE_HARD` backends from deleted branches are excluded from the `Backends not online` outage count.
 - **SSO failure auditing & renamed SSO user token revocation (`GA-AUTH`)**: recorded `/v1/ext/auth/sso/callback` failures (`status >= 400` or `sso_error` redirect, local or node-forwarded, GET or POST) to `AuditSink` (`auth.login` / `outcome=failed`), and revoked `X-Db-Branch-Revoke-Owner` personal tokens when deleting renamed SSO users (`DELETE /v1/ext/auth/users/{email}`).
-
-### Fixed
-
 - **Guard `dry_run` history restore requests by module capability**: CLI (`branch restore --dry-run`) and Console previews now inspect `GET /v1/ext/history/status` for `"restore_dry_run"` before sending `dry_run: true`, preventing older `history` modules (`<= 0.1.5`) from ignoring `dry_run` and executing a live restore.
 
 ## [0.4.4] - 2026-11-29

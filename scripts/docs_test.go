@@ -230,3 +230,84 @@ func TestDocs_READMEの署名鍵指紋がaptSigningKeyFprと一致しビルド�
 		}
 	}
 }
+
+func TestDocs_CHANGELOGはv0_4_5の見出しとProtocol33の注意を含みセクション重複がない(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseDateRe := regexp.MustCompile(`^## \[0\.4\.5\] - \d{4}-\d{2}-\d{2}$`)
+	var releases []string
+	var currentRelease, currentSub string
+	seenSub := map[string]bool{}
+	var v045Body, v045UpgradeNotes strings.Builder
+
+	for _, rawLine := range strings.Split(string(raw), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "## [") {
+			releases = append(releases, line)
+			currentRelease = line
+			currentSub = ""
+			seenSub = map[string]bool{}
+			continue
+		}
+		if strings.HasPrefix(line, "### ") {
+			if seenSub[line] {
+				t.Errorf("CHANGELOG.md has duplicate subsection %q under %q", line, currentRelease)
+			}
+			seenSub[line] = true
+			currentSub = line
+		}
+		if releaseDateRe.MatchString(line) || (currentRelease != "" && releaseDateRe.MatchString(currentRelease)) {
+			v045Body.WriteString(line)
+			v045Body.WriteByte('\n')
+			if currentSub == "### Upgrade notes (read before upgrading)" {
+				v045UpgradeNotes.WriteString(line)
+				v045UpgradeNotes.WriteByte('\n')
+			}
+		}
+	}
+
+	v045Idx := -1
+	for i, r := range releases {
+		if releaseDateRe.MatchString(r) {
+			if v045Idx != -1 {
+				t.Errorf("CHANGELOG.md has duplicate [0.4.5] release heading: %q", r)
+			}
+			v045Idx = i
+		}
+	}
+	if v045Idx == -1 {
+		t.Fatalf("CHANGELOG.md missing release heading matching `## [0.4.5] - YYYY-MM-DD`; got %v", releases)
+	}
+	if v045Idx < 1 || releases[v045Idx-1] != "## [Unreleased]" {
+		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately after ## [Unreleased]; got order %v", releases)
+	}
+	if v045Idx+1 >= len(releases) || !strings.HasPrefix(releases[v045Idx+1], "## [0.4.4] - ") {
+		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately before ## [0.4.4]; got order %v", releases)
+	}
+
+	upgradeNotes := v045UpgradeNotes.String()
+	for _, want := range []string{"Protocol `32` → `33`", "Protocol `33`", "runtime_unavailable"} {
+		if !strings.Contains(upgradeNotes, want) {
+			t.Errorf("CHANGELOG.md [0.4.5] Upgrade notes missing %q", want)
+		}
+	}
+
+	body := v045Body.String()
+	for _, want := range []string{
+		"RT-ANYVER",
+		"RT-ELF",
+		"db-branch-proxysql",
+		"OFFLINE_HARD",
+		"branch history",
+		"restore_dry_run",
+		"GA-AUDIT",
+		"GA-AUTH",
+		"SHA256SUMS",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("CHANGELOG.md [0.4.5] missing expected content %q", want)
+		}
+	}
+}
