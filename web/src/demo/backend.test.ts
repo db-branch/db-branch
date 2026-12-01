@@ -672,12 +672,18 @@ describe("history graph and module", () => {
     const page = (events("alex-orders-report", "?line=1&limit=4").body as any);
     expect(page.items).toHaveLength(4);
     expect(page.next_before).toBe(page.items[3].gtid);
+    const page2 = (events("alex-orders-report", `?line=1&limit=4&before=${encodeURIComponent(page.next_before)}`).body as any);
+    expect(page2.items.length).toBeGreaterThan(0);
+    expect(page2.items[0].gtid).not.toBe(page.items[3].gtid);
     expect((events("alex-orders-report", "?line=1&limit=500").body as any).next_before).toBeNull();
   });
   it("shows nothing for a branch that is not recorded or not MySQL, and refuses unknown lines and branches", () => {
     expect((events("report-fix").body as any)).toMatchObject({ recorded: false, items: [] });
     expect((events("migration-test").body as any).items).toEqual([]);
     expect(events("alex-orders-report", "?line=9").status).toBe(400);
+    expect(events("alex-orders-report", "?limit=abc").status).toBe(400);
+    expect(call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 2, gtid: "x:1", time: "2026-11-12T10:00:00Z" }).status).toBe(400);
+    expect(call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 9, gtid: "x:1" }).status).toBe(409);
     expect(events("nope").status).toBe(404);
     call("DELETE", "/v1/modules/history");
     settle(2000);
@@ -723,6 +729,17 @@ describe("history graph and module", () => {
     const tx = (events("alex-orders-report", "?line=2&limit=1").body as any).items[0];
     call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 2, gtid: tx.gtid });
     expect(call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 2, gtid: tx.gtid }).status).toBe(409);
+  });
+  it("previews restore with dry_run and restores by time without mutating during dry_run", () => {
+    const tx = (events("alex-orders-report", "?line=2&limit=1").body as any).items[0];
+    const pre = call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 2, time: tx.time, dry_run: true });
+    expect(pre.status).toBe(200);
+    expect(pre.body).toMatchObject({ dry_run: true, line: 2, gtid: tx.gtid });
+    expect(branch("alex-orders-report")!.status).toBe("ready");
+    const real = call("POST", "/v1/ext/history/branches/alex-orders-report/restore", { line: 2, time: tx.time });
+    expect(real.status).toBe(202);
+    settle();
+    expect(branch("alex-orders-report")!.status).toBe("ready");
   });
   it("records a new MySQL branch when asked, and only then", () => {
     const made = (name: string, body: object) => {

@@ -37,3 +37,11 @@ export function filterTxs(items: HistoryTx[], f: TxFilter): HistoryTx[] {
   return items.filter((x) => (!f.table || x.tables.some((y) => y.name === f.table)) && (!q || x.sql.toLowerCase().includes(q) || txNumber(x.gtid) === q));
 }
 
+// mergeLineEvents combines the latest page (newest first) with previously
+// loaded older pages (newest first), deduplicates by GTID, and returns
+// transactions oldest-first for the graph.
+export function mergeLineEvents(newest: HistoryTx[], older: HistoryTx[]): HistoryTx[] {
+  const seen = new Set(newest.map((x) => x.gtid));
+  return [...newest, ...older.filter((x) => !seen.has(x.gtid))].reverse();
+}
+

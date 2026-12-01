@@ -1,9 +1,9 @@
 import { FormEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { api, Branch, HistoryTx } from "../api";
+import { api, Branch, HistoryRestorePreview, HistoryTx } from "../api";
 import { useCapabilities } from "../lib/caps";
 import { checkpointNameProblem, MAX_CHECKPOINT_NAME, newestFirst, notes, spaceWarning } from "../lib/checkpoints";
 import { bytes, formatDateTime, formatTime, relative } from "../lib/format";
-import { hasHistoryModule, rowsLabel, txNumber } from "../lib/history";
+import { hasHistoryModule, mergeLineEvents, rowsLabel, txNumber } from "../lib/history";
 import { GNode, mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
 import { useLive } from "../lib/live";
@@ -33,10 +33,22 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const caps = useCapabilities();
   // The transactions are the history module's, and only the owner and admins may read them.
   const overlay = hasHistoryModule(caps) && allow("ext.history.read");
-  const [events, setEvents] = useState<Record<number, HistoryTx[]>>();
+  const [newest, setNewest] = useState<Record<number, HistoryTx[]>>();
+  const [older, setOlder] = useState<Record<number, HistoryTx[]>>({});
+  const [cursors, setCursors] = useState<Record<number, string | null>>({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [fromTx, setFromTx] = useState<Record<number, string>>();
   const [selected, setSelected] = useState<GNode | null>(null);
   const [askingTx, setAskingTx] = useState(false);
+  const [txPreview, setTxPreview] = useState<HistoryRestorePreview | null>(null);
+  const [previewingTx, setPreviewingTx] = useState(false);
+  const [previewingTime, setPreviewingTime] = useState(false);
+  const [timeInput, setTimeInput] = useState("");
+  const [timeLine, setTimeLine] = useState<number | null>(null);
+  const [timePreview, setTimePreview] = useState<HistoryRestorePreview | null>(null);
+  const txReqRef = useRef(0);
+  const timeReqRef = useRef(0);
+  const olderReqRef = useRef(0);
   const [name, setName] = useState("");
   const [asking, setAsking] = useState<Asking>(null);
   const [error, setError] = useState<unknown>(null);
@@ -53,16 +65,42 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const mergeWhy = !allow("branch.merge") ? noRole : b.status !== "ready" && b.status !== "paused" ? t("Available once it is ready.") : undefined;
 
   const shape = useMemo(() => JSON.stringify([graph?.lines, graph?.items.map((c) => c.name)]), [graph]);
-  useEffect(() => setSelected(null), [shape]);
+  useEffect(() => {
+    setNewest(undefined);
+    setFromTx(undefined);
+  }, [b.name]);
+  useEffect(() => {
+    txReqRef.current++;
+    timeReqRef.current++;
+    olderReqRef.current++;
+    setSelected(null);
+    setAskingTx(false);
+    setTxPreview(null);
+    setPreviewingTx(false);
+    setTimeInput("");
+    setTimeLine(null);
+    setTimePreview(null);
+    setPreviewingTime(false);
+    setOlder({});
+    setCursors({});
+    setLoadingOlder(false);
+  }, [b.name, shape]);
   useEffect(() => {
     if (!overlay || !graph) return;
     let live = true;
     const load = () =>
-      Promise.all(graph.lines.map((l) => api.historyEvents(b.name, l.line).then((r) => [l.line, r.items.slice().reverse(), r.from_tx] as const, () => null))).then((rs) => {
+      Promise.all(graph.lines.map((l) => api.historyEvents(b.name, l.line).then((r) => [l.line, r.items, r.next_before, r.from_tx] as const, () => null))).then((rs) => {
         const ok = rs.filter((r) => r !== null);
         if (!live) return;
-        setEvents(ok.length > 0 ? Object.fromEntries(ok.map(([n, items]) => [n, items])) : undefined);
-        setFromTx(Object.fromEntries(ok.filter(([, , f]) => !!f).map(([n, , f]) => [n, f!])));
+        setNewest(ok.length > 0 ? Object.fromEntries(ok.map(([n, items]) => [n, items])) : undefined);
+        setCursors((prev) => {
+          const next: Record<number, string | null> = {};
+          for (const [n, , nb] of ok) {
+            next[n] = n in prev ? prev[n] : nb;
+          }
+          return next;
+        });
+        setFromTx(Object.fromEntries(ok.filter(([, , , f]) => !!f).map(([n, , , f]) => [n, f!])));
       });
     load();
     const id = setInterval(load, EVENTS_MS);
@@ -72,11 +110,45 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overlay, b.name, shape]);
+  const events = useMemo(() => {
+    if (!newest) return undefined;
+    const out: Record<number, HistoryTx[]> = {};
+    for (const [k, items] of Object.entries(newest)) {
+      const line = Number(k);
+      out[line] = mergeLineEvents(items, older[line] ?? []);
+    }
+    return out;
+  }, [newest, older]);
+  const hasMore = Object.values(cursors).some((c) => !!c);
+  const loadOlder = async () => {
+    const due = Object.entries(cursors).filter(([, c]) => !!c) as [string, string][];
+    if (due.length === 0) return;
+    const reqId = ++olderReqRef.current;
+    setLoadingOlder(true);
+    try {
+      const res = await Promise.all(due.map(([l, cur]) => api.historyEvents(b.name, Number(l), 200, cur).then((r) => [Number(l), r] as const)));
+      if (olderReqRef.current !== reqId) return;
+      setOlder((prev) => {
+        const next = { ...prev };
+        for (const [l, r] of res) next[l] = [...(next[l] ?? []), ...r.items];
+        return next;
+      });
+      setCursors((prev) => {
+        const next = { ...prev };
+        for (const [l, r] of res) next[l] = r.next_before;
+        return next;
+      });
+    } catch (e) {
+      if (olderReqRef.current === reqId) setError(e);
+    } finally {
+      if (olderReqRef.current === reqId) setLoadingOlder(false);
+    }
+  };
   useEffect(() => {
-    if (!asking && !askingTx) return;
-    const id = setTimeout(() => (setAsking(null), setAskingTx(false)), CONFIRM_MS);
+    if (!asking && !askingTx && !timePreview) return;
+    const id = setTimeout(() => (setAsking(null), setAskingTx(false), setTxPreview(null), setTimePreview(null)), CONFIRM_MS);
     return () => clearTimeout(id);
-  }, [asking, askingTx]);
+  }, [asking, askingTx, timePreview]);
   useEffect(() => {
     if (!note) return;
     const id = setTimeout(() => setNote(""), 4000);
@@ -114,12 +186,80 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   // The line a node is drawn on: a line that continued another one's lane is shown as that one.
   const lanes = useMemo(() => (graph ? mergeLines({ lines: graph.lines, checkpoints: graph.items, head: graph.head, events, recorded: b.record, fromTx }) : new Map<number, number>()), [graph, events, fromTx, b.record]);
 
+  const txRestoreWhy = !allow("ext.history.write") ? noRole : !ready ? t("Available once it is ready.") : undefined;
+  const effectiveTimeLine = graph?.lines.some((l) => l.line === timeLine) ? timeLine! : graph?.live ?? 0;
+
+  const requestTxRestore = (line: number, gtid: string) => {
+    if (txRestoreWhy || previewingTx || working) return;
+    const reqId = ++txReqRef.current;
+    setPreviewingTx(true);
+    setError(null);
+    void api
+      .historyRestorePreview(b.name, { line, gtid })
+      .then(
+        (pre) => {
+          if (txReqRef.current !== reqId) return;
+          setTxPreview(pre);
+          setAskingTx(true);
+        },
+        (e: unknown) => {
+          if (txReqRef.current !== reqId) return;
+          setTxPreview(null);
+          setAskingTx(false);
+          setError(e);
+        },
+      )
+      .finally(() => {
+        if (txReqRef.current === reqId) setPreviewingTx(false);
+      });
+  };
+
+  const previewTimeRestore = (e: FormEvent) => {
+    e.preventDefault();
+    if (txRestoreWhy || previewingTime || working) return;
+    const ms = Date.parse(timeInput);
+    if (!timeInput || Number.isNaN(ms)) {
+      setError(t("Enter a valid date and time."));
+      return;
+    }
+    const reqId = ++timeReqRef.current;
+    setPreviewingTime(true);
+    setError(null);
+    void api
+      .historyRestorePreview(b.name, { line: effectiveTimeLine, time: new Date(ms).toISOString() })
+      .then(
+        (pre) => {
+          if (timeReqRef.current !== reqId) return;
+          setTimePreview(pre);
+        },
+        (err: unknown) => {
+          if (timeReqRef.current !== reqId) return;
+          setTimePreview(null);
+          setError(err);
+        },
+      )
+      .finally(() => {
+        if (timeReqRef.current === reqId) setPreviewingTime(false);
+      });
+  };
+
+  const confirmTimeRestore = () => {
+    if (!timePreview) return;
+    const target = { line: timePreview.line, gtid: timePreview.gtid };
+    setTimePreview(null);
+    setTimeInput("");
+    void run(api.historyRestore(b.name, target), t("Restore started"));
+  };
+
   return {
     branch: b,
     graph,
     rows,
     events,
     fromTx,
+    hasMore,
+    loadingOlder,
+    loadOlder,
     error: error ?? loadError,
     note,
     warning,
@@ -132,16 +272,47 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     deleteWhy,
     forkWhy,
     mergeWhy,
-    txRestoreWhy: !allow("ext.history.write") ? noRole : !ready ? t("Available once it is ready.") : undefined,
+    txRestoreWhy,
     save,
     // saveFirst: the button of a restore confirmation, which saves a checkpoint (named as typed in the form, or by time).
     saveFirst: saveNow,
     selected,
-    select: (n: GNode) => (setSelected(n), setAsking(null), setAskingTx(false)),
+    select: (n: GNode) => {
+      txReqRef.current++;
+      setPreviewingTx(false);
+      setSelected(n);
+      setAsking(null);
+      setAskingTx(false);
+      setTxPreview(null);
+    },
     asking,
     setAsking,
     askingTx,
-    setAskingTx,
+    setAskingTx: (on: boolean) => {
+      if (!on) {
+        txReqRef.current++;
+        setPreviewingTx(false);
+        setTxPreview(null);
+      }
+      setAskingTx(on);
+    },
+    txPreview,
+    previewingTx,
+    previewingTime,
+    requestTxRestore,
+    timeRestoreAvailable: !!b.record && overlay,
+    timeInput,
+    setTimeInput,
+    timeLine: effectiveTimeLine,
+    setTimeLine,
+    timePreview,
+    previewTimeRestore,
+    confirmTimeRestore,
+    cancelTimeRestore: () => {
+      timeReqRef.current++;
+      setPreviewingTime(false);
+      setTimePreview(null);
+    },
     restoreCheckpoint: (cp: string): void => {
       setAsking(null);
       void run(api.restoreCheckpoint(b.name, cp), t("Restore started"));
@@ -152,6 +323,7 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     },
     restoreTx: (line: number, gtid: string): void => {
       setAskingTx(false);
+      setTxPreview(null);
       void run(api.historyRestore(b.name, { line, gtid }), t("Restore started"));
     },
     // shown: the line number to tell the person for a line of the server.
@@ -263,7 +435,62 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
             selected={selected?.id ?? null}
             onSelect={p.select}
           />
-          <p className="muted small hg-legend">{dots ? t("Dots are recorded transactions. Select a checkpoint or a dot.") : t("Select a checkpoint.")}</p>
+          <div className="hg-legend-row">
+            <p className="muted small hg-legend">{dots ? t("Dots are recorded transactions. Select a checkpoint or a dot.") : t("Select a checkpoint.")}</p>
+            {p.hasMore && (
+              <button type="button" onClick={() => void p.loadOlder()} disabled={p.loadingOlder || working}>
+                {t("Load older")}
+              </button>
+            )}
+          </div>
+          {p.timeRestoreAvailable && (
+            <div className="cps-time-box">
+              <form className="cps-restore-time" onSubmit={p.previewTimeRestore}>
+                <input
+                  type="datetime-local"
+                  step="1"
+                  value={p.timeInput}
+                  onChange={(e) => {
+                    p.setTimeInput(e.target.value);
+                    p.cancelTimeRestore();
+                  }}
+                  aria-label={t("Restore to time")}
+                  disabled={!!p.txRestoreWhy || working}
+                />
+                {graph.lines.length > 1 && (
+                  <select
+                    value={p.timeLine}
+                    aria-label={t("History line")}
+                    onChange={(e) => {
+                      p.setTimeLine(Number(e.target.value));
+                      p.cancelTimeRestore();
+                    }}
+                    disabled={!!p.txRestoreWhy || working}
+                  >
+                    {graph.lines.map((l) => (
+                      <option key={l.line} value={l.line}>
+                        {t("line {line}", { line: p.shown(l.line) })}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button type="submit" disabled={!!p.txRestoreWhy || !p.timeInput || p.previewingTime || working} title={p.txRestoreWhy}>
+                  {t("Restore to time")}
+                </button>
+              </form>
+              {p.timePreview && (
+                <Confirm
+                  label={t("Restore to time")}
+                  text={previewConfirmText(b.name, p.timePreview)}
+                  action={t("Confirm restore")}
+                  working={working}
+                  onCancel={p.cancelTimeRestore}
+                  onConfirm={p.confirmTimeRestore}
+                  saveFirst={{ onSave: p.saveFirst, why: p.saveWhy }}
+                />
+              )}
+            </div>
+          )}
           {selected && (
             <div className="hg-detail" role="region" aria-label="Selected" aria-live="polite">
               {selected.kind === "group" && selected.group ? (
@@ -272,10 +499,12 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
                   group={selected.group}
                   line={selected.shown}
                   asking={p.askingTx}
+                  preview={p.txPreview}
+                  previewing={p.previewingTx}
                   working={working}
                   why={p.txRestoreWhy}
                   branch={b.name}
-                  onAsk={p.setAskingTx}
+                  onAsk={(on, gtid) => (on ? p.requestTxRestore(selected.line, gtid) : p.setAskingTx(false))}
                   onRestore={(gtid) => p.restoreTx(selected.line, gtid)}
                   saveFirst={{ onSave: p.saveFirst, why: p.saveWhy }}
                 />
@@ -284,10 +513,12 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
                   tx={selected.tx}
                   line={selected.shown}
                   asking={p.askingTx}
+                  preview={p.txPreview}
+                  previewing={p.previewingTx}
                   working={working}
                   why={p.txRestoreWhy}
                   branch={b.name}
-                  onAsk={p.setAskingTx}
+                  onAsk={(on) => (on ? p.requestTxRestore(selected.line, selected.tx!.gtid) : p.setAskingTx(false))}
                   onRestore={() => p.restoreTx(selected.line, selected.tx!.gtid)}
                   saveFirst={{ onSave: p.saveFirst, why: p.saveWhy }}
                 />
@@ -457,9 +688,20 @@ function CheckpointDetail({ c, line, liveLine, branch, asking, working, why, for
   );
 }
 
+function previewConfirmText(branch: string, pre: HistoryRestorePreview): string {
+  const base = pre.base === "@reset" ? t("creation state") : pre.base;
+  return t("Restores {base} and replays {count} transaction(s) up to #{tx} ({time}). The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it.", {
+    base,
+    count: pre.replay,
+    tx: txNumber(pre.gtid),
+    time: formatDateTime(pre.time),
+    name: branch,
+  });
+}
+
 // GroupDetail lists the transactions of a group in time order as a table; the
 // chosen row (the last one at first) is shown below it with its restore.
-function GroupDetail({ group, line, branch, asking, working, why, onAsk, onRestore, saveFirst }: { group: HistoryTx[]; line: number; branch: string; asking: boolean; working: boolean; why?: string; onAsk: (on: boolean) => void; onRestore: (gtid: string) => void; saveFirst: { onSave: () => void; why?: string } }) {
+function GroupDetail({ group, line, branch, asking, preview, previewing, working, why, onAsk, onRestore, saveFirst }: { group: HistoryTx[]; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean, gtid: string) => void; onRestore: (gtid: string) => void; saveFirst: { onSave: () => void; why?: string } }) {
   const [pick, setPick] = useState(group[group.length - 1].gtid);
   const chosen = group.find((x) => x.gtid === pick) ?? group[group.length - 1];
   return (
@@ -491,7 +733,7 @@ function GroupDetail({ group, line, branch, asking, working, why, onAsk, onResto
                     aria-pressed={x.gtid === chosen.gtid}
                     onClick={() => {
                       setPick(x.gtid);
-                      onAsk(false);
+                      onAsk(false, x.gtid);
                     }}
                   >
                     #{txNumber(x.gtid)}
@@ -507,12 +749,15 @@ function GroupDetail({ group, line, branch, asking, working, why, onAsk, onResto
           </tbody>
         </table>
       </div>
-      <TxDetail brief tx={chosen} line={line} asking={asking} working={working} why={why} branch={branch} onAsk={onAsk} onRestore={() => onRestore(chosen.gtid)} saveFirst={saveFirst} />
+      <TxDetail brief tx={chosen} line={line} asking={asking} preview={preview} previewing={previewing} working={working} why={why} branch={branch} onAsk={(on) => onAsk(on, chosen.gtid)} onRestore={() => onRestore(chosen.gtid)} saveFirst={saveFirst} />
     </div>
   );
 }
 
-function TxDetail({ tx, line, branch, asking, working, why, onAsk, onRestore, saveFirst, brief }: { brief?: boolean; tx: HistoryTx; line: number; branch: string; asking: boolean; working: boolean; why?: string; onAsk: (on: boolean) => void; onRestore: () => void; saveFirst: { onSave: () => void; why?: string } }) {
+function TxDetail({ tx, line, branch, asking, preview, previewing, working, why, onAsk, onRestore, saveFirst, brief }: { brief?: boolean; tx: HistoryTx; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean) => void; onRestore: () => void; saveFirst: { onSave: () => void; why?: string } }) {
+  const confirmText = preview
+    ? previewConfirmText(branch, preview)
+    : t("Restore {name} to just after this transaction? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.", { name: branch });
   return (
     <div className="hg-detail-body">
       {!brief && (
@@ -540,7 +785,7 @@ function TxDetail({ tx, line, branch, asking, working, why, onAsk, onRestore, sa
       {asking ? (
         <Confirm
           label={t("Restore to here")}
-          text={t("Restore {name} to just after this transaction? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.", { name: branch })}
+          text={confirmText}
           action={t("Confirm restore")}
           working={working}
           onCancel={() => onAsk(false)}
@@ -548,7 +793,7 @@ function TxDetail({ tx, line, branch, asking, working, why, onAsk, onRestore, sa
           saveFirst={saveFirst}
         />
       ) : (
-        <button type="button" disabled={!!why || working} title={why ?? t("Go back to just after this transaction")} onClick={() => onAsk(true)}>
+        <button type="button" disabled={!!why || previewing || working} title={why ?? t("Go back to just after this transaction")} onClick={() => onAsk(true)}>
           {brief ? t("Restore to #{tx}", { tx: txNumber(tx.gtid) }) : t("Restore to here")}
         </button>
       )}

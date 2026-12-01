@@ -737,7 +737,10 @@ li.brow.skeleton { height: 56px; border-radius: 0; border-bottom: 2px solid var(
 .hg-now path { fill: var(--ink); opacity: 0.75; }
 .hg-now text { fill: var(--muted); font: 11px var(--mono); }
 .hg-note { margin: var(--s1) var(--s3); }
+.hg-legend-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .hg-legend { margin: 0; }
+.cps-time-box { display: flex; flex-direction: column; gap: var(--s2); }
+.cps-restore-time { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .hg-detail { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: var(--s2) var(--s3); background: var(--surface); }
 .hg-detail-body { display: flex; flex-direction: column; gap: var(--s2); align-items: flex-start; }
 .hg-detail-body .confirm { align-self: stretch; }

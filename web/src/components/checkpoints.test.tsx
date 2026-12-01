@@ -21,6 +21,9 @@ function panel(over: Partial<Panel> = {}): Panel {
     rows: [...items].reverse(),
     events: undefined,
     fromTx: undefined,
+    hasMore: false,
+    loadingOlder: false,
+    loadOlder: async () => {},
     error: null,
     note: "",
     warning: "",
@@ -42,6 +45,19 @@ function panel(over: Partial<Panel> = {}): Panel {
     setAsking: noop,
     askingTx: false,
     setAskingTx: noop,
+    txPreview: null,
+    previewingTx: false,
+    previewingTime: false,
+    requestTxRestore: noop,
+    timeRestoreAvailable: false,
+    timeInput: "",
+    setTimeInput: noop,
+    timeLine: 1,
+    setTimeLine: noop,
+    timePreview: null,
+    previewTimeRestore: noop,
+    confirmTimeRestore: noop,
+    cancelTimeRestore: noop,
     restoreCheckpoint: noop,
     deleteCheckpoint: noop,
     restoreTx: noop,
@@ -190,5 +206,36 @@ describe("Merge into live", () => {
 
     const blocked = body(panel({ selected: selectedNode("checkpoint:c1"), mergeWhy: "Your role cannot do this." }));
     expect(blocked).toMatch(/<button[^>]*disabled[^>]*>Merge into live<\/button>/);
+  });
+});
+
+describe("History paging, time restore and preview", () => {
+  it("shows Load older button when hasMore is true", () => {
+    const h = body(panel({ events: { 0: [tx(7, 5)] }, hasMore: true }));
+    expect(h).toContain("Load older");
+  });
+  it("shows restore-to-time form and preview confirmation before restore", () => {
+    const pre = { dry_run: true as const, line: 1, base: "c1", replay: 3, gtid: "u:8", time: at(8) };
+    const h = body(panel({
+      branch: { name: "x", record: true } as Branch,
+      events: { 0: [tx(7, 5)] },
+      timeRestoreAvailable: true,
+      timeInput: "2026-11-12T10:08:00",
+      timePreview: pre,
+    }));
+    expect(h).toContain('aria-label="Restore to time"');
+    expect(h).toContain('aria-label="History line"');
+    expect(h).toContain("Restores c1 and replays 3 transaction(s) up to #8");
+    expect(h).toContain("Confirm restore");
+  });
+  it("shows preview details inside TxDetail confirmation", () => {
+    const g = layoutGraph({ lines, checkpoints: items, head: null, events: { 0: [tx(7, 5)] } });
+    const h = body(panel({
+      events: { 0: [tx(7, 5)] },
+      selected: g.nodes.find((n) => n.kind === "tx")!,
+      askingTx: true,
+      txPreview: { dry_run: true, line: 0, base: "@reset", replay: 4, gtid: "u:7", time: at(5) },
+    }), true);
+    expect(h).toContain("Restores creation state and replays 4 transaction(s) up to #7");
   });
 });

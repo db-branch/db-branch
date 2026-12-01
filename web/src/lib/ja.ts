@@ -455,6 +455,13 @@ export const ja: Record<string, string> = {
   "{count} transactions": "{count} 件のトランザクション",
   "Restore to here": "この時点に戻す",
   "Restore to #{tx}": "#{tx} の直後に戻す",
+  "Restore to time": "時刻を指定して復元",
+  "History line": "履歴の線",
+  "Load older": "古い履歴を読み込む",
+  "creation state": "作成時の状態",
+  "Restores {base} and replays {count} transaction(s) up to #{tx} ({time}). The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it.":
+    "{base} を復元し、#{tx}（{time}）まで {count} 件のトランザクションを再生します。{name} のいまの状態は置き換わり、保存されません。必要になりそうなら、先に Checkpoint を保存してください。",
+  "Enter a valid date and time.": "有効な日時を入力してください。",
   "Restore {name} to just after this transaction? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.":
     "{name} をこのトランザクションの直後の状態に戻しますか？ 新しい線で続きます。{name} のいまの状態は置き換わり、保存されません。必要になりそうなら、先に Checkpoint を保存してください。すでにある Checkpoint はすべて残ります。",
   "Go back to just after this transaction": "このトランザクションの直後に戻します",
