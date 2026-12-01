@@ -4,7 +4,9 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 
+	"github.com/db-branch/db-branch/internal/usecase/routing"
 	"github.com/db-branch/db-branch/pkg/ext"
 )
 
@@ -25,13 +27,40 @@ func ja(label, help string) map[string]ext.SettingText {
 // Module is the proxysql module: a Router whose behaviour the settings change.
 // A settings change re-applies the last routing so it takes effect at once.
 type Module struct {
+	// Now is the clock (default time.Now); the console's rates use it.
+	Now func() time.Time
+
 	admin *Admin
 	mu    sync.Mutex
 	last  *ext.RouteConfig
+	host  ext.Host
+
+	lookMu sync.Mutex
+	looked map[string]look
 }
 
 // NewModule wraps an Admin.
-func NewModule(a *Admin) *Module { return &Module{admin: a} }
+func NewModule(a *Admin) *Module { return &Module{admin: a, Now: time.Now} }
+
+var _ ext.Starter = (*Module)(nil)
+
+// Start keeps the agent's Host: the console reads the other nodes through it.
+func (m *Module) Start(_ context.Context, h ext.Host) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.host = h
+	return nil
+}
+
+// branchNames maps hostgroups to the branches of the last routing.
+func (m *Module) branchNames() map[int]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.last == nil {
+		return nil
+	}
+	return routing.BranchNames(*m.last)
+}
 
 // Route applies c and remembers it.
 func (m *Module) Route(ctx context.Context, c ext.RouteConfig) error {

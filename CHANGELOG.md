@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Cluster-wide ProxySQL view (console → ProxySQL)**: the `db-branch-proxysql` module serves a read-only page that shows every node's proxy at once: nodes up, queries per second, client connections, slow queries, servers not online, per-branch pool use, errors, latency and comment-rule hits, and the costliest statements across the cluster (refreshed every 5 s). Backed by `GET /v1/ext/proxysql/stats` and `GET /v1/ext/proxysql/cluster?nodes=`, authorized as `ext.proxysql.read`. No Raft or protocol change.
 - **History CLI (`db-branch branch history`, `branch restore --gtid|--time --dry-run`)**: added `db-branch branch history <branch>` (`--line`, `--limit`, `--before`, `--inherited`) to list recorded transactions and extended `db-branch branch restore <branch>` with `--gtid`, `--time`, `--line`, and `--dry-run` for point-in-time restore and preview.
 - **Console history time-restore, paging, and preview**: added history pagination beyond 200 transactions (`Load older`), a date/time restore form (`Restore to time`), and pre-restore dry-run previews (base checkpoint and replay count) in the Checkpoints panel (`checkpoints.tsx`).
 - **Audit read self-auditing and Prometheus observability (`GA-AUDIT`)**:
