@@ -1,9 +1,39 @@
 // Helpers for the paid history module as the console shows it. Pure.
-import type { Capabilities, HistoryTx } from "../api";
+import type { Capabilities, HistoryRestorePreview, HistoryStatus, HistoryTx } from "../api";
 
 // hasHistoryModule: the history module is loaded (capabilities list "name version").
 export function hasHistoryModule(caps: Pick<Capabilities, "modules"> | undefined): boolean {
   return !!caps?.modules.some((m) => m === "history" || m.startsWith("history "));
+}
+
+// hasRestorePreview reports whether the installed history module advertises dry-run restore preview.
+export function hasRestorePreview(status: Pick<HistoryStatus, "capabilities"> | undefined): boolean {
+  return !!status?.capabilities?.includes("restore_dry_run");
+}
+
+// prepareHistoryRestore checks whether the target node's history module supports
+// dry-run preview before calling POST /restore with dry_run: true, because older
+// history releases ignore dry_run and would execute a real restore.
+export async function prepareHistoryRestore(
+  node: string | undefined,
+  knownSupported: boolean | undefined,
+  fetchStatus: (node?: string) => Promise<HistoryStatus>,
+  fetchPreview: () => Promise<HistoryRestorePreview>,
+): Promise<{ supported: boolean; known: boolean; preview: HistoryRestorePreview | null }> {
+  let supported = knownSupported;
+  let known = knownSupported !== undefined;
+  if (supported === undefined) {
+    try {
+      supported = hasRestorePreview(await fetchStatus(node));
+      known = true;
+    } catch {
+      return { supported: false, known: false, preview: null };
+    }
+  }
+  if (!supported) {
+    return { supported: false, known, preview: null };
+  }
+  return { supported: true, known: true, preview: await fetchPreview() };
 }
 
 // txNumber: the transaction's sequence number in its GTID ("uuid:42" is 42).

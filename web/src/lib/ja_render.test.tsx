@@ -129,6 +129,8 @@ describe("Japanese UI rendering", () => {
       timeLine: 0,
       setTimeLine: noop,
       timePreview: null,
+      timeAsk: null,
+      previewSupported: true,
       previewTimeRestore: noop,
       confirmTimeRestore: noop,
       cancelTimeRestore: noop,
@@ -163,6 +165,21 @@ describe("Japanese UI rendering", () => {
     );
     expect(preHtml).toContain("作成時の状態 を復元し、#9");
     expect(preHtml).toContain("2 件のトランザクションを再生します");
+
+    const unsupportedHtml = renderToStaticMarkup(
+      <PanelBody
+        p={{
+          ...panel,
+          asking: null,
+          timeRestoreAvailable: true,
+          previewSupported: false,
+          timeAsk: { line: 0, time: "2026-11-12T10:08:00Z" },
+        }}
+        onExpand={noop}
+      />,
+    );
+    expect(unsupportedHtml).toContain("の時点へ復元しますか？");
+    expect(unsupportedHtml).toContain("現在の history モジュールは復元プレビューに未対応です。");
   });
 
   it("renders UpgradePanel disabled reason and relative time in Japanese", () => {

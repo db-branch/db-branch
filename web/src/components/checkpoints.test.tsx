@@ -55,6 +55,8 @@ function panel(over: Partial<Panel> = {}): Panel {
     timeLine: 1,
     setTimeLine: noop,
     timePreview: null,
+    timeAsk: null,
+    previewSupported: true,
     previewTimeRestore: noop,
     confirmTimeRestore: noop,
     cancelTimeRestore: noop,
@@ -237,5 +239,32 @@ describe("History paging, time restore and preview", () => {
       txPreview: { dry_run: true, line: 0, base: "@reset", replay: 4, gtid: "u:7", time: at(5) },
     }), true);
     expect(h).toContain("Restores creation state and replays 4 transaction(s) up to #7");
+  });
+  it("falls back to legacy confirmation and warns when history module does not support restore preview", () => {
+    const g = layoutGraph({ lines, checkpoints: items, head: null, events: { 0: [tx(7, 5)] } });
+    const hTx = body(panel({
+      branch: { name: "x", record: true } as Branch,
+      events: { 0: [tx(7, 5)] },
+      selected: g.nodes.find((n) => n.kind === "tx")!,
+      askingTx: true,
+      txPreview: null,
+      previewSupported: false,
+      timeRestoreAvailable: true,
+    }), true);
+    expect(hTx).toContain("Restore x to just after this transaction?");
+    expect(hTx).toContain("Restore preview is not supported by this history module. Update the history module to enable it.");
+    expect(hTx).not.toContain("replays");
+
+    const hTime = body(panel({
+      branch: { name: "x", record: true } as Branch,
+      events: { 0: [tx(7, 5)] },
+      timeRestoreAvailable: true,
+      previewSupported: false,
+      timeInput: "2026-11-12T10:08:00",
+      timeAsk: { line: 0, time: at(8) },
+    }));
+    expect(hTime).toContain("The branch continues on a new line.");
+    expect(hTime.match(/Restore preview is not supported by this history module\. Update the history module to enable it\./g)).toHaveLength(1);
+    expect(hTime).toContain("Confirm restore");
   });
 });

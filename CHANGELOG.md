@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows [Kee
   - Added `ext.AuditFailClosedKey` (`_audit_fail_closed`) passed to modules via `Configurable.Configure`, and enforced `503 audit_unavailable` in `httpapi` when `audit.fail_closed=true` and `audit` is pending or reporting a load/start problem without an active `AuditSink`.
   - Exposed `audit` module `/status` metrics in `GET /v1/metrics`: `dbbranch_audit_dropped_total`, `dbbranch_audit_forward_failures_total{target="syslog|webhook"}`, `dbbranch_audit_verify_ok`, `dbbranch_audit_verify_entries`, and `dbbranch_audit_verify_timestamp_seconds`.
 
+### Fixed
+
+- **Guard `dry_run` history restore requests by module capability**: CLI (`branch restore --dry-run`) and Console previews now inspect `GET /v1/ext/history/status` for `"restore_dry_run"` before sending `dry_run: true`, preventing older `history` modules (`<= 0.1.5`) from ignoring `dry_run` and executing a live restore.
+
 ## [0.4.4] - 2026-11-29
 
 Fixes console updates that failed on single-node clusters, and keeps older modules from stalling the agent.

@@ -3,7 +3,7 @@ import { api, Branch, HistoryRestorePreview, HistoryTx } from "../api";
 import { useCapabilities } from "../lib/caps";
 import { checkpointNameProblem, MAX_CHECKPOINT_NAME, newestFirst, notes, spaceWarning } from "../lib/checkpoints";
 import { bytes, formatDateTime, formatTime, relative } from "../lib/format";
-import { hasHistoryModule, mergeLineEvents, rowsLabel, txNumber } from "../lib/history";
+import { hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, txNumber } from "../lib/history";
 import { GNode, mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
 import { useLive } from "../lib/live";
@@ -43,9 +43,12 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const [txPreview, setTxPreview] = useState<HistoryRestorePreview | null>(null);
   const [previewingTx, setPreviewingTx] = useState(false);
   const [previewingTime, setPreviewingTime] = useState(false);
+  const [previewSupported, setPreviewSupported] = useState<boolean>();
   const [timeInput, setTimeInput] = useState("");
   const [timeLine, setTimeLine] = useState<number | null>(null);
   const [timePreview, setTimePreview] = useState<HistoryRestorePreview | null>(null);
+  const [timeAsk, setTimeAsk] = useState<{ line: number; time: string } | null>(null);
+  const statusReqRef = useRef(0);
   const txReqRef = useRef(0);
   const timeReqRef = useRef(0);
   const olderReqRef = useRef(0);
@@ -80,11 +83,32 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     setTimeInput("");
     setTimeLine(null);
     setTimePreview(null);
+    setTimeAsk(null);
     setPreviewingTime(false);
     setOlder({});
     setCursors({});
     setLoadingOlder(false);
   }, [b.name, shape]);
+  useEffect(() => {
+    const reqId = ++statusReqRef.current;
+    if (!overlay) {
+      setPreviewSupported(undefined);
+      return;
+    }
+    setPreviewSupported(undefined);
+    let live = true;
+    api.historyStatus(b.node).then(
+      (st) => {
+        if (live && statusReqRef.current === reqId) setPreviewSupported(hasRestorePreview(st));
+      },
+      () => {
+        // Leave previewSupported undefined on transient errors so interactive actions re-probe.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [overlay, b.node]);
   useEffect(() => {
     if (!overlay || !graph) return;
     let live = true;
@@ -145,10 +169,10 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     }
   };
   useEffect(() => {
-    if (!asking && !askingTx && !timePreview) return;
-    const id = setTimeout(() => (setAsking(null), setAskingTx(false), setTxPreview(null), setTimePreview(null)), CONFIRM_MS);
+    if (!asking && !askingTx && !timePreview && !timeAsk) return;
+    const id = setTimeout(() => (setAsking(null), setAskingTx(false), setTxPreview(null), setTimePreview(null), setTimeAsk(null)), CONFIRM_MS);
     return () => clearTimeout(id);
-  }, [asking, askingTx, timePreview]);
+  }, [asking, askingTx, timePreview, timeAsk]);
   useEffect(() => {
     if (!note) return;
     const id = setTimeout(() => setNote(""), 4000);
@@ -194,12 +218,12 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     const reqId = ++txReqRef.current;
     setPreviewingTx(true);
     setError(null);
-    void api
-      .historyRestorePreview(b.name, { line, gtid })
+    void prepareHistoryRestore(b.node, previewSupported, api.historyStatus, () => api.historyRestorePreview(b.name, { line, gtid }))
       .then(
-        (pre) => {
+        (res) => {
           if (txReqRef.current !== reqId) return;
-          setTxPreview(pre);
+          if (res.known) setPreviewSupported(res.supported);
+          setTxPreview(res.preview);
           setAskingTx(true);
         },
         (e: unknown) => {
@@ -222,19 +246,28 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
       setError(t("Enter a valid date and time."));
       return;
     }
+    const iso = new Date(ms).toISOString();
+    const line = effectiveTimeLine;
     const reqId = ++timeReqRef.current;
     setPreviewingTime(true);
     setError(null);
-    void api
-      .historyRestorePreview(b.name, { line: effectiveTimeLine, time: new Date(ms).toISOString() })
+    void prepareHistoryRestore(b.node, previewSupported, api.historyStatus, () => api.historyRestorePreview(b.name, { line, time: iso }))
       .then(
-        (pre) => {
+        (res) => {
           if (timeReqRef.current !== reqId) return;
-          setTimePreview(pre);
+          if (res.known) setPreviewSupported(res.supported);
+          if (res.preview) {
+            setTimePreview(res.preview);
+            setTimeAsk(null);
+          } else {
+            setTimePreview(null);
+            setTimeAsk({ line, time: iso });
+          }
         },
         (err: unknown) => {
           if (timeReqRef.current !== reqId) return;
           setTimePreview(null);
+          setTimeAsk(null);
           setError(err);
         },
       )
@@ -244,9 +277,10 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   };
 
   const confirmTimeRestore = () => {
-    if (!timePreview) return;
-    const target = { line: timePreview.line, gtid: timePreview.gtid };
+    const target = timePreview ? { line: timePreview.line, gtid: timePreview.gtid } : timeAsk ? { line: timeAsk.line, time: timeAsk.time } : null;
+    if (!target) return;
     setTimePreview(null);
+    setTimeAsk(null);
     setTimeInput("");
     void run(api.historyRestore(b.name, target), t("Restore started"));
   };
@@ -299,6 +333,7 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     txPreview,
     previewingTx,
     previewingTime,
+    previewSupported,
     requestTxRestore,
     timeRestoreAvailable: !!b.record && overlay,
     timeInput,
@@ -306,12 +341,14 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     timeLine: effectiveTimeLine,
     setTimeLine,
     timePreview,
+    timeAsk,
     previewTimeRestore,
     confirmTimeRestore,
     cancelTimeRestore: () => {
       timeReqRef.current++;
       setPreviewingTime(false);
       setTimePreview(null);
+      setTimeAsk(null);
     },
     restoreCheckpoint: (cp: string): void => {
       setAsking(null);
@@ -478,10 +515,19 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
                   {t("Restore to time")}
                 </button>
               </form>
-              {p.timePreview && (
+              {p.previewSupported === false && !p.timePreview && !p.timeAsk && <p className="muted small">{t(PREVIEW_UNSUPPORTED)}</p>}
+              {(p.timePreview || p.timeAsk) && (
                 <Confirm
                   label={t("Restore to time")}
-                  text={previewConfirmText(b.name, p.timePreview)}
+                  text={
+                    p.timePreview
+                      ? previewConfirmText(b.name, p.timePreview)
+                      : t("Restore {name} to {time}? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.", {
+                          name: b.name,
+                          time: formatDateTime(p.timeAsk!.time),
+                        })
+                  }
+                  note={!p.timePreview && p.previewSupported === false ? t(PREVIEW_UNSUPPORTED) : undefined}
                   action={t("Confirm restore")}
                   working={working}
                   onCancel={p.cancelTimeRestore}
@@ -500,6 +546,7 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
                   line={selected.shown}
                   asking={p.askingTx}
                   preview={p.txPreview}
+                  previewSupported={p.previewSupported}
                   previewing={p.previewingTx}
                   working={working}
                   why={p.txRestoreWhy}
@@ -514,6 +561,7 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
                   line={selected.shown}
                   asking={p.askingTx}
                   preview={p.txPreview}
+                  previewSupported={p.previewSupported}
                   previewing={p.previewingTx}
                   working={working}
                   why={p.txRestoreWhy}
@@ -619,11 +667,15 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
   );
 }
 
+// Message shown when the installed history module predates dry-run restore previews.
+const PREVIEW_UNSUPPORTED = "Restore preview is not supported by this history module. Update the history module to enable it.";
+
 // The confirmation of a restore: what it does, in a sentence, before it is done.
-function Confirm({ label, text, action, danger, working, onCancel, onConfirm, saveFirst }: { label: string; text: string; action: string; danger?: boolean; working: boolean; onCancel: () => void; onConfirm: () => void; saveFirst?: { onSave: () => void; why?: string } }) {
+function Confirm({ label, text, note, action, danger, working, onCancel, onConfirm, saveFirst }: { label: string; text: string; note?: string; action: string; danger?: boolean; working: boolean; onCancel: () => void; onConfirm: () => void; saveFirst?: { onSave: () => void; why?: string } }) {
   return (
     <div className="confirm" role="group" aria-label={label} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onCancel())}>
       <span role="alert">{text}</span>
+      {note && <span className="muted small">{note}</span>}
       <span className="confirm-buttons">
         <button type="button" autoFocus onClick={onCancel}>
           {t("Cancel")}
@@ -701,7 +753,7 @@ function previewConfirmText(branch: string, pre: HistoryRestorePreview): string 
 
 // GroupDetail lists the transactions of a group in time order as a table; the
 // chosen row (the last one at first) is shown below it with its restore.
-function GroupDetail({ group, line, branch, asking, preview, previewing, working, why, onAsk, onRestore, saveFirst }: { group: HistoryTx[]; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean, gtid: string) => void; onRestore: (gtid: string) => void; saveFirst: { onSave: () => void; why?: string } }) {
+function GroupDetail({ group, line, branch, asking, preview, previewSupported, previewing, working, why, onAsk, onRestore, saveFirst }: { group: HistoryTx[]; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewSupported?: boolean; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean, gtid: string) => void; onRestore: (gtid: string) => void; saveFirst: { onSave: () => void; why?: string } }) {
   const [pick, setPick] = useState(group[group.length - 1].gtid);
   const chosen = group.find((x) => x.gtid === pick) ?? group[group.length - 1];
   return (
@@ -749,12 +801,12 @@ function GroupDetail({ group, line, branch, asking, preview, previewing, working
           </tbody>
         </table>
       </div>
-      <TxDetail brief tx={chosen} line={line} asking={asking} preview={preview} previewing={previewing} working={working} why={why} branch={branch} onAsk={(on) => onAsk(on, chosen.gtid)} onRestore={() => onRestore(chosen.gtid)} saveFirst={saveFirst} />
+      <TxDetail brief tx={chosen} line={line} asking={asking} preview={preview} previewSupported={previewSupported} previewing={previewing} working={working} why={why} branch={branch} onAsk={(on) => onAsk(on, chosen.gtid)} onRestore={() => onRestore(chosen.gtid)} saveFirst={saveFirst} />
     </div>
   );
 }
 
-function TxDetail({ tx, line, branch, asking, preview, previewing, working, why, onAsk, onRestore, saveFirst, brief }: { brief?: boolean; tx: HistoryTx; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean) => void; onRestore: () => void; saveFirst: { onSave: () => void; why?: string } }) {
+function TxDetail({ tx, line, branch, asking, preview, previewSupported, previewing, working, why, onAsk, onRestore, saveFirst, brief }: { brief?: boolean; tx: HistoryTx; line: number; branch: string; asking: boolean; preview?: HistoryRestorePreview | null; previewSupported?: boolean; previewing?: boolean; working: boolean; why?: string; onAsk: (on: boolean) => void; onRestore: () => void; saveFirst: { onSave: () => void; why?: string } }) {
   const confirmText = preview
     ? previewConfirmText(branch, preview)
     : t("Restore {name} to just after this transaction? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.", { name: branch });
@@ -786,6 +838,7 @@ function TxDetail({ tx, line, branch, asking, preview, previewing, working, why,
         <Confirm
           label={t("Restore to here")}
           text={confirmText}
+          note={!preview && previewSupported === false ? t(PREVIEW_UNSUPPORTED) : undefined}
           action={t("Confirm restore")}
           working={working}
           onCancel={() => onAsk(false)}
