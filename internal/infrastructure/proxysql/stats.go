@@ -28,7 +28,10 @@ type Backend struct {
 	Protocol  string `json:"protocol"` // "mysql" or "postgres"
 	Hostgroup int    `json:"hostgroup"`
 	// Branch is the branch behind the hostgroup ("" when unknown).
-	Branch    string `json:"branch"`
+	Branch string `json:"branch"`
+	// Deleted: the routing names no branch for the hostgroup (ProxySQL keeps
+	// a removed server, OFFLINE_HARD, until it restarts).
+	Deleted   bool   `json:"deleted,omitempty"`
 	Host      string `json:"host"`
 	Port      int    `json:"port"`
 	Status    string `json:"status"` // ONLINE, SHUNNED, OFFLINE_SOFT, ...

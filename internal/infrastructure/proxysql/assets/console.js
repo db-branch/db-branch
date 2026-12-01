@@ -95,8 +95,14 @@
     return s;
   }
 
-  function status(s) {
-    return { text: s, cls: s === "ONLINE" ? "ok" : "bad" };
+  function status(s, deleted) {
+    return { text: s, cls: deleted ? "muted" : s === "ONLINE" ? "ok" : "bad" };
+  }
+
+  // A branch that is gone keeps its number: ProxySQL still lists its server.
+  function branchName(name, deleted, hostgroup) {
+    if (name) return name;
+    return (deleted ? t("Deleted") + " (hostgroup " : "hostgroup ") + hostgroup + (deleted ? ")" : "");
   }
 
   function render(rep, problems) {
@@ -129,13 +135,13 @@
     frag.appendChild(section("Branches", table(
       ["Branch", "Servers", "Status", "In use", "Idle", "Connect errors", "Queries", "Comment rule hits"],
       rep.branches.map(function (b) {
-        return [b.branch, num(b.backends), status(b.status), num(b.conn_used), num(b.conn_free), num(b.conn_err), num(b.queries), num(b.rule_hits)];
+        return [b.deleted ? branchName("", true, b.hostgroup) : b.branch, num(b.backends), status(b.status, b.deleted), num(b.conn_used), num(b.conn_free), num(b.conn_err), num(b.queries), num(b.rule_hits)];
       }))));
 
     frag.appendChild(section("Top statements", table(
       ["Branch", "User", "Statement", "Count", "Total (ms)", "Average (ms)"],
       rep.digests.map(function (d) {
-        return [d.branch || (d.deleted ? t("Deleted") + " (hostgroup " + d.hostgroup + ")" : "hostgroup " + d.hostgroup), d.user, { text: d.text, cls: "mono wrap" }, num(d.count), ms(d.total_us), ms(d.count ? d.total_us / d.count : 0)];
+        return [branchName(d.branch, d.deleted, d.hostgroup), d.user, { text: d.text, cls: "mono wrap" }, num(d.count), ms(d.total_us), ms(d.count ? d.total_us / d.count : 0)];
       }))));
 
     app.replaceChildren(frag);

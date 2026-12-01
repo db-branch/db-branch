@@ -36,7 +36,9 @@ type BranchRow struct {
 	// Branch is the branch name, or "hostgroup N" when the name is unknown.
 	Branch    string `json:"branch"`
 	Hostgroup int    `json:"hostgroup"`
-	Protocol  string `json:"protocol"`
+	// Deleted: the branch is gone; its servers are no outage.
+	Deleted  bool   `json:"deleted,omitempty"`
+	Protocol string `json:"protocol"`
 	// Backends is how many proxies have it (one per node that routes to it).
 	Backends int `json:"backends"`
 	// Status is the worst status among them.
@@ -95,12 +97,12 @@ func Summarize(now time.Time, nodes []NodeReport) Report {
 		for _, b := range st.Backends {
 			rep.Totals.ConnUsed += b.ConnUsed
 			rep.Totals.ConnFree += b.ConnFree
-			if b.Status != "ONLINE" {
+			if b.Status != "ONLINE" && !b.Deleted {
 				rep.Totals.BackendsDown++
 			}
 			row := rows[branchLabel(b)]
 			if row == nil {
-				row = &BranchRow{Branch: branchLabel(b), Hostgroup: b.Hostgroup, Protocol: b.Protocol, Status: b.Status}
+				row = &BranchRow{Branch: branchLabel(b), Hostgroup: b.Hostgroup, Deleted: b.Deleted, Protocol: b.Protocol, Status: b.Status}
 				rows[row.Branch] = row
 			}
 			row.Backends++
