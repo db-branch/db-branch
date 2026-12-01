@@ -170,7 +170,35 @@ export { ApiError };
 
 export type Runtime = { runtime: string; engine: string; version: string };
 
-export type Operation = {
+export type CompatIssue = {
+  kind: "glibc" | "glibcxx" | "cxxabi" | "missing_library" | "wrong_arch";
+  binary?: string;
+  library?: string;
+  required?: string;
+  host?: string;
+  hint?: string;
+};
+
+export type NodeInstallFailure = {
+  node: string;
+  distro?: string;
+  code: string;
+  error: string;
+  issues?: CompatIssue[];
+  suggestion?: string;
+};
+
+export type RuntimeInstallResult = {
+  runtime: string;
+  status: "installed" | "already_installed" | "failed";
+  code?: string;
+  error?: string;
+  issues?: CompatIssue[];
+  nodes?: NodeInstallFailure[];
+  suggestion?: string;
+};
+
+export type Operation<R = UpgradeResult> = {
   id: string;
   kind: string;
   target: { resource: string; name: string };
@@ -179,8 +207,11 @@ export type Operation = {
   phase?: string;
   error?: string;
   // result: what a branch.upgrade (or a branch.create with a runtime) reports, also when it failed.
-  result?: UpgradeResult | null;
+  // runtime.install operations also attach RuntimeInstallResult here (see RuntimeInstallOperation).
+  result?: R | null;
 };
+
+export type RuntimeInstallOperation = Operation<RuntimeInstallResult>;
 
 export type MergeTableSummary = {
   database: string;

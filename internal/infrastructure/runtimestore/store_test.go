@@ -352,3 +352,58 @@ func TestInstall_バージョン付きの後処理に失敗したら何も残さ
 		t.Errorf("leftovers: %v", entries)
 	}
 }
+
+func TestInstall_互換性チェックに失敗したら何も残さず理由付きエラーを返す(t *testing.T) {
+	s, dir := newStore(t)
+	var checkedDir string
+	s.Check = func(_ context.Context, ref domain.RuntimeRef, d string) error {
+		checkedDir = d
+		return &domain.RuntimeIncompatibleError{
+			Runtime: ref,
+			Issues: []domain.CompatIssue{
+				{Kind: domain.CompatMissingLib, Binary: "bin/mysqld", Library: "libssl.so.1.1"},
+			},
+			Suggestion: domain.DefaultCompatSuggestion,
+		}
+	}
+
+	err := s.Install(ctx, mysql84, []string{archive(t)})
+	if !errors.Is(err, domain.ErrRuntimeIncompatible) {
+		t.Fatalf("error = %v, want ErrRuntimeIncompatible", err)
+	}
+	if !strings.Contains(err.Error(), "libssl.so.1.1") {
+		t.Errorf("error %q should contain libssl.so.1.1", err.Error())
+	}
+	if checkedDir == "" || !strings.HasPrefix(filepath.Base(checkedDir), ".staging-") {
+		t.Errorf("checkedDir = %q, want staging dir", checkedDir)
+	}
+	if ok, _ := s.Has(ctx, mysql84); ok {
+		t.Error("Has should be false after failed check")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "mysql")); len(entries) != 0 {
+		t.Errorf("leftovers: %v", entries)
+	}
+}
+
+func TestInstall_後処理が互換性エラーを返したら補完して何も残さない(t *testing.T) {
+	s, dir := newStore(t)
+	s.Fixups = map[domain.Engine]func(string) error{
+		domain.MySQL: func(string) error {
+			return &domain.RuntimeIncompatibleError{
+				Issues: []domain.CompatIssue{{Kind: domain.CompatMissingLib, Library: "libaio.so.1"}},
+			}
+		},
+	}
+
+	err := s.Install(ctx, mysql84, []string{archive(t)})
+	var incompat *domain.RuntimeIncompatibleError
+	if !errors.As(err, &incompat) {
+		t.Fatalf("error = %v, want *RuntimeIncompatibleError", err)
+	}
+	if incompat.Runtime != mysql84 || incompat.Suggestion == "" {
+		t.Errorf("incompat not enriched: %+v", incompat)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "mysql")); len(entries) != 0 {
+		t.Errorf("leftovers: %v", entries)
+	}
+}

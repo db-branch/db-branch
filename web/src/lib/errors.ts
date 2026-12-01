@@ -61,6 +61,7 @@ export const ERROR_CODES: Record<string, string> = {
   rate_limited: "Too many requests. Wait a moment and try again.",
   restore_failed: "The restore failed.",
   rollout_running: "Another update rollout is already running.",
+  runtime_incompatible: "This engine build cannot run on the host.",
   runtime_not_installed: "The engine version is not installed on this node.",
   runtime_unavailable: "The engine version is unavailable.",
   schema_no_primary_key: "A changed table has no primary key or NOT NULL unique constraint.",
@@ -97,7 +98,7 @@ export type FormattedError = { text: string; detail?: string };
  * codes and generic errors fall back to a generic Japanese sentence with the
  * original message in small text.
  */
-const DETAIL_IN_JA = new Set(["query_failed", "forbidden", "quota_exceeded", "conflict", "invalid_request"]);
+const DETAIL_IN_JA = new Set(["query_failed", "forbidden", "quota_exceeded", "conflict", "invalid_request", "runtime_incompatible"]);
 
 export function formatError(err: unknown): FormattedError | null {
   if (err === null || err === undefined || err === "") return null;

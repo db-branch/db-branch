@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -41,24 +42,47 @@ func (c *clusterRuntime) runtimeLoop(ctx context.Context, rt runtime.Service, op
 			}
 		}
 	}
+	var failMu sync.Mutex
+	permanentFail := map[domain.RuntimeRef]bool{}
 	for {
-		missing, err := rt.Missing(ctx, c.store.Runtimes())
+		desired := c.store.Runtimes()
+		desiredSet := map[domain.RuntimeRef]bool{}
+		for _, r := range desired {
+			desiredSet[r] = true
+		}
+		failMu.Lock()
+		for r := range permanentFail {
+			if !desiredSet[r] {
+				delete(permanentFail, r)
+			}
+		}
+		failMu.Unlock()
+
+		missing, err := rt.Missing(ctx, desired)
 		if err != nil {
 			log.Warn("checking runtimes", "err", err)
 		}
 		for _, ref := range missing {
-			if installingHere(ops, c.self.Node, ref) {
+			failMu.Lock()
+			skip := permanentFail[ref]
+			failMu.Unlock()
+			if skip || installingHere(ops, c.self.Node, ref) {
 				continue
 			}
-			_, err := ops.Start("runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
-				func(ctx context.Context, report func(string)) error {
+			_, err := ops.StartResult("runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
+				func(ctx context.Context, report func(string)) (any, error) {
 					report("downloading")
 					err := rt.Install(ctx, ref)
 					c.beatNow()
 					if errors.Is(err, domain.ErrRuntimeInstalled) {
-						return nil
+						return domain.NewRuntimeInstallResult(ref, c.self.Node, nil), nil
 					}
-					return err
+					if errors.Is(err, domain.ErrRuntimeIncompatible) || errors.Is(err, domain.ErrRuntimeNotFound) || errors.Is(err, domain.ErrUnsupportedDistro) {
+						failMu.Lock()
+						permanentFail[ref] = true
+						failMu.Unlock()
+					}
+					return domain.NewRuntimeInstallResult(ref, c.self.Node, err), err
 				})
 			if err != nil {
 				log.Warn("starting runtime install", "runtime", ref.String(), "err", err)

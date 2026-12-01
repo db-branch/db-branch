@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/db-branch/db-branch/internal/domain"
 )
 
 // SystemLibDirs returns where Debian/Ubuntu install shared libraries for arch.
@@ -41,7 +43,14 @@ func FixLibaio(runtimeDir string, libDirs []string) error {
 		}
 		return os.Symlink(t64, filepath.Join(private, "libaio.so.1"))
 	}
-	return fmt.Errorf("libaio not found in %v: install libaio1t64 (or libaio1 on older releases)", libDirs)
+	return &domain.RuntimeIncompatibleError{
+		Issues: []domain.CompatIssue{{
+			Kind:    domain.CompatMissingLib,
+			Library: "libaio.so.1",
+			Hint:    fmt.Sprintf("not found in %v; install libaio1t64 (or libaio1 on older releases)", libDirs),
+		}},
+		Suggestion: domain.DefaultCompatSuggestion,
+	}
 }
 
 func exists(path string) bool {
@@ -74,7 +83,14 @@ func FixNcurses(runtimeDir string, needed, libDirs []string) error {
 			}
 		}
 		if target == "" {
-			return fmt.Errorf("%s not found in %v (needed as %s): install libncurses6", next, libDirs, lib)
+			return &domain.RuntimeIncompatibleError{
+				Issues: []domain.CompatIssue{{
+					Kind:    domain.CompatMissingLib,
+					Library: lib,
+					Hint:    fmt.Sprintf("%s not found in %v; install libncurses6", next, libDirs),
+				}},
+				Suggestion: domain.DefaultCompatSuggestion,
+			}
 		}
 		if err := os.MkdirAll(private, 0o755); err != nil {
 			return err

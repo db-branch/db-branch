@@ -107,6 +107,7 @@ func Testユースケースのエラーを決まったコードに対応させ�
 		{domain.ErrConflict, 409, "conflict"},
 		{domain.ErrRuntimeNotInstalled, 404, "runtime_not_installed"},
 		{domain.ErrRuntimeNotFound, 422, "runtime_unavailable"},
+		{domain.ErrRuntimeIncompatible, 422, "runtime_incompatible"},
 		{domain.ErrRuntimeInstalled, 409, "already_exists"},
 		{domain.ErrInvalidTTL, 400, "invalid_request"},
 		{auth.ErrInvalidCredentials, 401, "invalid_credentials"},
@@ -290,5 +291,26 @@ func TestHTTPAPI_500エラー応答に内部エラー文字列を含めずログ
 	}
 	if !strings.Contains(logs.String(), "dataset busy") || !strings.Contains(logs.String(), "permission denied") {
 		t.Errorf("internal errors must be logged: %s", logs.String())
+	}
+}
+
+func TestRuntimeIncompatibleError_422と構造化詳細を返す(t *testing.T) {
+	f := newFixture(t)
+	f.branches.fail = &domain.RuntimeIncompatibleError{
+		Runtime: domain.RuntimeRef{Engine: domain.MySQL, Version: "5.7.20"},
+		Distro:  "ubuntu-24.04",
+		Issues: []domain.CompatIssue{
+			{Kind: domain.CompatGLIBC, Binary: "bin/mysqld", Library: "libc.so.6", Required: "2.28", Host: "2.27"},
+		},
+		Suggestion: domain.DefaultCompatSuggestion,
+	}
+	resp, body := f.do(t, "DELETE", "/v1/bases/prod", nil)
+	if resp.StatusCode != 422 || errCode(body) != "runtime_incompatible" {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	errMap := body["error"].(map[string]any)
+	details, ok := errMap["details"].(map[string]any)
+	if !ok || details["distro"] != "ubuntu-24.04" {
+		t.Errorf("details = %v", errMap["details"])
 	}
 }

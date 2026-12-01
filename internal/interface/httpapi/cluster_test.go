@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -520,12 +521,12 @@ var v10 = domain.RuntimeRef{Engine: domain.MySQL, Version: "1.0"}
 func Testクラスタではノード指定なしのインストールを全ノードに広げる(t *testing.T) {
 	f, c := remoteFixture(t)
 	resp, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
-	if resp.StatusCode != 202 || len(c.added) != 1 || c.added[0] != "mysql@1.0" {
-		t.Fatalf("%d %v added %v", resp.StatusCode, body, c.added)
+	if resp.StatusCode != 202 {
+		t.Fatalf("%d %v", resp.StatusCode, body)
 	}
 	op := waitOp(t, f, body["id"].(string))
-	if op["state"] != "succeeded" || len(f.runtimes.installed) != 1 || f.runtimes.installed[0] != v10 {
-		t.Errorf("op %v installed %v", op, f.runtimes.installed)
+	if op["state"] != "succeeded" || len(f.runtimes.installed) != 1 || f.runtimes.installed[0] != v10 || len(c.added) != 1 || c.added[0] != "mysql@1.0" {
+		t.Errorf("op %v installed %v added %v", op, f.runtimes.installed, c.added)
 	}
 	f.runtimes.installErr = domain.ErrRuntimeInstalled
 	_, body = f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
@@ -1054,4 +1055,346 @@ func TestCreateBranch_プール残量不足は507_ユーザー上限は429(t *te
 			t.Errorf("%v: %d %v", tc.err, resp.StatusCode, body)
 		}
 	}
+}
+
+func Testランタイム導入_単一ノードで互換性が合わなければ構造化結果付きで失敗する(t *testing.T) {
+	f := newFixture(t)
+	f.runtimes.installErr = &domain.RuntimeIncompatibleError{
+		Runtime: domain.RuntimeRef{Engine: domain.MySQL, Version: "5.7.20"},
+		Distro:  "ubuntu-24.04",
+		Issues: []domain.CompatIssue{
+			{Kind: domain.CompatMissingLib, Binary: "bin/mysqld", Library: "libssl.so.1.1", Hint: "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer."},
+		},
+		Suggestion: domain.DefaultCompatSuggestion,
+	}
+	resp, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@5.7.20"})
+	if resp.StatusCode != 202 {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	op := waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" {
+		t.Fatalf("op state = %v, want failed", op)
+	}
+	if errStr, _ := op["error"].(string); !strings.Contains(errStr, "libssl.so.1.1") {
+		t.Errorf("op error = %q", errStr)
+	}
+	res, ok := op["result"].(map[string]any)
+	if !ok || res["code"] != "runtime_incompatible" || res["status"] != "failed" {
+		t.Fatalf("op result = %v", op["result"])
+	}
+	issues, _ := res["issues"].([]any)
+	if len(issues) != 1 {
+		t.Errorf("issues = %v", res["issues"])
+	}
+}
+
+func Testランタイム導入_クラスタで1ノードでも合わなければノード名と理由を返し取り消す(t *testing.T) {
+	f := newFixture(t)
+	f.runtimes.removeErr = nil
+	c := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode:   "cluster",
+			Leader: "node1",
+			Nodes: []httpapi.NodeStatus{
+				{Name: "node1"},
+				{Name: "n2"},
+				{Name: "n3", Down: true},
+			},
+		},
+	}
+	f.srv.Cluster = c
+	// Override Forward to simulate n2 failing ELF check during POST /v1/runtimes?node=n2.
+	f.srv.Cluster = &clusterInstallFake{
+		fakeCluster: c,
+		nodeOps: map[string]map[string]any{
+			"n2": {
+				"id":    "op_n2",
+				"state": "failed",
+				"error": "mysql@1.0 (n2, ubuntu-24.04) cannot run on this host: bin/mysqld requires GLIBC_2.40 or newer, but this host provides 2.39",
+				"result": map[string]any{
+					"runtime": "mysql@1.0",
+					"status":  "failed",
+					"code":    "runtime_incompatible",
+					"error":   "mysql@1.0 (n2, ubuntu-24.04) cannot run on this host: bin/mysqld requires GLIBC_2.40 or newer, but this host provides 2.39",
+					"issues": []any{
+						map[string]any{"kind": "glibc", "binary": "bin/mysqld", "library": "libc.so.6", "required": "2.40", "host": "2.39"},
+					},
+					"nodes": []any{
+						map[string]any{
+							"node":   "n2",
+							"distro": "ubuntu-24.04",
+							"code":   "runtime_incompatible",
+							"error":  "mysql@1.0 (n2, ubuntu-24.04) cannot run on this host: bin/mysqld requires GLIBC_2.40 or newer, but this host provides 2.39",
+						},
+					},
+					"suggestion": domain.DefaultCompatSuggestion,
+				},
+			},
+		},
+	}
+
+	resp, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	if resp.StatusCode != 202 {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	op := waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" {
+		t.Fatalf("op = %v, want failed", op)
+	}
+	errStr, _ := op["error"].(string)
+	if !strings.Contains(errStr, "n2") || !strings.Contains(errStr, "GLIBC_2.40") {
+		t.Errorf("op error %q should name n2 and GLIBC_2.40", errStr)
+	}
+	if len(c.added) != 0 {
+		t.Errorf("expected AddRuntime not to be recorded on failure, got %v", c.added)
+	}
+	if len(f.runtimes.removed) != 1 || f.runtimes.removed[0] != v10 {
+		t.Errorf("expected local cleanup remove of mysql@1.0, got %v", f.runtimes.removed)
+	}
+	res := op["result"].(map[string]any)
+	nodes := res["nodes"].([]any)
+	if len(nodes) != 1 || nodes[0].(map[string]any)["node"] != "n2" {
+		t.Errorf("result nodes = %v", res["nodes"])
+	}
+}
+
+type clusterInstallFake struct {
+	*fakeCluster
+	mu      sync.Mutex
+	nodeOps map[string]map[string]any
+	nodeSeq map[string][]map[string]any
+	polls   map[string]int
+}
+
+func (c *clusterInstallFake) Forward(node string) (http.Handler, error) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		c.forwarded = append(c.forwarded, fmt.Sprintf("%s %s %s", node, r.Method, r.URL.RequestURI()))
+		op := c.nodeOps[node]
+		if seq := c.nodeSeq[node]; len(seq) > 0 {
+			idx := c.polls[node]
+			if idx >= len(seq) {
+				idx = len(seq) - 1
+			}
+			op = seq[idx]
+		}
+		c.mu.Unlock()
+		if r.Method == "POST" && r.URL.Path == "/v1/runtimes" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"id":%q}`, op["id"])
+			return
+		}
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/operations/") {
+			c.mu.Lock()
+			if seq := c.nodeSeq[node]; len(seq) > 0 {
+				idx := c.polls[node]
+				if idx >= len(seq) {
+					idx = len(seq) - 1
+				}
+				op = seq[idx]
+				c.polls[node]++
+			}
+			c.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(op)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), nil
+}
+
+func Testランタイム導入_クラスタでノード指定とピア成功失敗とロールバックを扱う(t *testing.T) {
+	f := newFixture(t)
+	f.runtimes.removeErr = nil
+	oldPoll := httpapi.PeerInstallPoll
+	oldWait := httpapi.ForwardWait
+	httpapi.PeerInstallPoll = time.Millisecond
+	httpapi.ForwardWait = 10 * time.Millisecond
+	t.Cleanup(func() {
+		httpapi.PeerInstallPoll = oldPoll
+		httpapi.ForwardWait = oldWait
+	})
+
+	c := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode:   "cluster",
+			Leader: "node1",
+			Nodes:  []httpapi.NodeStatus{{Name: "node1"}, {Name: "n2"}, {Name: "n3"}},
+		},
+	}
+	// n2 succeeds after running -> succeeded; n3 returns already_installed; local fails with incompatible -> rolls back n2 (not n3).
+	cf := &clusterInstallFake{
+		fakeCluster: c,
+		polls: map[string]int{},
+		nodeSeq: map[string][]map[string]any{
+			"n2": {
+				{"id": "op_n2", "state": "running"},
+				{"id": "op_n2", "state": "succeeded", "result": map[string]any{"runtime": "mysql@1.0", "status": "installed"}},
+			},
+			"n3": {
+				{"id": "op_n3", "state": "succeeded", "result": map[string]any{"runtime": "mysql@1.0", "status": "already_installed"}},
+			},
+		},
+	}
+	f.srv.Cluster = cf
+	f.runtimes.installErr = &domain.RuntimeIncompatibleError{
+		Runtime: v10,
+		Distro:  "ubuntu-24.04",
+		Issues:  []domain.CompatIssue{{Kind: domain.CompatGLIBC, Binary: "bin/mysqld", Required: "2.40", Host: "2.39"}},
+	}
+	_, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	op := waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" || !strings.Contains(op["error"].(string), "node1") {
+		t.Fatalf("op = %v", op)
+	}
+	joined := strings.Join(c.forwarded, "\n")
+	if !strings.Contains(joined, "n2 DELETE /v1/runtimes/mysql/1.0?node=n2") {
+		t.Errorf("expected n2 rollback delete, forwarded:\n%s", joined)
+	}
+	if strings.Contains(joined, "n3 DELETE") {
+		t.Errorf("n3 was already_installed and must not be deleted, forwarded:\n%s", joined)
+	}
+
+	// ?node=node1 runs locally and treats ErrRuntimeInstalled as already_installed in cluster mode.
+	f.runtimes.installErr = domain.ErrRuntimeInstalled
+	_, body = f.do(t, "POST", "/v1/runtimes?node=node1", map[string]any{"runtime": "mysql@1.0"})
+	op = waitOp(t, f, body["id"].(string))
+	if op["state"] != "succeeded" || op["result"].(map[string]any)["status"] != "already_installed" {
+		t.Errorf("local already_installed op = %v", op)
+	}
+
+	// ?node=n2 forwards to n2.
+	c.forwarded = nil
+	f.do(t, "POST", "/v1/runtimes?node=n2", map[string]any{"runtime": "mysql@1.0"})
+	if len(c.forwarded) != 1 || !strings.HasPrefix(c.forwarded[0], "n2 POST /v1/runtimes?node=n2") {
+		t.Errorf("forward = %v", c.forwarded)
+	}
+
+	// All nodes succeed -> op succeeds.
+	f.runtimes.installErr = nil
+	cf.polls = map[string]int{}
+	_, body = f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	if op = waitOp(t, f, body["id"].(string)); op["state"] != "succeeded" {
+		t.Errorf("all succeed op = %v", op)
+	}
+}
+
+func Testランタイム導入_ピアの同期エラーや汎用エラーもノード名付きで返す(t *testing.T) {
+	f := newFixture(t)
+	c := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode:   "cluster",
+			Leader: "node1",
+			Nodes:  []httpapi.NodeStatus{{Name: "node1"}, {Name: "n2"}, {Name: "n3"}},
+		},
+		replies:   map[string]int{"n2": http.StatusUnprocessableEntity, "n3": http.StatusBadGateway},
+		replyBody: `{"error":{"code":"runtime_unavailable","message":"not offered for arm64"}}`,
+	}
+	f.srv.Cluster = c
+	f.runtimes.installErr = errors.New("disk full")
+
+	_, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	op := waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" {
+		t.Fatalf("op = %v", op)
+	}
+	errStr, _ := op["error"].(string)
+	for _, want := range []string{"node1: disk full", "n2: not offered for arm64"} {
+		if !strings.Contains(errStr, want) {
+			t.Errorf("error %q missing %q", errStr, want)
+		}
+	}
+}
+
+func Testランタイム導入_ピア応答異常やAddRuntime失敗時もロールバックしエラーを返す(t *testing.T) {
+	f := newFixture(t)
+	f.runtimes.removeErr = nil
+
+	// 1. AddRuntime fails after local + peer succeed -> rolls back local & peer.
+	c := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode:   "cluster",
+			Leader: "node1",
+			Nodes:  []httpapi.NodeStatus{{Name: "node1"}, {Name: "n2"}},
+		},
+	}
+	cf := &clusterInstallFake{
+		fakeCluster: c,
+		nodeOps: map[string]map[string]any{
+			"n2": {"id": "op_n2", "state": "succeeded"},
+		},
+	}
+	// Wrap AddRuntime failure: allow Status() to succeed, fail AddRuntime().
+	addErrCluster := &addRuntimeErrCluster{clusterInstallFake: cf, addErr: errors.New("raft write failed")}
+	f.srv.Cluster = addErrCluster
+	_, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	op := waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" || !strings.Contains(op["error"].(string), "raft write failed") {
+		t.Fatalf("AddRuntime fail op = %v", op)
+	}
+	if len(f.runtimes.removed) != 1 {
+		t.Errorf("expected local rollback remove, got %v", f.runtimes.removed)
+	}
+	if !strings.Contains(strings.Join(c.forwarded, "\n"), "n2 DELETE /v1/runtimes/mysql/1.0?node=n2") {
+		t.Errorf("expected n2 rollback delete, got %v", c.forwarded)
+	}
+
+	// 2. Peer returns invalid POST JSON, HTTP 500 on poll, or invalid GET JSON -> all fail cleanly.
+	f.srv.Cluster = &rawPeerCluster{
+		fakeCluster: &fakeCluster{status: httpapi.ClusterStatus{
+			Mode: "cluster", Leader: "node1",
+			Nodes: []httpapi.NodeStatus{{Name: "node1"}, {Name: "badpost"}, {Name: "badpoll"}, {Name: "badjson"}},
+		}},
+	}
+	_, body = f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@1.0"})
+	op = waitOp(t, f, body["id"].(string))
+	if op["state"] != "failed" {
+		t.Fatalf("expected failed op, got %v", op)
+	}
+	errStr := op["error"].(string)
+	for _, want := range []string{"badpost", "badpoll", "badjson"} {
+		if !strings.Contains(errStr, want) {
+			t.Errorf("error %q missing peer %q", errStr, want)
+		}
+	}
+}
+
+type addRuntimeErrCluster struct {
+	*clusterInstallFake
+	addErr error
+}
+
+func (c *addRuntimeErrCluster) AddRuntime(context.Context, domain.RuntimeRef) error {
+	return c.addErr
+}
+
+type rawPeerCluster struct {
+	*fakeCluster
+}
+
+func (c *rawPeerCluster) Forward(node string) (http.Handler, error) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/v1/runtimes" {
+			w.WriteHeader(http.StatusAccepted)
+			if node == "badpost" {
+				_, _ = w.Write([]byte(`{not json`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"op_x"}`))
+			return
+		}
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/operations/") {
+			if node == "badpoll" {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":"internal","message":"poll boom"}}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"op_x"}`)) // empty state
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), nil
 }

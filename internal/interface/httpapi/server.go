@@ -603,7 +603,15 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]any{"error": map[string]any{"code": code, "message": message}})
+	writeErrorDetails(w, status, code, message, nil)
+}
+
+func writeErrorDetails(w http.ResponseWriter, status int, code, message string, details any) {
+	errObj := map[string]any{"code": code, "message": message}
+	if details != nil {
+		errObj["details"] = details
+	}
+	writeJSON(w, status, map[string]any{"error": errObj})
 }
 
 // fail maps a use case error onto the error envelope.
@@ -611,6 +619,7 @@ func fail(w http.ResponseWriter, err error) {
 	var rl *auth.RateLimitedError
 	var erl *ext.RateLimitedError
 	var tm *tooManyCreations
+	var incompat *domain.RuntimeIncompatibleError
 	switch {
 	case errors.As(err, &tm):
 		w.Header().Set("Retry-After", strconv.Itoa(int(tm.retryAfter.Seconds())+1))
@@ -656,6 +665,10 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "runtime_not_installed", err.Error())
 	case errors.Is(err, domain.ErrRuntimeNotFound):
 		writeError(w, http.StatusUnprocessableEntity, "runtime_unavailable", err.Error())
+	case errors.As(err, &incompat):
+		writeErrorDetails(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error(), incompat)
+	case errors.Is(err, domain.ErrRuntimeIncompatible):
+		writeError(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error())
 	case errors.Is(err, domain.ErrRuntimeInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),

@@ -175,6 +175,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	if cl != nil {
 		cl.system = system.Get
 		node = cl.self.Node
+		a.nodeName = node
 		srv.Node, ops.Node = node, node
 		// Every change, wherever it was made, reaches this node's subscribers
 		// through the replicated store.
