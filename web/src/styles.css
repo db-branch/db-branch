@@ -389,6 +389,11 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; margin: 0
 .engine-group { margin-bottom: 18px; }
 .engine-group h3 { font-size: 13px; margin: 0 0 8px; }
 .engine-choice { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.engine-choice-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.engine-incompat { opacity: 0.72; }
+.engine-filters { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.engine-filters input[type="search"] { width: 100%; }
+.engine-filters .segmented { flex-wrap: wrap; }
 /* Portal: the user page */
 .portal { min-height: 100%; }
 .portal-head { display: flex; align-items: center; gap: 14px; padding: 14px 24px; border-bottom: 1px solid var(--line); }

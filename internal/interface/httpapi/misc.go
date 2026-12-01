@@ -47,18 +47,112 @@ func (s *Server) listRuntimes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items(runtimeViews(refs)))
 }
 
-func (s *Server) availableRuntimes(w http.ResponseWriter, _ *http.Request) {
-	var refs []domain.RuntimeRef
-	for _, e := range domain.DefaultRuntimes.Engines() {
-		refs = append(refs, s.Runtimes.Available(e)...)
+type availableRuntimesResponse struct {
+	Items          []domain.AvailableRuntime `json:"items"`
+	NextCursor     *string                   `json:"next_cursor"`
+	Warnings       []string                  `json:"warnings,omitempty"`
+	UpstreamErrors []domain.UpstreamError    `json:"upstream_errors,omitempty"`
+}
+
+func clusterPlatforms(st ClusterStatus) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range st.Nodes {
+		if n.Down || n.System.Arch == "" {
+			continue
+		}
+		p := domain.Platform(n.System.Arch, n.System.Distro)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
 	}
-	writeJSON(w, http.StatusOK, items(runtimeViews(refs)))
+	return out
+}
+
+func artifactPlatformKey(reqPlatform string, arts []domain.Artifact) string {
+	if len(arts) > 0 && arts[0].Arch != "" {
+		return arts[0].Arch
+	}
+	return reqPlatform
+}
+
+func matchSeriesFilter(version, series string) bool {
+	if series == "" || version == series {
+		return true
+	}
+	return strings.HasPrefix(version, series+".")
+}
+
+func (s *Server) availableRuntimes(w http.ResponseWriter, r *http.Request) {
+	node := r.URL.Query().Get("node")
+	if node != "" && s.forward(w, r, node) {
+		return
+	}
+	var platforms []string
+	if s.Cluster != nil && node == "" {
+		if st, err := s.Cluster.Status(r.Context()); err == nil {
+			if st.Leader != "" && st.Leader != s.Node && s.forward(w, r, st.Leader) {
+				return
+			}
+			platforms = clusterPlatforms(st)
+		}
+	}
+	engine := domain.Engine(r.URL.Query().Get("engine"))
+	series := r.URL.Query().Get("series")
+	if rr, ok := s.Runtimes.(RuntimeResolver); ok {
+		rep := rr.AvailableReport(r.Context(), engine, series, platforms)
+		if rep.Items == nil {
+			rep.Items = []domain.AvailableRuntime{}
+		}
+		writeJSON(w, http.StatusOK, availableRuntimesResponse{
+			Items:          rep.Items,
+			Warnings:       rep.Warnings,
+			UpstreamErrors: rep.UpstreamErrors,
+		})
+		return
+	}
+	engines := domain.DefaultRuntimes.Engines()
+	if engine != "" {
+		engines = []domain.Engine{engine}
+	}
+	var refs []domain.RuntimeRef
+	for _, e := range engines {
+		for _, ref := range s.Runtimes.Available(e) {
+			if matchSeriesFilter(ref.Version, series) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	itemsList := make([]domain.AvailableRuntime, 0, len(refs))
+	for _, ref := range refs {
+		itemsList = append(itemsList, domain.AvailableRuntime{
+			Runtime:    ref.String(),
+			Engine:     string(ref.Engine),
+			Version:    ref.Version,
+			Compatible: true,
+		})
+	}
+	writeJSON(w, http.StatusOK, availableRuntimesResponse{Items: itemsList})
 }
 
 func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
 	node := r.URL.Query().Get("node")
 	if node != "" && s.forward(w, r, node) {
 		return
+	}
+	var clusterStatus ClusterStatus
+	clusterWide := s.Cluster != nil && node == ""
+	if clusterWide {
+		st, err := s.Cluster.Status(r.Context())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if st.Leader != "" && st.Leader != s.Node && s.forward(w, r, st.Leader) {
+			return
+		}
+		clusterStatus = st
 	}
 	var in struct {
 		Runtime string `json:"runtime"`
@@ -73,9 +167,15 @@ func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	// In a cluster an engine is always installed everywhere unless a specific
 	// node target is requested (e.g. forwarded by installEverywhere).
-	if s.Cluster != nil && node == "" {
-		s.installEverywhere(w, r, ref)
+	if clusterWide {
+		s.installEverywhere(w, r, ref, clusterStatus)
 		return
+	}
+	if rr, ok := s.Runtimes.(RuntimeResolver); ok {
+		if _, err := rr.Resolve(r.Context(), ref, ""); err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	s.acceptedResult(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
 		func(ctx context.Context, report func(string)) (any, error) {
@@ -106,19 +206,42 @@ var PeerInstallPoll = 100 * time.Millisecond
 // before recording ref in the cluster store (so runtimeLoop never races with
 // pre-install checks and down/joining nodes get it once verified). If any node
 // is incompatible or fails, newly installed copies are rolled back.
-func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref domain.RuntimeRef) {
-	offered := false
-	for _, a := range s.Runtimes.Available(ref.Engine) {
-		offered = offered || a == ref
-	}
-	if !offered {
-		fail(w, fmt.Errorf("%s: %w", ref, domain.ErrRuntimeNotFound))
-		return
-	}
-	st, err := s.Cluster.Status(r.Context())
-	if err != nil {
-		fail(w, err)
-		return
+func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref domain.RuntimeRef, st ClusterStatus) {
+	if rr, ok := s.Runtimes.(RuntimeResolver); ok {
+		platforms := clusterPlatforms(st)
+		if len(platforms) == 0 {
+			platforms = []string{""}
+		}
+		resolved := make(map[string][]domain.Artifact, len(platforms))
+		for _, p := range platforms {
+			arts, err := rr.Resolve(r.Context(), ref, p)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			key := artifactPlatformKey(p, arts)
+			if key != "" && len(arts) > 0 {
+				resolved[key] = arts
+			}
+		}
+		if cas, ok := s.Cluster.(ClusterArtifactStore); ok {
+			for key, arts := range resolved {
+				if err := cas.PutRuntimeArtifacts(r.Context(), ref, key, arts); err != nil && !errors.Is(err, domain.ErrClusterUpgrading) {
+					_ = cas.DeleteRuntimeArtifacts(r.Context(), ref)
+					fail(w, err)
+					return
+				}
+			}
+		}
+	} else {
+		offered := false
+		for _, a := range s.Runtimes.Available(ref.Engine) {
+			offered = offered || a == ref
+		}
+		if !offered {
+			fail(w, fmt.Errorf("%s: %w", ref, domain.ErrRuntimeNotFound))
+			return
+		}
 	}
 	var peers []string
 	for _, n := range st.Nodes {
@@ -178,6 +301,9 @@ func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref d
 			}
 
 			rollbackInstalled := func() {
+				if cas, ok := s.Cluster.(ClusterArtifactStore); ok {
+					_ = cas.DeleteRuntimeArtifacts(ctx, ref)
+				}
 				if localInstalled {
 					_ = s.Runtimes.Remove(ctx, ref)
 					s.runtimesChanged()

@@ -525,6 +525,44 @@ func TestStore_全ノードに入れるランタイムを記録する(t *testing
 	}
 }
 
+func TestStore_解決済みランタイムアーティファクトを保存しプラットフォーム優先とarchフォールバックで引く(t *testing.T) {
+	c := newCluster(t, 1)
+	l := c.leader(t)
+	pg185 := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.5"}
+	my8039 := domain.RuntimeRef{Engine: domain.MySQL, Version: "8.0.39"}
+	pgArts := []domain.Artifact{{URL: "https://apt.postgresql.org/pg185.deb", SHA256: "aa", Size: 10, Ref: pg185, Arch: "amd64"}}
+	myArts := []domain.Artifact{{URL: "https://dev.mysql.com/my8039.tar.xz", SHA256: "bb", Size: 20, Ref: my8039, Arch: "amd64"}}
+
+	if err := l.PutRuntimeArtifacts(ctx, pg185, "amd64/ubuntu-24.04", pgArts); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.PutRuntimeArtifacts(ctx, my8039, "amd64", myArts); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := l.RuntimeArtifacts(pg185, "amd64/ubuntu-24.04"); !ok || len(got) != 1 || got[0].URL != pgArts[0].URL {
+		t.Fatalf("exact platform = %v, %v", got, ok)
+	}
+	if _, ok := l.RuntimeArtifacts(pg185, "amd64/debian-12"); ok {
+		t.Fatal("different distro should not match distro-specific postgres entry")
+	}
+	if got, ok := l.RuntimeArtifacts(my8039, "amd64/ubuntu-24.04"); !ok || len(got) != 1 || got[0].URL != myArts[0].URL {
+		t.Fatalf("arch fallback = %v, %v", got, ok)
+	}
+	if err := l.DeleteRuntimeArtifacts(ctx, pg185); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := l.RuntimeArtifacts(pg185, "amd64/ubuntu-24.04"); ok {
+		t.Fatal("after DeleteRuntimeArtifacts, still present")
+	}
+
+	// Older cluster member blocks PutRuntimeArtifacts with ErrClusterUpgrading.
+	_ = l.PutNode(ctx, domain.Node{Name: "old", Protocol: domain.ProtocolPHCPassword})
+	if err := l.PutRuntimeArtifacts(ctx, my8039, "arm64", myArts); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("old member present: got %v, want ErrClusterUpgrading", err)
+	}
+}
+
 func TestStore_ルーティング用ユーザーを記録する(t *testing.T) {
 	c := newCluster(t, 1)
 	l := c.leader(t)

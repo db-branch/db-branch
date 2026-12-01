@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -533,6 +534,35 @@ func (s *Store) AddRuntime(ctx context.Context, ref domain.RuntimeRef) error {
 // RemoveRuntime stops asking nodes to install ref.
 func (s *Store) RemoveRuntime(ctx context.Context, ref domain.RuntimeRef) error {
 	return s.Apply(ctx, RemoveRuntime(ref))
+}
+
+// PutRuntimeArtifacts records the resolved upstream artifacts for ref on platform.
+func (s *Store) PutRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef, platform string, artifacts []domain.Artifact) error {
+	return s.Apply(ctx, PutRuntimeArtifacts(ref, platform, artifacts))
+}
+
+// DeleteRuntimeArtifacts removes all resolved artifact entries for ref.
+func (s *Store) DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef) error {
+	return s.Apply(ctx, DeleteRuntimeArtifacts(ref))
+}
+
+// RuntimeArtifacts returns a copy of the cluster-recorded artifacts for ref on
+// platform, falling back to the bare architecture key when no distro-specific
+// entry exists.
+func (s *Store) RuntimeArtifacts(ref domain.RuntimeRef, platform string) ([]domain.Artifact, bool) {
+	byPlatform := s.fsm.State().RuntimeArtifacts[ref.String()]
+	if len(byPlatform) == 0 {
+		return nil, false
+	}
+	if arts := byPlatform[platform]; len(arts) > 0 {
+		return append([]domain.Artifact(nil), arts...), true
+	}
+	if arch, _, ok := strings.Cut(platform, "/"); ok {
+		if arts := byPlatform[arch]; len(arts) > 0 {
+			return append([]domain.Artifact(nil), arts...), true
+		}
+	}
+	return nil, false
 }
 
 // Runtimes returns the runtimes every node should have, sorted.

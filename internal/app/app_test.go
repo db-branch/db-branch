@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/db-branch/db-branch/internal/app"
+	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/infrastructure/artifact"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
 )
@@ -122,5 +123,25 @@ func TestNew_アーティファクト取得クライアントはDefaultClientで
 	}
 	if hc.Timeout <= 0 || hc.Transport == nil {
 		t.Fatalf("artifact HTTP client missing timeout or transport: Timeout=%v Transport=%v", hc.Timeout, hc.Transport)
+	}
+}
+
+func TestNew_ContextualCatalogと上流クライアントを組む(t *testing.T) {
+	a, err := app.New(cfg(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, ok := a.Runtimes.Catalog.(domain.ContextualCatalog)
+	if !ok {
+		t.Fatalf("a.Runtimes.Catalog = %T, want domain.ContextualCatalog", a.Runtimes.Catalog)
+	}
+	if a.Upstream == nil || a.Upstream.PGDG == nil || a.Upstream.MySQL == nil || a.Upstream.HostGLIBC == nil {
+		t.Fatalf("Upstream not wired: %+v", a.Upstream)
+	}
+	if len(a.Upstream.PGDG.SupportedMajors) == 0 {
+		t.Fatalf("PGDG.SupportedMajors is empty")
+	}
+	if arts, err := cc.Lookup(domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, "amd64"); err != nil || len(arts) == 0 {
+		t.Fatalf("offline embedded lookup = %v, %v", arts, err)
 	}
 }

@@ -32,6 +32,9 @@ type State struct {
 	Admin *auth.Credentials `json:"admin,omitempty"`
 	// Runtimes every node should have installed ("engine@version").
 	Runtimes map[string]bool `json:"runtimes,omitempty"`
+	// RuntimeArtifacts stores leader-resolved upstream artifacts by runtime
+	// ("engine@version") and platform ("arch/distro" or "arch").
+	RuntimeArtifacts map[string]map[string][]domain.Artifact `json:"runtime_artifacts,omitempty"`
 	// RouteUsers are the proxy users shared by every branch.
 	RouteUsers map[string]domain.RouteUser `json:"route_users,omitempty"`
 	// Modules every node should (or, once removed, should not) have.
@@ -107,6 +110,8 @@ type Command struct {
 	Anonymous domain.AnonymousLimits `json:"anonymous,omitzero"`
 	// BranchOwner is the payload of migrate_branch_owner.
 	BranchOwner *BranchOwner `json:"branch_owner,omitempty"`
+	// Artifacts is the payload of put_runtime_artifacts.
+	Artifacts []domain.Artifact `json:"artifacts,omitempty"`
 
 	raw []byte
 }
@@ -199,7 +204,11 @@ type BranchOwner struct {
 // "$argon2id$..." PHC strings instead of raw 32-byte keys; older nodes
 // cannot verify PHC strings, so writing PHC waits for protocol 32
 // everywhere (domain.ProtocolPHCPassword).
-const Protocol = domain.ProtocolPHCPassword
+//
+// 33: Runtime artifacts: leader-resolved upstream artifacts are stored in
+// RuntimeArtifacts per runtime and platform so every node fetches identical
+// verified archives (domain.ProtocolRuntimeArtifacts).
+const Protocol = domain.ProtocolRuntimeArtifacts
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -227,9 +236,11 @@ var opProtocol = map[string]int{
 	"revoke_session":       domain.ProtocolSessionRevocation,
 	"set_join_token":       domain.ProtocolJoinToken,
 	"consume_join_secret":  domain.ProtocolJoinToken,
-	"insert_user":          domain.ProtocolUsers,
-	"put_user":             domain.ProtocolUsers,
-	"delete_user":          domain.ProtocolUsers,
+	"insert_user":              domain.ProtocolUsers,
+	"put_user":                 domain.ProtocolUsers,
+	"delete_user":              domain.ProtocolUsers,
+	"put_runtime_artifacts":    domain.ProtocolRuntimeArtifacts,
+	"delete_runtime_artifacts": domain.ProtocolRuntimeArtifacts,
 }
 
 // Needs returns the protocol the command requires (0 for unknown commands).
@@ -361,6 +372,16 @@ func SetBaseAnonymous(base domain.Name, l domain.AnonymousLimits) Command {
 func AddRuntime(ref domain.RuntimeRef) Command { return Command{Op: "add_runtime", Name: ref.String()} }
 func RemoveRuntime(ref domain.RuntimeRef) Command {
 	return Command{Op: "remove_runtime", Name: ref.String()}
+}
+
+// PutRuntimeArtifacts records the resolved artifacts for ref on platform.
+func PutRuntimeArtifacts(ref domain.RuntimeRef, platform string, artifacts []domain.Artifact) Command {
+	return Command{Op: "put_runtime_artifacts", Name: ref.String(), Key: platform, Artifacts: artifacts}
+}
+
+// DeleteRuntimeArtifacts removes all resolved artifact entries for ref.
+func DeleteRuntimeArtifacts(ref domain.RuntimeRef) Command {
+	return Command{Op: "delete_runtime_artifacts", Name: ref.String()}
 }
 
 func PutSettings(scope string, v map[string]string) Command {
@@ -564,6 +585,10 @@ func (c Command) complete() bool {
 		return c.Name != "" && c.Expires > 0
 	case "consume_join_secret":
 		return c.Name != "" && c.At > 0
+	case "put_runtime_artifacts":
+		return c.Name != "" && c.Key != "" && len(c.Artifacts) > 0
+	case "delete_runtime_artifacts":
+		return c.Name != ""
 	}
 	return true
 }
@@ -709,6 +734,17 @@ func (f *FSM) apply(c Command) error {
 		s.Runtimes[c.Name] = true
 	case "remove_runtime":
 		delete(s.Runtimes, c.Name)
+		delete(s.RuntimeArtifacts, c.Name)
+	case "put_runtime_artifacts":
+		if s.RuntimeArtifacts == nil {
+			s.RuntimeArtifacts = map[string]map[string][]domain.Artifact{}
+		}
+		if s.RuntimeArtifacts[c.Name] == nil {
+			s.RuntimeArtifacts[c.Name] = map[string][]domain.Artifact{}
+		}
+		s.RuntimeArtifacts[c.Name][c.Key] = append([]domain.Artifact(nil), c.Artifacts...)
+	case "delete_runtime_artifacts":
+		delete(s.RuntimeArtifacts, c.Name)
 	case "add_replica":
 		b, ok := s.Bases[c.Replica.Base]
 		if !ok {
@@ -933,6 +969,16 @@ func (f *FSM) State() State {
 			out.Runtimes = map[string]bool{}
 		}
 		out.Runtimes[k] = v
+	}
+	for rt, byPlatform := range f.state.RuntimeArtifacts {
+		if out.RuntimeArtifacts == nil {
+			out.RuntimeArtifacts = map[string]map[string][]domain.Artifact{}
+		}
+		cp := make(map[string][]domain.Artifact, len(byPlatform))
+		for platform, arts := range byPlatform {
+			cp[platform] = append([]domain.Artifact(nil), arts...)
+		}
+		out.RuntimeArtifacts[rt] = cp
 	}
 	if f.state.Update != nil {
 		check := cloneCheck(*f.state.Update)

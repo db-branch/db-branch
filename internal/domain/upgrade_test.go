@@ -23,6 +23,11 @@ func TestCheckUpgradePath_許す道と断る道を見分ける(t *testing.T) {
 		want     string // "" = allowed, else a part of the message
 	}{
 		{"mysql@8.0.46", "mysql@8.4.13", ""},
+		{"mysql@8.4.13", "mysql@8.4.13.1", ""},
+		{"mysql@8.4.13.1", "mysql@8.4.13", "downgrade"},
+		{"mysql@8.4.13.2", "mysql@8.4.13.10", ""},
+		{"mysql@8.0.39", "mysql@8.0.46", ""},
+		{"postgres@18.2", "postgres@18.5", ""},
 		{"mysql@8.4.9", "mysql@8.4.13", ""},
 		{"mysql@8.4.13", "mysql@9.1.0", ""},
 		{"mysql@9.1.0", "mysql@9.2.0", ""},

@@ -272,3 +272,105 @@ func TestInstall_OSに合うプラットフォームでカタログを引く(t *
 		t.Errorf("Available asked for %v", got)
 	}
 }
+
+type fakeContextual struct {
+	fakeCatalog
+	resolveErr error
+	resolved   []string
+	report     domain.AvailableReport
+	gotSeries  string
+	gotPlats   []string
+}
+
+func (f *fakeContextual) ResolveRuntime(_ context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	f.resolved = append(f.resolved, ref.String()+"@"+platform)
+	if f.resolveErr != nil {
+		return nil, f.resolveErr
+	}
+	return f.Lookup(ref, platform)
+}
+
+func (f *fakeContextual) AvailableReport(_ context.Context, _ domain.Engine, series string, platforms []string) domain.AvailableReport {
+	f.gotSeries = series
+	f.gotPlats = append([]string(nil), platforms...)
+	return f.report
+}
+
+func TestResolve_ContextualCatalogを使ってInstallやArtifactPathを解決する(t *testing.T) {
+	svc, _, store := newService()
+	svc.Distro = "ubuntu-24.04"
+	cc := &fakeContextual{
+		fakeCatalog: fakeCatalog{arts: map[string]domain.Artifact{"postgres@18.5/amd64/ubuntu-24.04": art}},
+	}
+	svc.Catalog = cc
+	pg := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.5"}
+	if err := svc.Install(ctx, pg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.installed[pg]; !ok || len(cc.resolved) != 1 || cc.resolved[0] != "postgres@18.5@amd64/ubuntu-24.04" {
+		t.Fatalf("Install did not use ContextualCatalog.Resolve: %v", cc.resolved)
+	}
+	if _, err := svc.ArtifactPath(ctx, pg, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Resolve(ctx, pg, "amd64/ubuntu-24.04"); err != nil || len(got) != 1 {
+		t.Fatalf("Resolve = %v, %v", got, err)
+	}
+
+	// Plain catalog fallback + nil catalog error.
+	svcPlain, _, _ := newService()
+	if got, err := svcPlain.Resolve(ctx, mysql84, ""); err != nil || len(got) != 1 {
+		t.Fatalf("plain Resolve = %v, %v", got, err)
+	}
+	svcPlain.Catalog = nil
+	if _, err := svcPlain.Resolve(ctx, mysql84, "amd64"); !errors.Is(err, domain.ErrRuntimeNotFound) {
+		t.Fatalf("nil catalog Resolve = %v, want ErrRuntimeNotFound", err)
+	}
+}
+
+func TestAvailableReport_ContextualCatalogの有無に応じてレポートを返す(t *testing.T) {
+	svc, _, _ := newService()
+	svc.Distro = "ubuntu-24.04"
+	want := domain.AvailableReport{
+		Items:    []domain.AvailableRuntime{{Runtime: "postgres@18.5", Engine: "postgres", Version: "18.5", Compatible: true}},
+		Warnings: []string{"archive 404"},
+	}
+	cc := &fakeContextual{report: want}
+	svc.Catalog = cc
+	got := svc.AvailableReport(ctx, domain.Postgres, "18", nil)
+	if len(got.Items) != 1 || len(got.Warnings) != 1 || cc.gotSeries != "18" || len(cc.gotPlats) != 1 || cc.gotPlats[0] != "amd64/ubuntu-24.04" {
+		t.Fatalf("contextual AvailableReport = %+v (series=%q plats=%v)", got, cc.gotSeries, cc.gotPlats)
+	}
+
+	// Plain RuntimeCatalog fallback (empty engine returns both mysql & postgres).
+	svcPlain, _, _ := newService()
+	svcPlain.Catalog = plainListCatalog{}
+	rep := svcPlain.AvailableReport(ctx, "", "8.4", nil)
+	if len(rep.Items) != 1 || rep.Items[0].Runtime != "mysql@8.4.13" || !rep.Items[0].Builtin || !rep.Items[0].Compatible {
+		t.Fatalf("plain series AvailableReport = %+v", rep)
+	}
+	repAll := svcPlain.AvailableReport(ctx, "", "", nil)
+	if len(repAll.Items) != 3 {
+		t.Fatalf("plain all AvailableReport = %+v", repAll)
+	}
+	svcPlain.Catalog = nil
+	if empty := svcPlain.AvailableReport(ctx, domain.MySQL, "", nil); len(empty.Items) != 0 {
+		t.Fatalf("nil catalog AvailableReport = %+v", empty)
+	}
+}
+
+type plainListCatalog struct{}
+
+func (plainListCatalog) Lookup(domain.RuntimeRef, string) ([]domain.Artifact, error) {
+	return nil, domain.ErrRuntimeNotFound
+}
+
+func (plainListCatalog) Available(engine domain.Engine, _ string) []domain.RuntimeRef {
+	switch engine {
+	case domain.MySQL:
+		return []domain.RuntimeRef{{Engine: domain.MySQL, Version: "8.4.13"}, {Engine: domain.MySQL, Version: "8.0.46"}}
+	case domain.Postgres:
+		return []domain.RuntimeRef{{Engine: domain.Postgres, Version: "18.6"}}
+	}
+	return nil
+}

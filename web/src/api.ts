@@ -168,7 +168,24 @@ import { ApiError, errorText } from "./lib/errors";
 
 export { ApiError };
 
-export type Runtime = { runtime: string; engine: string; version: string };
+export type Runtime = {
+  runtime: string;
+  engine: string;
+  version: string;
+  builtin?: boolean;
+  compatible?: boolean;
+  reason_code?: string;
+  reason?: string;
+  nodes?: string[];
+};
+
+export type UpstreamError = { engine: string; code: string; message: string };
+
+export type AvailableRuntimes = {
+  items: Runtime[];
+  warnings?: string[];
+  upstream_errors?: UpstreamError[];
+};
 
 export type CompatIssue = {
   kind: "glibc" | "glibcxx" | "cxxabi" | "missing_library" | "wrong_arch";
@@ -299,7 +316,7 @@ export type ClusterNode = {
 
 export type ServiceIds = { uid: number; gid: number };
 
-export type NodeSystem = { distro: string; os: string; kernel: string; zfs: string };
+export type NodeSystem = { arch?: string; distro: string; os: string; kernel: string; zfs: string };
 
 export type Metrics = { time: string; cpu: number; load1: number; mem_total: number; mem_used: number; net_rx: number; net_tx: number; arc: number };
 
@@ -595,7 +612,14 @@ export const api = {
 
   runtimes: () => call<{ items: Runtime[] }>("GET", "/v1/runtimes").then((r) => r.items),
   nodeStorage: (node: string) => call<StorageReport>("GET", `/v1/nodes/${encodeURIComponent(node)}/storage`),
-  availableRuntimes: () => call<{ items: Runtime[] }>("GET", "/v1/runtimes/available").then((r) => r.items),
+  availableRuntimesReport: (params?: { engine?: string; series?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.engine) q.set("engine", params.engine);
+    if (params?.series) q.set("series", params.series);
+    const qs = q.toString();
+    return call<AvailableRuntimes>("GET", `/v1/runtimes/available${qs ? `?${qs}` : ""}`);
+  },
+  availableRuntimes: () => api.availableRuntimesReport().then((r) => r.items),
   installRuntime: (runtime: string) => call<Operation>("POST", "/v1/runtimes", { runtime }),
   removeRuntime: (runtime: string) => call<void>("DELETE", `/v1/runtimes/${runtime.replace("@", "/")}`),
   operations: () => call<{ items: Operation[] }>("GET", "/v1/operations").then((r) => r.items),

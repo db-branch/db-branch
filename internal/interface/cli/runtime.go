@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -11,9 +13,63 @@ import (
 
 type runtimeList struct {
 	Items []struct {
-		Runtime string `json:"runtime"`
-		Engine  string `json:"engine"`
+		Runtime    string `json:"runtime"`
+		Engine     string `json:"engine"`
+		Version    string `json:"version"`
+		Builtin    bool   `json:"builtin,omitempty"`
+		Compatible *bool  `json:"compatible,omitempty"`
+		ReasonCode string `json:"reason_code,omitempty"`
+		Reason     string `json:"reason,omitempty"`
 	} `json:"items"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+func availableRuntimes(a *App) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		c, err := a.client()
+		if err != nil {
+			return err
+		}
+		var engine, series string
+		q := url.Values{}
+		if len(args) >= 1 {
+			engine = args[0]
+			q.Set("engine", engine)
+		}
+		if len(args) >= 2 {
+			series = args[1]
+			q.Set("series", series)
+		}
+		path := "/v1/runtimes/available"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		var res runtimeList
+		if err := c.Do(cmd.Context(), "GET", path, nil, &res); err != nil {
+			return err
+		}
+		for _, w := range res.Warnings {
+			_, _ = fmt.Fprintf(a.Stderr, "warning: %s\n", w)
+		}
+		if a.output == "json" {
+			return a.printJSON(res)
+		}
+		seriesPrefix := strings.TrimSuffix(series, ".x")
+		for _, it := range res.Items {
+			if engine != "" && it.Engine != engine {
+				continue
+			}
+			if seriesPrefix != "" && it.Version != seriesPrefix && !strings.HasPrefix(it.Version, seriesPrefix+".") {
+				continue
+			}
+			if it.Compatible != nil && !*it.Compatible {
+				_, _ = fmt.Fprintf(a.Stdout, "%s  [incompatible: %s]\n", it.Runtime, it.Reason)
+				continue
+			}
+			_, _ = fmt.Fprintln(a.Stdout, it.Runtime)
+		}
+		return nil
+	}
 }
 
 func (a *App) runtimeCommand() *cobra.Command {
@@ -51,8 +107,8 @@ func (a *App) runtimeCommand() *cobra.Command {
 		}
 	}
 	cmd.AddCommand(
-		&cobra.Command{Use: "available [mysql|postgres]", Short: "List versions that can be installed",
-			Args: cobra.MaximumNArgs(1), RunE: list("/v1/runtimes/available")},
+		&cobra.Command{Use: "available [mysql|postgres] [series]", Short: "List versions that can be installed",
+			Args: cobra.MaximumNArgs(2), RunE: availableRuntimes(a)},
 		&cobra.Command{Use: "list", Short: "List installed versions", Args: cobra.NoArgs, RunE: list("/v1/runtimes")},
 		&cobra.Command{Use: "install <engine@version>", Short: "Install a version (in a cluster: on every node, fetched from the leader)", Args: cobra.ExactArgs(1),
 			RunE: withRef(func(cmd *cobra.Command, c Client, ref domain.RuntimeRef) error {

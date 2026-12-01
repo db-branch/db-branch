@@ -10,6 +10,7 @@ import (
 func TestParseRuntimeRef_エンジンとバージョンを読み取る(t *testing.T) {
 	cases := map[string]domain.RuntimeRef{
 		"mysql@8.4.13":        {Engine: domain.MySQL, Version: "8.4.13"},
+		"mysql@8.4.13.1":      {Engine: domain.MySQL, Version: "8.4.13.1"},
 		"mysql@26.10.0":       {Engine: domain.MySQL, Version: "26.10.0"},
 		"postgres@17.2":       {Engine: domain.Postgres, Version: "17.2"},
 		"mysql@8.4.13-custom": {Engine: domain.MySQL, Version: "8.4.13-custom"},
@@ -60,5 +61,11 @@ func TestPeerPlatform_ディストリビューションのない古いノード�
 	}
 	if got := domain.PeerPlatform("amd64/ubuntu-26.04"); got != "amd64/ubuntu-26.04" {
 		t.Errorf("explicit = %q", got)
+	}
+}
+
+func TestProtocolRuntimeArtifacts_プロトコル33が予約されている(t *testing.T) {
+	if domain.ProtocolRuntimeArtifacts != 33 {
+		t.Fatalf("ProtocolRuntimeArtifacts = %d, want 33", domain.ProtocolRuntimeArtifacts)
 	}
 }

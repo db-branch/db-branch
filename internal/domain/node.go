@@ -58,6 +58,8 @@ const Unknown = "unknown"
 
 // NodeSystem is what a node says about the system it runs on.
 type NodeSystem struct {
+	// Arch is the CPU architecture in Go notation ("amd64", "arm64").
+	Arch string `json:"arch,omitempty"`
 	// Distro is the distribution key, "<ID>-<VERSION_ID>" (e.g. ubuntu-26.04).
 	Distro string `json:"distro,omitempty"`
 	// OS is the distribution's pretty name (e.g. "Ubuntu 26.04.1 LTS").

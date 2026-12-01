@@ -129,6 +129,9 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		}
 		return os.Open(path)
 	}
+	resolveArt := func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+		return a.Runtimes.Resolve(ctx, ref, platform)
+	}
 	a.Runtimes.InUse = func(ctx context.Context, ref domain.RuntimeRef) (bool, error) {
 		svc, err := a.Branches()
 		if err != nil {
@@ -136,7 +139,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		}
 		return svc.RuntimeInUse(ctx, ref)
 	}
-	cl, err := startCluster(runCtx, cfg, pool, api, send, artifacts, log)
+	cl, err := startCluster(runCtx, cfg, pool, api, send, artifacts, resolveArt, log)
 	if err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
@@ -207,6 +210,11 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		}
 		// Only the leader downloads runtimes from upstream; the others fetch
 		// from it and verify against their own pinned digests.
+		if a.Upstream != nil {
+			a.Upstream.ClusterArtifacts = cl.store.RuntimeArtifacts
+			a.Upstream.IsLeader = cl.store.IsLeader
+			a.Upstream.PeerResolve = cl.resolveArtifact
+		}
 		if cache, ok := a.Runtimes.Cache.(artifact.Cache); ok {
 			cache.Fetch = cl.fetchArtifact
 			a.Runtimes.Cache = cache

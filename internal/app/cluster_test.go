@@ -134,7 +134,7 @@ func TestImportSingleNodeState_SettingsTokensModulesRefreshesおよびBaseAnonym
 		t.Fatal(err)
 	}
 
-	cl, err := startCluster(ctx, cfg, "", nil, nil, nil, discardLog())
+	cl, err := startCluster(ctx, cfg, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestStartCluster_join未完了再起動でもraft構成空ならjoinAsMembe
 	if err := saveClusterConfig(cfgA, ccA); err != nil {
 		t.Fatal(err)
 	}
-	clA, err := startCluster(ctx, cfgA, "", nil, nil, nil, discardLog())
+	clA, err := startCluster(ctx, cfgA, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestStartCluster_join未完了再起動でもraft構成空ならjoinAsMembe
 
 	// First start: creates raft.db, but joinAsMember fails because JoinVia is unreachable.
 	ctx1, cancel1 := context.WithCancel(ctx)
-	clB1, err := startCluster(ctx1, cfgB, "", nil, nil, nil, discardLog())
+	clB1, err := startCluster(ctx1, cfgB, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestStartCluster_join未完了再起動でもraft構成空ならjoinAsMembe
 	if err := saveClusterConfig(cfgB, ccB); err != nil {
 		t.Fatal(err)
 	}
-	clB2, err := startCluster(ctx, cfgB, "", nil, nil, nil, discardLog())
+	clB2, err := startCluster(ctx, cfgB, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestStartCluster_join未完了再起動でもraft構成空ならjoinAsMembe
 	_ = ca.Save(filepath.Join(dirC, "ca"))
 	_, _ = ca.IssueNode(filepath.Join(dirC, "node"), "node-b", []string{"127.0.0.1"})
 	_ = saveClusterConfig(cfgC, ClusterConfig{Node: "node-b", APIAddr: freeTCPAddr(t), RaftAddr: freeTCPAddr(t), JoinVia: ccA.APIAddr})
-	clC, err := startCluster(ctx, cfgC, "", nil, nil, nil, discardLog())
+	clC, err := startCluster(ctx, cfgC, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestRunAgent_重複ノード名でjoin拒否されたらハングせず終�
 	if err := saveClusterConfig(cfgA, ccA); err != nil {
 		t.Fatal(err)
 	}
-	clA, err := startCluster(ctx, cfgA, "", nil, nil, nil, discardLog())
+	clA, err := startCluster(ctx, cfgA, "", nil, nil, nil, nil, discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}

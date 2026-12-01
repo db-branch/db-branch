@@ -33,7 +33,7 @@ func TestGet_OSとカーネルとZFSの版を集める(t *testing.T) {
 		TTL: time.Hour, Now: time.Now,
 	}
 	got := c.Get(context.Background())
-	if got.Distro != "ubuntu-26.04" || got.OS != "Ubuntu 26.04.1 LTS" || got.Kernel != "7.0.0-14-generic" || got.ZFS != "2.4.0-1ubuntu1" {
+	if got.Arch == "" || got.Distro != "ubuntu-26.04" || got.OS != "Ubuntu 26.04.1 LTS" || got.Kernel != "7.0.0-14-generic" || got.ZFS != "2.4.0-1ubuntu1" {
 		t.Errorf("got %+v", got)
 	}
 }

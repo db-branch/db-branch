@@ -102,4 +102,44 @@ func TestNewRuntimeInstallResult_成功と失敗を構造化する(t *testing.T)
 	if got := domain.ErrorCodeForInstall(errors.New("disk full")); got != "install_failed" {
 		t.Errorf("other err code = %q", got)
 	}
+
+	sigErr := &domain.RuntimeInstallError{
+		Runtime:    ref,
+		Code:       "signature_invalid",
+		Suggestion: "Verify upstream signature.",
+		Err:        domain.ErrSignatureInvalid,
+	}
+	if !errors.Is(sigErr, domain.ErrSignatureInvalid) {
+		t.Errorf("errors.Is(ErrSignatureInvalid) = false")
+	}
+	if got := domain.ErrorCodeForInstall(sigErr); got != "signature_invalid" {
+		t.Errorf("sigErr code = %q, want signature_invalid", got)
+	}
+	sigRes := domain.NewRuntimeInstallResult(ref, "n1", sigErr)
+	if sigRes.Code != "signature_invalid" || sigRes.Suggestion != "Verify upstream signature." || len(sigRes.Nodes) != 1 || sigRes.Nodes[0].Code != "signature_invalid" {
+		t.Errorf("sigRes = %+v", sigRes)
+	}
+
+	upErr := &domain.RuntimeInstallError{
+		Runtime:    ref,
+		Code:       "upstream_unreachable",
+		Suggestion: "Check internet access.",
+		Err:        domain.ErrUpstreamUnreachable,
+	}
+	if got := domain.ErrorCodeForInstall(upErr); got != "upstream_unreachable" {
+		t.Errorf("upErr code = %q", got)
+	}
+	dlErr := domain.ErrDownloadFailed
+	if got := domain.ErrorCodeForInstall(dlErr); got != "download_failed" {
+		t.Errorf("dlErr code = %q", got)
+	}
+
+	msgOnly := (&domain.RuntimeInstallError{Code: "upstream_unreachable", Suggestion: "Try later.", Err: domain.ErrUpstreamUnreachable}).Error()
+	if !strings.Contains(msgOnly, "Try later.") {
+		t.Errorf("msgOnly = %q", msgOnly)
+	}
+	codeOnly := (&domain.RuntimeInstallError{Code: "signature_invalid"}).Error()
+	if codeOnly != "signature_invalid" {
+		t.Errorf("codeOnly = %q", codeOnly)
+	}
 }

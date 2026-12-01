@@ -4,6 +4,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/db-branch/db-branch/internal/domain"
 )
@@ -26,6 +27,26 @@ type Service struct {
 func (s Service) platform() string { return domain.Platform(s.Arch, s.Distro) }
 
 // Install downloads ref's archive from the catalog and unpacks it.
+func (s Service) lookup(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	if s.Catalog == nil {
+		return nil, domain.ErrRuntimeNotFound
+	}
+	if platform == "" {
+		platform = s.platform()
+	}
+	if cc, ok := s.Catalog.(domain.ContextualCatalog); ok {
+		return cc.ResolveRuntime(ctx, ref, platform)
+	}
+	return s.Catalog.Lookup(ref, platform)
+}
+
+// Resolve resolves the download artifacts for ref on platform using the active
+// catalog (upstream-aware when ContextualCatalog is configured).
+func (s Service) Resolve(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	return s.lookup(ctx, ref, platform)
+}
+
+// Install downloads and unpacks ref onto this node.
 func (s Service) Install(ctx context.Context, ref domain.RuntimeRef) error {
 	has, err := s.Store.Has(ctx, ref)
 	if err != nil {
@@ -34,7 +55,7 @@ func (s Service) Install(ctx context.Context, ref domain.RuntimeRef) error {
 	if has {
 		return fmt.Errorf("%s: %w", ref, domain.ErrRuntimeInstalled)
 	}
-	artifacts, err := s.Catalog.Lookup(ref, s.platform())
+	artifacts, err := s.lookup(ctx, ref, s.platform())
 	if err != nil {
 		return fmt.Errorf("%s (%s): %w", ref, s.Arch, err)
 	}
@@ -80,6 +101,48 @@ func (s Service) Available(engine domain.Engine) []domain.RuntimeRef {
 	return s.Catalog.Available(engine, s.platform())
 }
 
+// AvailableReport returns available versions and per-platform compatibility
+// reasons across the given platforms (defaulting to this node's platform).
+func (s Service) AvailableReport(ctx context.Context, engine domain.Engine, series string, platforms []string) domain.AvailableReport {
+	if s.Catalog == nil {
+		return domain.AvailableReport{}
+	}
+	if len(platforms) == 0 {
+		platforms = []string{s.platform()}
+	}
+	if cc, ok := s.Catalog.(domain.ContextualCatalog); ok {
+		return cc.AvailableReport(ctx, engine, series, platforms)
+	}
+	engines := []domain.Engine{domain.MySQL, domain.Postgres}
+	if engine != "" {
+		engines = []domain.Engine{engine}
+	}
+	var items []domain.AvailableRuntime
+	for _, e := range engines {
+		for _, ref := range s.Catalog.Available(e, platforms[0]) {
+			if !matchesRuntimeSeries(ref, series) {
+				continue
+			}
+			items = append(items, domain.AvailableRuntime{
+				Ref:        ref,
+				Runtime:    ref.String(),
+				Engine:     string(ref.Engine),
+				Version:    ref.Version,
+				Builtin:    true,
+				Compatible: true,
+			})
+		}
+	}
+	return domain.AvailableReport{Items: items}
+}
+
+func matchesRuntimeSeries(ref domain.RuntimeRef, series string) bool {
+	if series == "" {
+		return true
+	}
+	return ref.Version == series || strings.HasPrefix(ref.Version, series+".")
+}
+
 // Missing returns the runtimes of desired that are not installed here.
 func (s Service) Missing(ctx context.Context, desired []domain.RuntimeRef) ([]domain.RuntimeRef, error) {
 	var out []domain.RuntimeRef
@@ -98,7 +161,7 @@ func (s Service) Missing(ctx context.Context, desired []domain.RuntimeRef) ([]do
 // ArtifactPath returns a verified local copy of ref's archive for platform, for
 // serving to other nodes (the leader fetches it from upstream once).
 func (s Service) ArtifactPath(ctx context.Context, ref domain.RuntimeRef, platform string, part int) (string, error) {
-	artifacts, err := s.Catalog.Lookup(ref, platform)
+	artifacts, err := s.lookup(ctx, ref, platform)
 	if err != nil {
 		return "", fmt.Errorf("%s (%s): %w", ref, platform, err)
 	}

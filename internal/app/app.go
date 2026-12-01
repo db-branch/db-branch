@@ -23,6 +23,7 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/catalog"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
 	"github.com/db-branch/db-branch/internal/infrastructure/elfcheck"
+	"github.com/db-branch/db-branch/internal/infrastructure/upstream"
 	"github.com/db-branch/db-branch/internal/infrastructure/execx"
 	"github.com/db-branch/db-branch/internal/infrastructure/filestore"
 	"github.com/db-branch/db-branch/internal/infrastructure/modstorage"
@@ -57,6 +58,7 @@ const PostgresRunRoot = "/run/db-branch-postgres"
 type App struct {
 	Config    config.Config
 	Runtimes  runtime.Service
+	Upstream  *upstream.Catalog
 	branches  *dbbranch.Service
 	providers domain.ProviderSet
 	nodeName  string
@@ -124,16 +126,32 @@ func New(cfg config.Config) (*App, error) {
 	}
 	pool := nd.Pool
 	cfg.Storage = nd.Storage
-	cat, err := catalog.Default()
-	if err != nil {
-		return nil, err
-	}
 	// Unknown when /etc/os-release is unreadable: runtimes that link the
 	// system libraries then fail to install with an error saying so.
 	distro, _ := osrelease.Distro(osrelease.Path)
+	emb, err := catalog.Default()
+	if err != nil {
+		return nil, err
+	}
+	artClient := artifactHTTPClient()
+	artDir := filepath.Join(cfg.DataDir, "artifacts")
+	pgdg, err := upstream.NewPGDGClient(artClient, supportedPGMajors(emb))
+	if err != nil {
+		return nil, err
+	}
+	mysqlUp, err := upstream.NewMySQLClient(artClient, artDir)
+	if err != nil {
+		return nil, err
+	}
+	cat := &upstream.Catalog{
+		Embedded:  emb,
+		PGDG:      pgdg,
+		MySQL:     mysqlUp,
+		HostGLIBC: func() string { return elfcheck.LoadHost(goruntime.GOARCH, distro).MaxVersions["GLIBC"] },
+	}
 	run := execx.Runner{}
 	mysqlFixup := mysql.Fixup(mysql.SystemLibDirs(goruntime.GOARCH), mysql.NeededLibs)
-	a := &App{Config: cfg, nodeName: hostname()}
+	a := &App{Config: cfg, nodeName: hostname(), Upstream: cat}
 	store := runtimestore.Store{
 		Dir: filepath.Join(cfg.DataDir, "runtimes"),
 		Run: run,
@@ -154,7 +172,7 @@ func New(cfg config.Config) (*App, error) {
 	}
 	a.Runtimes = runtime.Service{
 		Catalog: cat,
-		Cache:   artifact.Cache{Dir: filepath.Join(cfg.DataDir, "artifacts"), Client: artifactHTTPClient()},
+		Cache:   artifact.Cache{Dir: artDir, Client: artClient},
 		Store:   store,
 		Arch:    goruntime.GOARCH,
 		Distro:  distro,
@@ -291,4 +309,25 @@ func ChownRootGroup(name string) func(string) error {
 		gid, _ := strconv.Atoi(u.Gid)
 		return os.Chown(path, 0, gid)
 	}
+}
+
+func supportedPGMajors(emb domain.RuntimeCatalog) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range []string{"amd64/ubuntu-24.04", "amd64/ubuntu-22.04", "amd64/debian-12", "amd64/debian-13"} {
+		for _, ref := range emb.Available(domain.Postgres, p) {
+			maj := ref.Version
+			for i := 0; i < len(maj); i++ {
+				if maj[i] == '.' {
+					maj = maj[:i]
+					break
+				}
+			}
+			if maj != "" && !seen[maj] {
+				seen[maj] = true
+				out = append(out, maj)
+			}
+		}
+	}
+	return out
 }

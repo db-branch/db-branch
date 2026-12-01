@@ -179,7 +179,7 @@ type MissingStatsUpdater interface {
 	UpdateMissingStats(ctx context.Context, s Server) error
 }
 
-type version struct{ major, minor, patch int }
+type version struct{ major, minor, patch, build int }
 
 func (v version) less(o version) bool {
 	if v.major != o.major {
@@ -188,20 +188,23 @@ func (v version) less(o version) bool {
 	if v.minor != o.minor {
 		return v.minor < o.minor
 	}
-	return v.patch < o.patch
+	if v.patch != o.patch {
+		return v.patch < o.patch
+	}
+	return v.build < o.build
 }
 
 func parseVersion(s string) version {
 	s, _, _ = strings.Cut(s, "-")
-	var n [3]int
-	for i, p := range strings.SplitN(s, ".", 3) {
+	var n [4]int
+	for i, p := range strings.SplitN(s, ".", 4) {
 		n[i], _ = strconv.Atoi(p)
 	}
-	return version{n[0], n[1], n[2]}
+	return version{major: n[0], minor: n[1], patch: n[2], build: n[3]}
 }
 
 // mysqlLTS are the long-term-support series; an upgrade may not jump over one.
-var mysqlLTS = []version{{5, 7, 0}, {8, 0, 0}, {8, 4, 0}, {9, 7, 0}}
+var mysqlLTS = []version{{major: 5, minor: 7}, {major: 8, minor: 0}, {major: 8, minor: 4}, {major: 9, minor: 7}}
 
 // CheckUpgradePath decides whether a branch on from may move to to, by the
 // rules of the engines in DefaultRuntimes.
@@ -239,12 +242,12 @@ func compareVersions(a, b string) int {
 	return naturalCompare(a, b)
 }
 
-// isPlainVersion: one to three numbers (at most 9 digits each, avoiding
+// isPlainVersion: one to four numbers (at most 9 digits each, avoiding
 // strconv.Atoi overflow) separated by dots, then maybe "-suffix".
 func isPlainVersion(s string) bool {
 	s, _, _ = strings.Cut(s, "-")
 	parts := strings.Split(s, ".")
-	if len(parts) > 3 {
+	if len(parts) > 4 {
 		return false
 	}
 	for _, p := range parts {
@@ -313,9 +316,9 @@ func cmpDigits(a, b string) int {
 
 func pgMajor(v version) version {
 	if v.major >= 10 {
-		return version{v.major, 0, 0}
+		return version{major: v.major}
 	}
-	return version{v.major, v.minor, 0}
+	return version{major: v.major, minor: v.minor}
 }
 
 func checkPostgresPath(_, _ RuntimeRef) error {
@@ -336,7 +339,7 @@ func checkMySQLPath(from, to RuntimeRef) error {
 	if a.major < 5 || (a.major == 5 && a.minor < 6) {
 		return fmt.Errorf("%w: %s is too old; upgrades start from MySQL 5.6", ErrUpgradeRefused, from)
 	}
-	sa, sb := version{a.major, a.minor, 0}, version{b.major, b.minor, 0}
+	sa, sb := version{major: a.major, minor: a.minor}, version{major: b.major, minor: b.minor}
 	for _, l := range mysqlLTS {
 		if sa.less(l) && l.less(sb) {
 			return fmt.Errorf("%w: %s to %s would skip the long-term-support series %d.%d; upgrade to mysql@%d.%d.x first", ErrUpgradeRefused, from, to, l.major, l.minor, l.major, l.minor)

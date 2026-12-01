@@ -136,7 +136,7 @@ export function UpgradePanel({ branch: b, ready, allow, onChange }: { branch: Br
     if (step.kind !== "choose" || installed) return;
     // The catalog is what could be installed; without it the panel still lists what is installed.
     api.availableRuntimes().then(
-      (rs) => alive.current && setAvailable(rs.map((r) => r.runtime)),
+      (rs) => alive.current && setAvailable(rs.filter((r) => r.compatible !== false).map((r) => r.runtime)),
       () => undefined,
     );
     api.runtimes().then(
@@ -301,16 +301,22 @@ export function UpgradePanel({ branch: b, ready, allow, onChange }: { branch: Br
 // on this node yet, with the command that installs each, or that there is none.
 export function NotInstalled({ targets, toInstall }: { runtime?: string; targets: string[]; toInstall: string[] }) {
   if (toInstall.length === 0) return targets.length === 0 ? <p className="small muted">{t("No upgrade target")}</p> : null;
+  const shown = toInstall.slice(0, 6);
   return (
     <div className="small upgrade-install">
       <p className="muted">{t("Not installed")}</p>
       <ul>
-        {toInstall.map((r) => (
+        {shown.map((r) => (
           <li key={r}>
             <code className="mono">{installHint(r)}</code>
           </li>
         ))}
       </ul>
+      {toInstall.length > shown.length && (
+        <p className="muted">
+          {t("Run {cmd} to see all {count} versions.", { cmd: "db-branch runtime available", count: toInstall.length })}
+        </p>
+      )}
     </div>
   );
 }

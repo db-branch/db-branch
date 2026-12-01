@@ -790,3 +790,87 @@ func TestModuleData_混合クラスタで旧リーダーが404を返すとフォ
 		t.Fatalf("expected domain.ErrUnsupported on 404, got: %v", err)
 	}
 }
+
+func TestResolveArtifact_メンバ証明書付きでメタデータを取得しエラー種別と404フォールバックを返す(t *testing.T) {
+	ca, _ := clusterpki.InitCA(t.TempDir())
+	ref := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.5"}
+	wantArts := []domain.Artifact{{URL: "https://apt.postgresql.org/a.deb", SHA256: "abc", Size: 12, Ref: ref, Arch: "amd64", Part: 0}}
+
+	var srvErr error
+	a := startFull(t, ca, "node-a", &nodeapi.Server{
+		ResolveArtifact: func(ctx context.Context, gotRef domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+			if srvErr != nil {
+				return nil, srvErr
+			}
+			if gotRef != ref || platform != "amd64/ubuntu-24.04" {
+				return nil, fmt.Errorf("unexpected args: %v %q", gotRef, platform)
+			}
+			return wantArts, nil
+		},
+	})
+	n, _ := ca.IssueNode(t.TempDir(), "node-b", nil)
+	c := nodeapi.NewClient(n.ClientTLS())
+
+	got, err := c.ResolveArtifact(ctx, a.api, ref, "amd64/ubuntu-24.04")
+	if err != nil {
+		t.Fatalf("ResolveArtifact err = %v", err)
+	}
+	if len(got) != 1 || got[0] != wantArts[0] {
+		t.Fatalf("got = %+v, want %+v", got, wantArts)
+	}
+
+	for _, tc := range []error{
+		domain.ErrRuntimeNotFound,
+		domain.ErrUnsupportedArch,
+		domain.ErrUnsupportedDistro,
+		domain.ErrSignatureInvalid,
+		domain.ErrUpstreamUnreachable,
+		domain.ErrDownloadFailed,
+	} {
+		srvErr = tc
+		if _, err := c.ResolveArtifact(ctx, a.api, ref, "amd64/ubuntu-24.04"); !errors.Is(err, tc) {
+			t.Errorf("error %v over nodeapi returned %v, want %v", tc, err, tc)
+		}
+	}
+
+	// Old server without the endpoint returns 404 -> domain.ErrUnsupported.
+	srvErr = nil
+	old := start(t, ca, "node-old")
+	if _, err := c.ResolveArtifact(ctx, old.api, ref, "amd64/ubuntu-24.04"); !errors.Is(err, domain.ErrUnsupported) {
+		t.Errorf("old leader 404: got %v, want ErrUnsupported", err)
+	}
+
+	// Unknown server error surfaces 500 JSON message; invalid path returns 400.
+	srvErr = errors.New("boom")
+	if _, err := c.ResolveArtifact(ctx, a.api, ref, "amd64/ubuntu-24.04"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("unknown error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	(&nodeapi.Server{ResolveArtifact: func(context.Context, domain.RuntimeRef, string) ([]domain.Artifact, error) { return nil, nil }}).Handler().
+		ServeHTTP(rec, asMember(httptest.NewRequest(http.MethodGet, "/internal/v1/artifacts/invalid/x/meta", nil)))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid ref meta status = %d, want 400", rec.Code)
+	}
+
+	// Non-JSON error body and invalid 200 JSON body from peer.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("platform") {
+		case "plain-err":
+			http.Error(w, "plain fail", http.StatusBadGateway)
+		case "bad-json":
+			_, _ = io.WriteString(w, "{bad")
+		}
+	}))
+	defer srv.Close()
+	insecure := nodeapi.NewClient(&tls.Config{InsecureSkipVerify: true})
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	if _, err := insecure.ResolveArtifact(ctx, addr, ref, "plain-err"); err == nil || !strings.Contains(err.Error(), "plain fail") {
+		t.Errorf("plain-err: %v", err)
+	}
+	if _, err := insecure.ResolveArtifact(ctx, addr, ref, "bad-json"); err == nil {
+		t.Errorf("bad-json: want error")
+	}
+	if _, err := c.ResolveArtifact(ctx, "127.0.0.1:1", ref, "amd64"); err == nil {
+		t.Errorf("unreachable addr: want error")
+	}
+}

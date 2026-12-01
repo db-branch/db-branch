@@ -244,7 +244,7 @@ func TestBaseコマンド(t *testing.T) {
 func TestRuntimeコマンドはAPI経由(t *testing.T) {
 	api := newFakeAPI()
 	api.answers["GET /v1/runtimes"] = map[string]any{"items": []any{map[string]any{"runtime": "mysql@8.4.13"}}}
-	api.answers["GET /v1/runtimes/available"] = map[string]any{"items": []any{
+	api.answers["GET /v1/runtimes/available?engine=postgres"] = map[string]any{"items": []any{
 		map[string]any{"runtime": "mysql@8.4.13", "engine": "mysql"}, map[string]any{"runtime": "postgres@17.2", "engine": "postgres"}}}
 	api.answers["POST /v1/runtimes"] = accepted("op_1", "runtime.install")
 	api.opStates = []map[string]any{{"id": "op_1", "state": "succeeded"}}
@@ -255,6 +255,29 @@ func TestRuntimeコマンドはAPI経由(t *testing.T) {
 	}
 	if _, out, _ := runAPI(t, api, "runtime", "available", "postgres"); out != "postgres@17.2\n" {
 		t.Errorf("available = %q", out)
+	}
+	// Detailed compatibility reasons and upstream warnings are shown, and series filter accepts 2 args.
+	availResp := map[string]any{
+		"items": []any{
+			map[string]any{"runtime": "mysql@8.4.13", "engine": "mysql", "version": "8.4.13", "compatible": true},
+			map[string]any{"runtime": "mysql@8.0.39", "engine": "mysql", "version": "8.0.39", "compatible": true},
+			map[string]any{"runtime": "mysql@5.7.44", "engine": "mysql", "version": "5.7.44", "compatible": false, "reason": "no arm64 build"},
+		},
+		"warnings": []any{"archive unavailable"},
+	}
+	api.answers["GET /v1/runtimes/available?engine=mysql"] = availResp
+	api.answers["GET /v1/runtimes/available?engine=mysql&series=8.0"] = availResp
+	api.answers["GET /v1/runtimes/available?engine=mysql&series=9.x"] = map[string]any{
+		"items": []any{map[string]any{"runtime": "mysql@9.6.0", "engine": "mysql", "version": "9.6.0", "compatible": true}},
+	}
+	if _, out, errOut := runAPI(t, api, "runtime", "available", "mysql", "8.0"); out != "mysql@8.0.39\n" || !strings.Contains(errOut, "archive unavailable") {
+		t.Errorf("available mysql 8.0 = out=%q err=%q", out, errOut)
+	}
+	if _, out, _ := runAPI(t, api, "runtime", "available", "mysql", "9.x"); out != "mysql@9.6.0\n" {
+		t.Errorf("available mysql 9.x = %q, want mysql@9.6.0\\n", out)
+	}
+	if _, out, _ := runAPI(t, api, "runtime", "available", "mysql"); !strings.Contains(out, "mysql@5.7.44") || !strings.Contains(out, "no arm64 build") {
+		t.Errorf("available incompatible reason missing = %q", out)
 	}
 	if code, _, _ := runAPI(t, api, "runtime", "install", "mysql@8.4.13"); code != 0 {
 		t.Error("install failed")

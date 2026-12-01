@@ -26,6 +26,7 @@ export const ERROR_CODES: Record<string, string> = {
   cluster_upgrading: "The cluster is upgrading. Try again after the upgrade finishes.",
   conflict: "This action conflicts with the current state.",
   csrf_failed: "Request verification failed. Reload the page and try again.",
+  download_failed: "Downloading or verifying the runtime archive failed.",
   feature_not_supported: "This feature is not supported.",
   forbidden: "You do not have permission to do this.",
   in_progress: "Another operation is already in progress.",
@@ -64,6 +65,8 @@ export const ERROR_CODES: Record<string, string> = {
   runtime_incompatible: "This engine build cannot run on the host.",
   runtime_not_installed: "The engine version is not installed on this node.",
   runtime_unavailable: "The engine version is unavailable.",
+  signature_invalid: "Upstream signature verification failed.",
+  upstream_unreachable: "Upstream package repository is unreachable.",
   schema_no_primary_key: "A changed table has no primary key or NOT NULL unique constraint.",
   socket_only: "This action can only be run through the local socket on the node.",
   too_large: "The file or request is too large.",
@@ -98,7 +101,18 @@ export type FormattedError = { text: string; detail?: string };
  * codes and generic errors fall back to a generic Japanese sentence with the
  * original message in small text.
  */
-const DETAIL_IN_JA = new Set(["query_failed", "forbidden", "quota_exceeded", "conflict", "invalid_request", "runtime_incompatible"]);
+const DETAIL_IN_JA = new Set([
+  "query_failed",
+  "forbidden",
+  "quota_exceeded",
+  "conflict",
+  "invalid_request",
+  "runtime_incompatible",
+  "runtime_unavailable",
+  "signature_invalid",
+  "upstream_unreachable",
+  "download_failed",
+]);
 
 export function formatError(err: unknown): FormattedError | null {
   if (err === null || err === undefined || err === "") return null;

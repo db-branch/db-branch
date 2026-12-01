@@ -70,6 +70,13 @@ describe("NotInstalled", () => {
     expect(h).toContain("db-branch runtime install mysql@8.4.14");
     expect(h).toContain("db-branch runtime install mysql@8.4.15");
   });
+  it("caps long upstream lists concisely with remaining count", () => {
+    const many = Array.from({ length: 10 }, (_, i) => `mysql@8.0.${30 + i}`);
+    const h = renderToStaticMarkup(<NotInstalled runtime="mysql@8.0.29" targets={[]} toInstall={many} />);
+    expect(h).toContain("db-branch runtime install mysql@8.0.30");
+    expect(h).not.toContain("db-branch runtime install mysql@8.0.39");
+    expect(h).toContain("db-branch runtime available");
+  });
   it("says there is nothing when there is neither, and says nothing when an installed target is enough", () => {
     expect(renderToStaticMarkup(<NotInstalled runtime="mysql@9.6.0" targets={[]} toInstall={[]} />)).toContain("No upgrade target");
     expect(renderToStaticMarkup(<NotInstalled runtime="mysql@8.0.46" targets={["mysql@8.4.13"]} toInstall={[]} />)).toBe("");

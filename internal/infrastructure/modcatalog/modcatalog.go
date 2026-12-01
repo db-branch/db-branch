@@ -133,6 +133,60 @@ func (c *Catalog) Available(engine domain.Engine, platform string) []domain.Runt
 
 // Cache downloads the archives of the modules' engines through External (a
 // client that connects to public addresses only) and everything else through Core.
+// ResolveRuntime delegates to Base when Base implements ContextualCatalog
+// and it is not a module engine; module engines are resolved via Lookup.
+func (c *Catalog) ResolveRuntime(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	if _, ok := c.Modules[ref.Engine]; !ok {
+		if cc, ok := c.Base.(domain.ContextualCatalog); ok {
+			return cc.ResolveRuntime(ctx, ref, platform)
+		}
+	}
+	return c.Lookup(ref, platform)
+}
+
+// AvailableReport forwards core engines to a ContextualCatalog Base and
+// appends entries from loaded runtime modules.
+func (c *Catalog) AvailableReport(ctx context.Context, engine domain.Engine, series string, platforms []string) domain.AvailableReport {
+	var rep domain.AvailableReport
+	if _, isMod := c.Modules[engine]; !isMod {
+		if cc, ok := c.Base.(domain.ContextualCatalog); ok {
+			rep = cc.AvailableReport(ctx, engine, series, platforms)
+		} else if c.Base != nil && engine != "" {
+			for _, ref := range c.Base.Available(engine, firstPlatform(platforms)) {
+				if matchRuntimeSeries(ref, series) {
+					rep.Items = append(rep.Items, domain.AvailableRuntime{Ref: ref, Runtime: ref.String(), Engine: string(ref.Engine), Version: ref.Version, Builtin: true, Compatible: true})
+				}
+			}
+		}
+	}
+	platform := firstPlatform(platforms)
+	for modEngine := range c.Modules {
+		if engine != "" && modEngine != engine {
+			continue
+		}
+		for _, ref := range c.Available(modEngine, platform) {
+			if matchRuntimeSeries(ref, series) {
+				rep.Items = append(rep.Items, domain.AvailableRuntime{Ref: ref, Runtime: ref.String(), Engine: string(ref.Engine), Version: ref.Version, Compatible: true})
+			}
+		}
+	}
+	return rep
+}
+
+func firstPlatform(platforms []string) string {
+	if len(platforms) > 0 {
+		return platforms[0]
+	}
+	return ""
+}
+
+func matchRuntimeSeries(ref domain.RuntimeRef, series string) bool {
+	if series == "" || ref.Version == series {
+		return true
+	}
+	return len(ref.Version) > len(series) && ref.Version[:len(series)] == series && ref.Version[len(series)] == '.'
+}
+
 type Cache struct {
 	Core, External domain.ArtifactCache
 	// Engines says whether an engine comes from a module.

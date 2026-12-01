@@ -35,6 +35,7 @@ type clusterView struct {
 		Protocol  int      `json:"protocol"`
 		IDProblem string   `json:"id_problem"`
 		System    struct {
+			Arch   string `json:"arch,omitempty"`
 			Distro string `json:"distro"`
 			OS     string `json:"os"`
 			Kernel string `json:"kernel"`

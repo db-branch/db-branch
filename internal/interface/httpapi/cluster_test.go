@@ -68,7 +68,14 @@ func (f *fakeCluster) Forward(node string) (http.Handler, error) {
 		return nil, f.forwardErr
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		var body []byte
+		if r.Body != nil {
+			body, _ = io.ReadAll(r.Body)
+		}
+		if r.ContentLength > 0 && int64(len(body)) != r.ContentLength {
+			http.Error(w, fmt.Sprintf("body length %d != ContentLength %d (body drained before forward)", len(body), r.ContentLength), http.StatusBadGateway)
+			return
+		}
 		f.principals = append(f.principals, r.Header.Get("X-Db-Branch-Principal"))
 		f.forwarded = append(f.forwarded, fmt.Sprintf("%s %s %s via=%s %s", node, r.Method, r.URL.Path, r.Header.Get("X-Db-Branch-Forwarded"), bytes.TrimSpace(body)))
 		if code, ok := f.replies[node]; ok {
@@ -1397,4 +1404,97 @@ func (c *rawPeerCluster) Forward(node string) (http.Handler, error) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}), nil
+}
+
+type fakeClusterWithArtifacts struct {
+	*fakeCluster
+	putArts []string
+	delArts []string
+	putErr  error
+}
+
+func (f *fakeClusterWithArtifacts) PutRuntimeArtifacts(_ context.Context, ref domain.RuntimeRef, platform string, arts []domain.Artifact) error {
+	f.putArts = append(f.putArts, fmt.Sprintf("%s@%s=%d", ref, platform, len(arts)))
+	return f.putErr
+}
+
+func (f *fakeClusterWithArtifacts) DeleteRuntimeArtifacts(_ context.Context, ref domain.RuntimeRef) error {
+	f.delArts = append(f.delArts, ref.String())
+	return nil
+}
+
+func TestCluster_AvailableとInstallはリーダーへ転送し全プラットフォーム解決とロールバックを行う(t *testing.T) {
+	oldPoll, oldWait := httpapi.PeerInstallPoll, httpapi.ForwardWait
+	httpapi.PeerInstallPoll, httpapi.ForwardWait = time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { httpapi.PeerInstallPoll, httpapi.ForwardWait = oldPoll, oldWait })
+
+	// Follower forwards GET /v1/runtimes/available and POST /v1/runtimes (when node=="") to leader.
+	fFollow := newFixture(t)
+	fcFollow := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode: "cluster", Leader: "n2",
+			Nodes: []httpapi.NodeStatus{{Name: "node1"}, {Name: "n2", Leader: true}},
+		},
+		replyBody: `{"items":[]}`,
+	}
+	fFollow.srv.Cluster = fcFollow
+	fFollow.do(t, "GET", "/v1/runtimes/available?engine=mysql", nil)
+	fFollow.do(t, "GET", "/v1/runtimes/available?node=n2", nil)
+	respFwd, _ := fFollow.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@8.0.39"})
+	if respFwd.StatusCode != http.StatusAccepted {
+		t.Fatalf("follower forwarded POST /v1/runtimes = %d, want 202", respFwd.StatusCode)
+	}
+	joined := strings.Join(fcFollow.forwarded, "\n")
+	if !strings.Contains(joined, "n2 GET /v1/runtimes/available") || !strings.Contains(joined, "n2 POST /v1/runtimes") {
+		t.Fatalf("follower did not forward to leader n2: %v", fcFollow.forwarded)
+	}
+
+	// Leader resolves across distinct node platforms and writes/rolls back PutRuntimeArtifacts.
+	fLead := newFixture(t)
+	rr := &fakeResolverRuntimes{
+		fakeRuntimes: fLead.runtimes,
+		resolveArts:  []domain.Artifact{{URL: "https://apt.postgresql.org/pg185.deb", SHA256: "abc", Size: 10}},
+	}
+	fLead.srv.Runtimes = rr
+	fcLead := &fakeClusterWithArtifacts{
+		fakeCluster: &fakeCluster{
+			status: httpapi.ClusterStatus{
+				Mode: "cluster", Leader: "node1",
+				Nodes: []httpapi.NodeStatus{
+					{Name: "node1", Leader: true, System: domain.NodeSystem{Arch: "amd64", Distro: "ubuntu-24.04"}},
+					{Name: "n2", System: domain.NodeSystem{Arch: "amd64", Distro: "ubuntu-26.04"}},
+					{Name: "n3-old", System: domain.NodeSystem{Distro: "ubuntu-24.04"}},
+				},
+			},
+			replies:   map[string]int{"n2": http.StatusUnprocessableEntity, "n3-old": http.StatusUnprocessableEntity},
+			replyBody: `{"error":{"code":"runtime_incompatible","message":"missing glibc"}}`,
+		},
+	}
+	fLead.srv.Cluster = fcLead
+
+	fLead.do(t, "GET", "/v1/runtimes/available?engine=postgres&series=18", nil)
+	if len(rr.gotPlatforms) != 2 {
+		t.Fatalf("AvailableReport did not inspect both node platforms: %v", rr.gotPlatforms)
+	}
+
+	_, body := fLead.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "postgres@18.5"})
+	op := fLead.waitOp(t, body["id"].(string))
+	if op.State != operation.Failed {
+		t.Fatalf("expected failed peer install op, got %+v", op)
+	}
+	if len(fcLead.putArts) != 2 || len(fcLead.delArts) != 1 || fcLead.delArts[0] != "postgres@18.5" {
+		t.Fatalf("artifacts put=%v del=%v", fcLead.putArts, fcLead.delArts)
+	}
+
+	// Resolve failure aborts before PutRuntimeArtifacts; PutRuntimeArtifacts error rolls back cleanly.
+	rr.resolveErr = domain.ErrSignatureInvalid
+	if resp, _ := fLead.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "postgres@18.5"}); resp.StatusCode != 502 {
+		t.Fatalf("leader resolve failure = %d, want 502", resp.StatusCode)
+	}
+	rr.resolveErr = nil
+	fcLead.putErr = domain.ErrNoLeader
+	fcLead.delArts = nil
+	if resp, _ := fLead.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "postgres@18.5"}); resp.StatusCode != 503 || len(fcLead.delArts) != 1 {
+		t.Fatalf("PutRuntimeArtifacts error = %d del=%v, want 503 + rollback", resp.StatusCode, fcLead.delArts)
+	}
 }

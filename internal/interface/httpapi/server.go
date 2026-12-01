@@ -91,6 +91,20 @@ type Runtimes interface {
 	Available(engine domain.Engine) []domain.RuntimeRef
 }
 
+// RuntimeResolver is optionally implemented by Runtimes to resolve upstream
+// builds and report per-platform availability and compatibility reasons.
+type RuntimeResolver interface {
+	Resolve(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
+	AvailableReport(ctx context.Context, engine domain.Engine, series string, platforms []string) domain.AvailableReport
+}
+
+// ClusterArtifactStore is optionally implemented by Cluster implementations
+// that persist leader-resolved upstream artifacts in Raft.
+type ClusterArtifactStore interface {
+	PutRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef, platform string, artifacts []domain.Artifact) error
+	DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef) error
+}
+
 // Server holds the API's dependencies.
 type Server struct {
 	// branchAudiences remembers who sees each branch (name -> Audience) from
@@ -663,7 +677,13 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrRuntimeNotInstalled):
 		writeError(w, http.StatusNotFound, "runtime_not_installed", err.Error())
-	case errors.Is(err, domain.ErrRuntimeNotFound):
+	case errors.Is(err, domain.ErrSignatureInvalid):
+		writeError(w, http.StatusBadGateway, "signature_invalid", err.Error())
+	case errors.Is(err, domain.ErrUpstreamUnreachable):
+		writeError(w, http.StatusBadGateway, "upstream_unreachable", err.Error())
+	case errors.Is(err, domain.ErrDownloadFailed):
+		writeError(w, http.StatusBadGateway, "download_failed", err.Error())
+	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrUnsupportedArch), errors.Is(err, domain.ErrUnsupportedDistro):
 		writeError(w, http.StatusUnprocessableEntity, "runtime_unavailable", err.Error())
 	case errors.As(err, &incompat):
 		writeErrorDetails(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error(), incompat)
