@@ -20,6 +20,9 @@ func main() {
 		Version:      version,
 		Router:       r,
 		Configurable: r,
+		Handler:      r,
+		Starter:      r,
+		Pages:        proxysql.Pages,
 		Settings:     proxysql.Settings,
 		Ports:        map[string]int{"mysql": 6033, "postgres": 6133},
 	})

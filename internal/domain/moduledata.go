@@ -36,3 +36,9 @@ type AtomicModuleDataStore interface {
 	PutIfAbsentModuleData(ctx context.Context, module, key string, value []byte) (bool, error)
 	TakeModuleData(ctx context.Context, module, key string) ([]byte, bool, error)
 }
+
+// ModuleDataStamper is an optional extension of ModuleDataStore returning a
+// cheap monotonic change stamp per module so modules can cache reads safely.
+type ModuleDataStamper interface {
+	ModuleDataStamp(ctx context.Context, module string) (string, error)
+}

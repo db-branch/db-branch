@@ -330,6 +330,12 @@ type StoreBoolReply struct {
 	Err RPCError
 }
 
+// StoreStampReply is the RPC reply of Store.Stamp.
+type StoreStampReply struct {
+	Stamp string
+	Err   RPCError
+}
+
 func (r *remoteStore) List(context.Context) (map[string][]byte, error) {
 	var out StoreListReply
 	if err := r.c.Call("Plugin.List", struct{}{}, &out); err != nil {
@@ -414,6 +420,17 @@ func (r *remoteStore) Take(ctx context.Context, key string) ([]byte, bool, error
 	return out.Value, out.OK, out.Err.err()
 }
 
+func (r *remoteStore) Stamp(context.Context) (string, error) {
+	var out StoreStampReply
+	if err := r.c.Call("Plugin.Stamp", struct{}{}, &out); err != nil {
+		if isMissingRPCMethod(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return out.Stamp, out.Err.err()
+}
+
 // StoreServer serves a module's Store to it (the agent side).
 type StoreServer struct{ S ext.Store }
 
@@ -491,6 +508,18 @@ func (s *StoreServer) Take(a StorePutArgs, out *StoreGetReply) error {
 		return nil
 	}
 	out.Value, out.OK = v, true
+	return nil
+}
+
+type stampProvider interface {
+	Stamp(context.Context) (string, error)
+}
+
+func (s *StoreServer) Stamp(_ struct{}, out *StoreStampReply) error {
+	if sp, ok := s.S.(stampProvider); ok {
+		st, err := sp.Stamp(context.Background())
+		out.Stamp, out.Err = st, toRPC(err)
+	}
 	return nil
 }
 

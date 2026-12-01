@@ -651,3 +651,65 @@ func TestMigrateBranchOwner_未移行ブランチの所有者IDと表示名を�
 		t.Errorf("PutBranch dropped OwnerName = %+v", got)
 	}
 }
+
+func TestStore_ModuleDataStampとUsersStampが変更で更新される(t *testing.T) {
+	s, path := newStore(t)
+	ms0, err := s.ModuleDataStamp(ctx, "auth")
+	if err != nil || ms0 == "" {
+		t.Fatalf("initial ModuleDataStamp = (%q, %v)", ms0, err)
+	}
+	us0, err := s.UsersStamp(ctx)
+	if err != nil || us0 == "" {
+		t.Fatalf("initial UsersStamp = (%q, %v)", us0, err)
+	}
+
+	if err := s.PutModuleData(ctx, "auth", "user/a@x.io", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	ms1, _ := s.ModuleDataStamp(ctx, "auth")
+	if ms1 == ms0 {
+		t.Fatalf("ModuleDataStamp did not change on PutModuleData: %q", ms1)
+	}
+	if err := s.DeleteModuleData(ctx, "auth", "user/a@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	ms2, _ := s.ModuleDataStamp(ctx, "auth")
+	if ms2 == ms1 {
+		t.Fatalf("ModuleDataStamp did not change on DeleteModuleData: %q", ms2)
+	}
+
+	if err := s.InsertUser(ctx, domain.User{ID: "admin", Name: "admin", Hash: []byte("h")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertUser(ctx, domain.User{ID: "user:a@x.io", Email: "a@x.io", Name: "A", Hash: []byte("h")}); err != nil {
+		t.Fatal(err)
+	}
+	us1, _ := s.UsersStamp(ctx)
+	if us1 == us0 {
+		t.Fatalf("UsersStamp did not change on InsertUser: %q", us1)
+	}
+	if err := s.PutUser(ctx, domain.User{ID: "user:a@x.io", Email: "a@x.io", Name: "Alice", Hash: []byte("h")}); err != nil {
+		t.Fatal(err)
+	}
+	us2, _ := s.UsersStamp(ctx)
+	if us2 == us1 {
+		t.Fatalf("UsersStamp did not change on PutUser: %q", us2)
+	}
+	if err := s.DeleteUser(ctx, "user:a@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	us3, _ := s.UsersStamp(ctx)
+	if us3 == us2 {
+		t.Fatalf("UsersStamp did not change on DeleteUser: %q", us3)
+	}
+
+	// External write to state file changes stamp via stat.
+	other := &filestore.Store{Path: path}
+	stBefore, _ := other.UsersStamp(ctx)
+	if err := s.PutModuleData(ctx, "auth", "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if stAfter, _ := other.UsersStamp(ctx); stAfter == stBefore {
+		t.Fatalf("external store instance did not see stamp change: %q", stAfter)
+	}
+}

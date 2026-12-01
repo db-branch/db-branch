@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -24,6 +25,7 @@ type Store struct {
 	// exists outside state.json (e.g. auth.json) when guarding the last user.
 	LegacyAdminActive func() bool
 	mu                sync.Mutex
+	changeSeq         atomic.Uint64
 }
 
 var (
@@ -36,7 +38,9 @@ var (
 	_ domain.ClusterIDStore      = (*Store)(nil)
 	_ domain.TokenStore          = (*Store)(nil)
 	_ domain.UserStore           = (*Store)(nil)
+	_ domain.UserStamper         = (*Store)(nil)
 	_ domain.ModuleDataStore     = (*Store)(nil)
+	_ domain.ModuleDataStamper   = (*Store)(nil)
 	_ domain.BaseRefreshStore    = (*Store)(nil)
 	_ domain.UpdateStore         = (*Store)(nil)
 )
@@ -95,7 +99,33 @@ func (s *Store) update(f func(*state) error) error {
 	if err := f(&st); err != nil {
 		return err
 	}
-	return s.save(st)
+	if err := s.save(st); err != nil {
+		return err
+	}
+	s.changeSeq.Add(1)
+	return nil
+}
+
+func (s *Store) stamp() (string, error) {
+	seq := s.changeSeq.Load()
+	info, err := os.Stat(s.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Sprintf("missing:%d", seq), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%d:%d", fileStampID(info), info.ModTime().UnixNano(), info.Size(), seq), nil
+}
+
+// UsersStamp returns a change stamp that updates whenever the state file changes.
+func (s *Store) UsersStamp(context.Context) (string, error) {
+	return s.stamp()
+}
+
+// ModuleDataStamp returns a change stamp that updates whenever the state file changes.
+func (s *Store) ModuleDataStamp(_ context.Context, _ string) (string, error) {
+	return s.stamp()
 }
 
 func (s *Store) read() (state, error) {

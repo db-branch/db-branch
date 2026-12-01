@@ -23,11 +23,23 @@ type fakeProxy struct {
 	logins []string
 	ran    []string
 	failOn string
+	// tables are the rows each stats table answers with, by table name.
+	tables map[string][][]any
+	// failRead names a table whose query fails; failScan and failIter one
+	// whose rows fail to scan or to iterate to the end.
+	failRead, failScan, failIter string
+	// failReadMsg is what the failing query says (default "proxysql said no").
+	failReadMsg string
+	// onExec runs before each statement (to hold an apply half-way).
+	onExec func()
 }
 
 type conn struct{ p *fakeProxy }
 
 func (c conn) ExecContext(_ context.Context, q string, args ...any) (sql.Result, error) {
+	if c.p.onExec != nil {
+		c.p.onExec()
+	}
 	c.p.ran = append(c.p.ran, fmt.Sprintf("%s %v", q, args))
 	if c.p.failOn != "" && strings.Contains(q, c.p.failOn) {
 		return nil, errors.New("proxysql said no")
@@ -38,6 +50,59 @@ func (c conn) ExecContext(_ context.Context, q string, args ...any) (sql.Result,
 	return nil, nil
 }
 func (conn) Close() error { return nil }
+
+func (c conn) QueryContext(_ context.Context, q string, _ ...any) (proxysql.Rows, error) {
+	if c.p.failRead != "" && strings.Contains(q, c.p.failRead) {
+		if c.p.failReadMsg != "" {
+			return nil, errors.New(c.p.failReadMsg)
+		}
+		return nil, errors.New("proxysql said no")
+	}
+	for table, rows := range c.p.tables {
+		if strings.Contains(q, " "+table) {
+			r := &fakeRows{rows: rows, pos: -1}
+			r.scanErr = c.p.failScan != "" && strings.Contains(q, c.p.failScan)
+			r.iterErr = c.p.failIter != "" && strings.Contains(q, c.p.failIter)
+			return r, nil
+		}
+	}
+	return &fakeRows{pos: -1}, nil
+}
+
+type fakeRows struct {
+	rows             [][]any
+	pos              int
+	scanErr, iterErr bool
+}
+
+func (r *fakeRows) Next() bool   { r.pos++; return r.pos < len(r.rows) }
+func (r *fakeRows) Close() error { return nil }
+func (r *fakeRows) Err() error {
+	if r.iterErr {
+		return errors.New("connection lost")
+	}
+	return nil
+}
+func (r *fakeRows) Scan(dest ...any) error {
+	if r.scanErr {
+		return errors.New("bad row")
+	}
+	for i, d := range dest {
+		switch d := d.(type) {
+		case *string:
+			*d = fmt.Sprint(r.rows[r.pos][i])
+		case *int:
+			*d = r.rows[r.pos][i].(int)
+		case *int64:
+			*d = int64(r.rows[r.pos][i].(int))
+		case *uint64:
+			*d = uint64(r.rows[r.pos][i].(int))
+		default:
+			return fmt.Errorf("unsupported %T", d)
+		}
+	}
+	return nil
+}
 
 func (p *fakeProxy) open(user, password, _ string) (proxysql.DB, error) {
 	p.logins = append(p.logins, user)
@@ -216,5 +281,164 @@ func TestStatements_ルールのユーザー名をusernameカラムに入れる(
 	}
 	if !strings.Contains(got, "username") || !strings.Contains(got, "app") {
 		t.Errorf("rule insert: %s", got)
+	}
+}
+
+func statsProxy(t *testing.T) (*proxysql.Admin, *fakeProxy) {
+	a, p := newAdmin(t)
+	// db-branch has set the proxy up already: reading takes nothing over.
+	p.creds = "dbbranch:pw"
+	_ = os.MkdirAll(filepath.Dir(a.CredFile), 0o755)
+	_ = os.WriteFile(a.CredFile, []byte(`{"user":"dbbranch","password":"pw"}`), 0o600)
+	p.tables = map[string][][]any{
+		"stats_mysql_global": {{"Questions", 1234}, {"Client_Connections_connected", 7}, {"Slow_queries", 2}},
+		"stats_mysql_connection_pool": {
+			{1001, "192.0.2.10", 40001, "ONLINE", 3, 4, 90, 1, 5000, 250},
+			{1002, "192.0.2.11", 40002, "SHUNNED", 0, 0, 5, 9, 10, 9000},
+		},
+		"stats_mysql_query_rules":     {{1001, 42}, {2000000000, 3}},
+		"stats_mysql_query_digest":    {{1001, "app", "SELECT ?", 500, 80000}},
+		"stats_pgsql_connection_pool": {{2002, "192.0.2.11", 40010, "ONLINE", 1, 0, 2, 0, 8, 120}},
+	}
+	return a, p
+}
+
+func TestStats_ブランチ名つきでバックエンドとルールとダイジェストを読む(t *testing.T) {
+	a, _ := statsProxy(t)
+
+	st, err := a.Stats(ctx, map[int]string{1001: "feature-x", 1002: "pr-1", 2002: "pg-one"})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Questions != 1234 || st.ClientConnections != 7 || st.SlowQueries != 2 {
+		t.Errorf("globals: %+v", st)
+	}
+	if len(st.Backends) != 3 {
+		t.Fatalf("backends: %+v", st.Backends)
+	}
+	b := st.Backends[0]
+	if b.Protocol != "mysql" || b.Branch != "feature-x" || b.Host != "192.0.2.10" || b.Port != 40001 || b.Status != "ONLINE" ||
+		b.ConnUsed != 3 || b.ConnFree != 4 || b.ConnOK != 90 || b.ConnErr != 1 || b.Queries != 5000 || b.LatencyUS != 250 {
+		t.Errorf("backend: %+v", b)
+	}
+	if st.Backends[1].Status != "SHUNNED" || st.Backends[2].Protocol != "postgres" || st.Backends[2].Branch != "pg-one" {
+		t.Errorf("backends: %+v", st.Backends)
+	}
+	if len(st.Rules) != 2 || st.Rules[0].Branch != "feature-x" || st.Rules[0].Hits != 42 || st.Rules[1].Branch != "" {
+		t.Errorf("rules: %+v", st.Rules)
+	}
+	if len(st.Digests) != 1 || st.Digests[0].Branch != "feature-x" || st.Digests[0].User != "app" || st.Digests[0].Text != "SELECT ?" ||
+		st.Digests[0].Count != 500 || st.Digests[0].TotalUS != 80000 {
+		t.Errorf("digests: %+v", st.Digests)
+	}
+	if len(st.Problems) != 0 {
+		t.Errorf("problems: %v", st.Problems)
+	}
+}
+
+func TestStats_PostgreSQL側が読めなくてもMySQL側は返し問題として知らせる(t *testing.T) {
+	a, p := statsProxy(t)
+	p.failRead = "stats_pgsql"
+
+	st, err := a.Stats(ctx, nil)
+
+	if err != nil || len(st.Backends) != 2 {
+		t.Fatalf("err %v backends %+v", err, st.Backends)
+	}
+	if len(st.Problems) == 0 || !strings.Contains(st.Problems[0], "postgres") {
+		t.Errorf("problems: %v", st.Problems)
+	}
+}
+
+func TestStats_MySQL側が読めなければエラー(t *testing.T) {
+	for _, table := range []string{"stats_mysql_global", "stats_mysql_connection_pool", "stats_mysql_query_rules", "stats_mysql_query_digest"} {
+		a, p := statsProxy(t)
+		p.failRead = table
+		if _, err := a.Stats(ctx, nil); err == nil || !strings.Contains(err.Error(), table) {
+			t.Errorf("%s: %v", table, err)
+		}
+	}
+	a, p := statsProxy(t)
+	p.creds = "someone:else"
+	if _, err := a.Stats(ctx, nil); err == nil {
+		t.Error("cannot log in: want error")
+	}
+}
+
+// cfgWithNames is cfg with a comment rule per branch: what the module reads
+// branch names back from.
+var cfgWithNames = routing.Config{
+	MySQL: routing.Tables{
+		Servers: cfg.MySQL.Servers,
+		Users:   cfg.MySQL.Users,
+		Rules: []routing.Rule{
+			{ID: 1001, FlagIn: 100, Pattern: `/\*\s*db_branch\s*=\s*'feature-x'\s*\*/`, Hostgroup: 1001, Apply: true},
+			{ID: 1002, FlagIn: 100, Pattern: `/\*\s*db_branch\s*=\s*'pr-1'\s*\*/`, Hostgroup: 1002, Apply: true},
+		},
+	},
+}
+
+func TestStats_読み取りの途中で失敗したらどの表か分かるエラーにする(t *testing.T) {
+	for _, table := range []string{"stats_mysql_global", "stats_mysql_connection_pool", "stats_mysql_query_rules", "stats_mysql_query_digest"} {
+		for name, set := range map[string]func(*fakeProxy){
+			"scan": func(p *fakeProxy) { p.failScan = table },
+			"iter": func(p *fakeProxy) { p.failIter = table },
+		} {
+			a, p := statsProxy(t)
+			set(p)
+			if _, err := a.Stats(ctx, nil); err == nil || !strings.Contains(err.Error(), table) {
+				t.Errorf("%s %s: %v", table, name, err)
+			}
+		}
+	}
+}
+
+func TestStats_既定のドライバーで届かなければエラー(t *testing.T) {
+	a := &proxysql.Admin{Addr: "127.0.0.1:1", CredFile: filepath.Join(t.TempDir(), "admin.json")}
+	_ = os.WriteFile(a.CredFile, []byte(`{"user":"dbbranch","password":"x"}`), 0o600)
+	if _, err := a.Stats(ctx, nil); err == nil {
+		t.Error("want error")
+	}
+}
+
+func TestStats_PostgreSQLの統計表がないProxySQLでは問題にしない(t *testing.T) {
+	a, p := statsProxy(t)
+	p.failRead, p.failReadMsg = "stats_pgsql", "Error 1146: no such table: stats_pgsql_global"
+
+	st, err := a.Stats(ctx, nil)
+
+	if err != nil || len(st.Problems) != 0 || len(st.Backends) != 2 {
+		t.Errorf("err %v problems %v backends %d", err, st.Problems, len(st.Backends))
+	}
+}
+
+func TestStats_数値でない値は読めなかったことにする(t *testing.T) {
+	a, p := statsProxy(t)
+	p.tables["stats_mysql_global"] = [][]any{{"Questions", "-5"}}
+
+	if _, err := a.Stats(ctx, nil); err == nil || !strings.Contains(err.Error(), "stats_mysql_global") {
+		t.Errorf("negative counter: %v", err)
+	}
+}
+
+func TestStats_まだ設定していないProxySQLは乗っ取らず未設定と伝える(t *testing.T) {
+	a, p := newAdmin(t) // default credentials, no credential file
+
+	_, err := a.Stats(ctx, nil)
+
+	if err == nil || !strings.Contains(err.Error(), "not set up") {
+		t.Errorf("err: %v", err)
+	}
+	if len(p.logins) != 0 || len(p.ran) != 0 {
+		t.Errorf("reading must not log in or change anything: %v %v", p.logins, p.ran)
+	}
+	if _, statErr := os.Stat(a.CredFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error("no credentials may be written by a read")
+	}
+	_ = os.MkdirAll(filepath.Dir(a.CredFile), 0o755)
+	_ = os.WriteFile(a.CredFile, []byte("{"), 0o600)
+	if _, err := a.Stats(ctx, nil); err == nil {
+		t.Error("broken credential file: want error")
 	}
 }

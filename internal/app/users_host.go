@@ -142,6 +142,13 @@ func (h userHostAdapter) VerifyPassword(ctx context.Context, client, username, p
 	return toExtUser(u), nil
 }
 
+func (h userHostAdapter) Stamp(ctx context.Context) (string, error) {
+	if sp, ok := h.auth.Users.(domain.UserStamper); ok {
+		return sp.UsersStamp(ctx)
+	}
+	return "", nil
+}
+
 // mergeSingleNodeUsers reconciles snapUsers (state.json) with auth.json creds
 // so the newer built-in "admin" password/updated_at wins on cluster init.
 func mergeSingleNodeUsers(snapUsers []domain.User, cred auth.Credentials, hasCred bool) []domain.User {

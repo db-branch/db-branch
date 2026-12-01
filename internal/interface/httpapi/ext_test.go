@@ -430,3 +430,107 @@ func TestHTTPAPI_個人トークンは所有者のロールを保持しviewerの
 		t.Errorf("admin personal token DELETE bob's branch: %d %v, want 403 forbidden", resp.StatusCode, body)
 	}
 }
+
+type ssoAuditAPI struct {
+	lowercase bool
+}
+
+func (a ssoAuditAPI) Serve(_ context.Context, r ext.Request) (ext.Response, error) {
+	switch r.Path {
+	case "/sso/callback":
+		switch r.RawQuery {
+		case "ok=1":
+			return ext.Response{Status: 302, Headers: map[string]string{"Location": "/?sso_ticket=t1"}}, nil
+		case "fail_user=1":
+			if a.lowercase {
+				return ext.Response{Status: 302, Headers: map[string]string{
+					"location":               "/?sso_error=local+unlinked",
+					"x-db-branch-audit-user": "user:alice@example.com",
+				}}, nil
+			}
+			return ext.Response{Status: 302, Headers: map[string]string{
+				"Location":               "/?sso_error=local+unlinked",
+				"X-Db-Branch-Audit-User": "user:alice@example.com",
+			}}, nil
+		default:
+			return ext.Response{Status: 302, Headers: map[string]string{"Location": "/?sso_error=invalid+state"}}, nil
+		}
+	}
+	return ext.Response{Status: 404}, nil
+}
+
+func TestExt_SSOコールバック失敗が監査ログに記録され古いメールのトークンも失効する(t *testing.T) {
+	f := newFixture(t)
+	sink := &recordingSink{}
+	f.srv.Ext = ext.Module{AuditSink: sink}
+	f.srv.ExtHandlers = map[string]ext.Handler{"auth": ssoAuditAPI{}}
+	f.srv.ExtPublic = map[string][]string{"auth": {"/sso/"}}
+	h := f.srv.Handler(false)
+
+	// Successful callback does not record failure audit.
+	resp, _ := send(t, h, "GET", "/v1/ext/auth/sso/callback?ok=1", nil, nil)
+	if resp.StatusCode != 302 || len(sink.events) != 0 {
+		t.Fatalf("ok callback: status=%d events=%+v", resp.StatusCode, sink.events)
+	}
+	// Anonymous callback failure is audited as auth.login failed.
+	resp, _ = send(t, h, "GET", "/v1/ext/auth/sso/callback?bad=1", nil, nil)
+	if resp.StatusCode != 302 || len(sink.events) != 1 {
+		t.Fatalf("anon fail callback: status=%d events=%+v", resp.StatusCode, sink.events)
+	}
+	if ev := sink.events[0]; ev.Action != "auth.login" || ev.Outcome != ext.OutcomeFailed || ev.Resource.Kind != "auth" || ev.Resource.Name != "sso" || ev.Principal.ID != "anonymous" {
+		t.Errorf("unexpected anon fail event: %+v", ev)
+	}
+	// Callback failure with X-Db-Branch-Audit-User records that user principal and strips internal header.
+	resp, _ = send(t, h, "GET", "/v1/ext/auth/sso/callback?fail_user=1", nil, nil)
+	if resp.Header.Get("X-Db-Branch-Audit-User") != "" {
+		t.Errorf("internal header leaked to client: %q", resp.Header.Get("X-Db-Branch-Audit-User"))
+	}
+	if len(sink.events) != 2 || sink.events[1].Principal.ID != "user:alice@example.com" || sink.events[1].Outcome != ext.OutcomeFailed {
+		t.Errorf("user fail event: %+v", sink.events)
+	}
+	// POST callback failure (e.g. form_post / SAML) and lowercase header keys are handled identically.
+	f.srv.ExtHandlers["auth"] = ssoAuditAPI{lowercase: true}
+	resp, _ = send(t, h, "POST", "/v1/ext/auth/sso/callback?fail_user=1", nil, nil)
+	if resp.StatusCode != 302 || resp.Header.Get("X-Db-Branch-Audit-User") != "" {
+		t.Fatalf("POST callback fail: status=%d header=%q", resp.StatusCode, resp.Header.Get("X-Db-Branch-Audit-User"))
+	}
+	if len(sink.events) != 3 || sink.events[2].Action != "auth.login" || sink.events[2].Outcome != ext.OutcomeFailed || sink.events[2].Principal.ID != "user:alice@example.com" {
+		t.Errorf("POST user fail event: %+v", sink.events)
+	}
+
+	// Deleting SSO user whose email changed revokes both old OwnerID (via X-Db-Branch-Revoke-Owner, case-insensitive) and new email tokens.
+	toks := &token.Service{Store: &filestore.Store{Path: filepath.Join(t.TempDir(), "t.json")}, Clock: time.Now}
+	f.srv.Tokens, f.srv.TokenAuth = toks, toks
+	f.srv.ExtHandlers = map[string]ext.Handler{"auth": revokeOwnerAPI{lowercase: true}}
+	oldSec, _, err := toks.CreatePersonal(ctx, ext.Principal{ID: "user:old@example.com", Name: "old@example.com"}, "old", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSec, _, err := toks.CreatePersonal(ctx, ext.Principal{ID: "user:new@example.com", Name: "new@example.com"}, "new", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminCookie, adminCSRF := login(t, f)
+	resp, _ = send(t, h, "DELETE", "/v1/ext/auth/users/new@example.com", nil, withSession(adminCookie, adminCSRF))
+	if resp.StatusCode != 204 || resp.Header.Get("X-Db-Branch-Revoke-Owner") != "" {
+		t.Fatalf("delete renamed user: status=%d header=%q", resp.StatusCode, resp.Header.Get("X-Db-Branch-Revoke-Owner"))
+	}
+	if resp, _ := send(t, h, "GET", "/v1/branches", nil, as(oldSec)); resp.StatusCode != 401 {
+		t.Errorf("old owner token after delete: got %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := send(t, h, "GET", "/v1/branches", nil, as(newSec)); resp.StatusCode != 401 {
+		t.Errorf("new email token after delete: got %d, want 401", resp.StatusCode)
+	}
+}
+
+type revokeOwnerAPI struct{ lowercase bool }
+
+func (a revokeOwnerAPI) Serve(_ context.Context, r ext.Request) (ext.Response, error) {
+	if r.Method == http.MethodDelete && r.Path == "/users/new@example.com" {
+		if a.lowercase {
+			return ext.Response{Status: 204, Headers: map[string]string{"x-db-branch-revoke-owner": "user:old@example.com"}}, nil
+		}
+		return ext.Response{Status: 204, Headers: map[string]string{"X-Db-Branch-Revoke-Owner": "user:old@example.com"}}, nil
+	}
+	return ext.Response{Status: 200, Body: []byte(`{}`)}, nil
+}

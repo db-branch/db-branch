@@ -265,3 +265,48 @@ func TestRemoteStore_古いホストでのフォールバックと通信エラ�
 		t.Error("expected RPC error after Close on Take")
 	}
 }
+
+type stampedTestStore struct {
+	plainStore
+	stamp string
+	err   error
+}
+
+func (s *stampedTestStore) Stamp(context.Context) (string, error) {
+	return s.stamp, s.err
+}
+
+func TestRemoteStore_Stamp委譲と古いホストでのフォールバック(t *testing.T) {
+	ctx := context.Background()
+	st := &stampedTestStore{plainStore: plainStore{data: map[string][]byte{}}, stamp: "v1"}
+	rs := &remoteStore{c: dialRPCForTest(t, &StoreServer{S: st})}
+	if got, err := rs.Stamp(ctx); err != nil || got != "v1" {
+		t.Fatalf("Stamp = (%q, %v), want v1", got, err)
+	}
+	st.stamp = "v2"
+	if got, err := rs.Stamp(ctx); err != nil || got != "v2" {
+		t.Fatalf("Stamp after change = (%q, %v), want v2", got, err)
+	}
+	st.err = errors.New("stamp-boom")
+	if _, err := rs.Stamp(ctx); err == nil {
+		t.Fatal("expected Stamp error propagation")
+	}
+
+	// Non-stamper store returns empty stamp cleanly.
+	plainRS := &remoteStore{c: dialRPCForTest(t, &StoreServer{S: &plainStore{data: map[string][]byte{}}})}
+	if got, err := plainRS.Stamp(ctx); err != nil || got != "" {
+		t.Fatalf("plain Stamp = (%q, %v), want empty", got, err)
+	}
+
+	// Legacy host without Stamp RPC returns empty stamp cleanly without error.
+	legacyRS := &remoteStore{c: dialRPCForTest(t, &legacyStoreServer{S: &plainStore{data: map[string][]byte{}}})}
+	if got, err := legacyRS.Stamp(ctx); err != nil || got != "" {
+		t.Fatalf("legacy Stamp = (%q, %v), want empty", got, err)
+	}
+
+	// Closed client returns transport error.
+	_ = rs.c.Close()
+	if _, err := rs.Stamp(ctx); err == nil {
+		t.Fatal("expected RPC error after Close on Stamp")
+	}
+}

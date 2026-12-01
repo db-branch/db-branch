@@ -108,17 +108,22 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, node string) bo
 // forwardStatus is forward that also tells the status it answered with
 // (0 when it answered with an error of its own, or did not forward).
 func (s *Server) forwardStatus(w http.ResponseWriter, r *http.Request, node string) (handled bool, status int) {
+	handled, status, _ = s.forwardCapture(w, r, node)
+	return handled, status
+}
+
+func (s *Server) forwardCapture(w http.ResponseWriter, r *http.Request, node string, stripKeys ...string) (handled bool, status int, captured map[string]string) {
 	if !s.remote(node) {
-		return false, 0
+		return false, 0, nil
 	}
 	if forwardedFromNode(r) {
 		fail(w, fmt.Errorf("%w: forwarded here, but this node sees it on %s", dbbranch.ErrOtherNode, node))
-		return true, 0
+		return true, 0, nil
 	}
 	rec, err := s.forwardTo(r, node)
 	if err != nil {
 		fail(w, err)
-		return true, 0
+		return true, 0, nil
 	}
 	if rec.status == http.StatusAccepted {
 		// The operation was recorded through Raft on the other node; wait
@@ -130,12 +135,21 @@ func (s *Server) forwardStatus(w http.ResponseWriter, r *http.Request, node stri
 			s.waitOperation(r.Context(), op.ID)
 		}
 	}
+	if len(stripKeys) > 0 {
+		captured = make(map[string]string, len(rec.header))
+		for k, vals := range rec.header {
+			if len(vals) > 0 {
+				captured[k] = vals[0]
+			}
+		}
+		delHeadersFold(rec.header, stripKeys...)
+	}
 	for k, v := range rec.header {
 		w.Header()[k] = v
 	}
 	w.WriteHeader(rec.status)
 	_, _ = w.Write(rec.body.Bytes())
-	return true, rec.status
+	return true, rec.status, captured
 }
 
 // forwardTo runs r on node and returns the buffered response.
