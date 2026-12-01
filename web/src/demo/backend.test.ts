@@ -659,6 +659,10 @@ describe("history graph and module", () => {
   it("says the module is there so the console offers recording", () => {
     expect(get("/v1/capabilities").record).toBe(true);
     expect(get("/v1/capabilities").modules).toContain("history " + get("/v1/capabilities").version);
+    expect(call("GET", "/v1/ext/history/status")).toMatchObject({
+      status: 200,
+      body: { engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run"] },
+    });
   });
   it("makes up the same transactions every time, newest first, on every line", () => {
     const a = events("alex-orders-report", "?line=2").body as any;

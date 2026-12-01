@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -50,6 +52,34 @@ type historyRestorePreview struct {
 	GTID     string `json:"gtid"`
 	Time     string `json:"time"`
 	SQL      string `json:"sql,omitempty"`
+}
+
+type historyStatusView struct {
+	Capabilities []string `json:"capabilities"`
+}
+
+// checkHistoryDryRun verifies the history module on the branch's node
+// advertises "restore_dry_run" before sending dry_run: true, because older
+// history releases ignore unknown JSON fields and would execute a real restore.
+func checkHistoryDryRun(ctx context.Context, c Client, n domain.Name) error {
+	var br struct {
+		Node string `json:"node"`
+	}
+	if err := c.Do(ctx, "GET", "/v1/branches/"+n.String(), nil, &br); err != nil {
+		return fmt.Errorf("this history module dry-run check failed reading branch %s: %w; restore was not started", n, err)
+	}
+	statusPath := "/v1/ext/history/status"
+	if br.Node != "" {
+		statusPath += "?node=" + url.QueryEscape(br.Node)
+	}
+	var st historyStatusView
+	if err := c.Do(ctx, "GET", statusPath, nil, &st); err != nil {
+		return fmt.Errorf("this history module does not support restore preview (status check failed: %w); update the history module", err)
+	}
+	if !slices.Contains(st.Capabilities, "restore_dry_run") {
+		return fmt.Errorf("this history module does not support restore preview; update the history module")
+	}
+	return nil
 }
 
 func historyRowsLabel(tx historyTxView) string {
@@ -228,6 +258,9 @@ func (a *App) restoreRun(opts *restoreHistoryOpts) func(*cobra.Command, []string
 			}
 			path := "/v1/ext/history/branches/" + n.String() + "/restore"
 			if opts.dryRun {
+				if err := checkHistoryDryRun(cmd.Context(), c, n); err != nil {
+					return err
+				}
 				body["dry_run"] = true
 				var preview historyRestorePreview
 				if err := c.Do(cmd.Context(), "POST", path, body, &preview); err != nil {

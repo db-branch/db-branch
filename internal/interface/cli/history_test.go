@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -95,6 +96,12 @@ func TestBranchHistory_未記録や空や不正な引数を扱う(t *testing.T) 
 func TestBranchRestore_GTIDや時刻指定で復元できドライランでプレビューできる(t *testing.T) {
 	const g = "bcbb7a9f-de9f-11f1-b6b1-bc24113d770e:8"
 	api := newFakeAPI()
+	api.answers["GET /v1/branches/x"] = map[string]any{"name": "x", "node": "n1"}
+	api.answers["GET /v1/ext/history/status?node=n1"] = map[string]any{
+		"record_all":   false,
+		"licensed":     true,
+		"capabilities": []string{"restore_dry_run"},
+	}
 	api.answers["POST /v1/ext/history/branches/x/restore"] = map[string]any{
 		"dry_run": true, "line": 0, "base": "c1", "base_gtid": "bcbb7a9f-de9f-11f1-b6b1-bc24113d770e:5",
 		"replay": 3, "gtid": g, "time": "2026-11-12T10:08:00Z", "sql": "insert into d.t values (8)",
@@ -167,5 +174,64 @@ func TestBranchRestore_引数の組み合わせ不正を拒否する(t *testing.
 		if code, _, _ := runAPI(t, api, args...); code == 0 {
 			t.Errorf("%v should fail", args)
 		}
+	}
+}
+
+func TestBranchRestore_古いモジュールではdry_runを呼ばず理由を出して止める(t *testing.T) {
+	const g = "bcbb7a9f-de9f-11f1-b6b1-bc24113d770e:8"
+
+	// Old 0.1.5 module: /status returns 200 without capabilities.
+	for _, args := range [][]string{
+		{"branch", "restore", "x", "--gtid", g, "--dry-run"},
+		{"branch", "restore", "x", "--time", "2026-11-12T10:08:30Z", "--dry-run"},
+	} {
+		oldAPI := newFakeAPI()
+		oldAPI.answers["GET /v1/branches/x"] = map[string]any{"name": "x", "node": "n2"}
+		oldAPI.answers["GET /v1/ext/history/status?node=n2"] = map[string]any{
+			"record_all": false, "licensed": true, "engines": []string{"mysql"},
+		}
+		oldAPI.answers["POST /v1/ext/history/branches/x/restore"] = accepted("op_should_not_run", "history.restore")
+		code, _, errOut := runAPI(t, oldAPI, args...)
+		if code == 0 {
+			t.Fatalf("%v: expected failure on old history module", args)
+		}
+		if !strings.Contains(errOut, "does not support restore preview") || !strings.Contains(errOut, "update") {
+			t.Errorf("%v: stderr = %q", args, errOut)
+		}
+		if slices.Contains(oldAPI.requests, "POST /v1/ext/history/branches/x/restore") {
+			t.Fatalf("%v: must NOT POST /restore when restore_dry_run capability is absent: %v", args, oldAPI.requests)
+		}
+	}
+
+	// Status check error must also stop before POST /restore.
+	errAPI := newFakeAPI()
+	errAPI.answers["GET /v1/branches/x"] = map[string]any{"name": "x", "node": "n2"}
+	code, _, errOut := runAPI(t, errAPI, "branch", "restore", "x", "--gtid", g, "--dry-run")
+	if code == 0 || !strings.Contains(errOut, "update") {
+		t.Errorf("status error: code=%d err=%q", code, errOut)
+	}
+	if slices.Contains(errAPI.requests, "POST /v1/ext/history/branches/x/restore") {
+		t.Fatalf("must NOT POST /restore on status error: %v", errAPI.requests)
+	}
+
+	// Branch lookup error must NOT fall back to an unscoped node status check.
+	branchErrAPI := newFakeAPI()
+	branchErrAPI.answers["GET /v1/ext/history/status"] = map[string]any{"capabilities": []string{"restore_dry_run"}}
+	branchErrAPI.answers["POST /v1/ext/history/branches/x/restore"] = accepted("op_should_not_run", "history.restore")
+	code, _, errOut = runAPI(t, branchErrAPI, "branch", "restore", "x", "--gtid", g, "--dry-run")
+	if code == 0 || !strings.Contains(errOut, "dry-run check failed") {
+		t.Errorf("branch error: code=%d err=%q", code, errOut)
+	}
+	if slices.Contains(branchErrAPI.requests, "GET /v1/ext/history/status") || slices.Contains(branchErrAPI.requests, "POST /v1/ext/history/branches/x/restore") {
+		t.Fatalf("must stop immediately when branch lookup fails: %v", branchErrAPI.requests)
+	}
+
+	// Non-dry-run restore continues to work against old 0.1.5 modules.
+	realOld := newFakeAPI()
+	realOld.answers["POST /v1/ext/history/branches/x/restore"] = accepted("op_old", "history.restore")
+	realOld.opStates = []map[string]any{{"id": "op_old", "state": "succeeded"}}
+	code, out, errOut := runAPI(t, realOld, "branch", "restore", "x", "--gtid", g)
+	if code != 0 || !strings.Contains(out, "Restored x") {
+		t.Fatalf("real restore on old module: code=%d out=%q err=%q", code, out, errOut)
 	}
 }

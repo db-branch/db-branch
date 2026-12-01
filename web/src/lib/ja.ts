@@ -469,6 +469,10 @@ export const ja: Record<string, string> = {
   "Keep every change so you can go back to any point, not only to checkpoints. Decided now: it cannot be turned on or off after the Branch is created.":
     "すべての変更を残し、チェックポイントだけでなく任意の時点に戻せるようにします。作成時にだけ決められ、Branch を作ったあとにオンにもオフにもできません。",
   "Reset {name} to the data of its Snapshot? Changes you made are lost. Checkpoints are kept.": "{name} を Snapshot のデータに戻しますか？ 加えた変更は失われます。チェックポイントは残ります。",
+  "Restore {name} to {time}? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.":
+    "{name} を {time} の時点へ復元しますか？Branch は新しいラインで継続します。現在の {name} の状態は置き換えられ保存されません。必要になりそうな場合は先にチェックポイントを保存してください。既存のチェックポイントはすべて残ります。",
+  "Restore preview is not supported by this history module. Update the history module to enable it.":
+    "現在の history モジュールは復元プレビューに未対応です。利用するには history モジュールを更新してください。",
   // Branch upgrade
   "Upgrades need the node's own ZFS, like Checkpoints.": "アップグレードは Checkpoint と同じく、ノード自身の ZFS が必要です。",
   "Server log during the upgrade": "アップグレード中のサーバーログ",

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { HistoryTx } from "../api";
-import { filterTxs, firstLine, hasHistoryModule, mergeLineEvents, rowsLabel, tablesOf, txNumber } from "./history";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, type HistoryRestorePreview, type HistoryStatus, type HistoryTx } from "../api";
+import { filterTxs, firstLine, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
 
 describe("hasHistoryModule", () => {
   it("is true only when the history module is loaded", () => {
@@ -79,5 +79,59 @@ describe("mergeLineEvents", () => {
     const newest = [mk(4, "", []), mk(3, "", [])];
     const older = [mk(3, "", []), mk(2, "", []), mk(1, "", [])];
     expect(mergeLineEvents(newest, older).map((x) => x.gtid)).toEqual(["u:1", "u:2", "u:3", "u:4"]);
+  });
+});
+
+describe("hasRestorePreview and prepareHistoryRestore", () => {
+  const origFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  it("recognizes restore_dry_run capability only when explicitly present", () => {
+    expect(hasRestorePreview({ capabilities: ["restore_dry_run"] })).toBe(true);
+    expect(hasRestorePreview({ capabilities: [] })).toBe(false);
+    expect(hasRestorePreview({})).toBe(false);
+    expect(hasRestorePreview(undefined)).toBe(false);
+  });
+  it("skips preview API call when module status lacks restore_dry_run (old 0.1.5 module) or errors", async () => {
+    const preview = vi.fn<() => Promise<HistoryRestorePreview>>();
+    const fetchOld = vi.fn<(node?: string) => Promise<HistoryStatus>>().mockResolvedValue({ record_all: false, licensed: true });
+    const oldRes = await prepareHistoryRestore("n2", undefined, fetchOld, preview);
+    expect(oldRes).toEqual({ supported: false, known: true, preview: null });
+    expect(fetchOld).toHaveBeenCalledWith("n2");
+    expect(preview).not.toHaveBeenCalled();
+
+    const errRes = await prepareHistoryRestore("n2", undefined, vi.fn().mockRejectedValue(new Error("404")), preview);
+    expect(errRes).toEqual({ supported: false, known: false, preview: null });
+    expect(preview).not.toHaveBeenCalled();
+  });
+  it("calls preview API via api.historyStatus and api.historyRestorePreview when restore_dry_run is present, and guards older node responses", async () => {
+    const samplePreview: HistoryRestorePreview = { dry_run: true, line: 0, base: "cp1", replay: 1, gtid: "u:2", time: "2026-11-12T10:00:00Z" };
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === "/v1/ext/history/status?node=n1") {
+        return new Response(JSON.stringify({ capabilities: ["restore_dry_run"] }), { status: 200 });
+      }
+      if (url === "/v1/ext/history/status?node=n2") {
+        return new Response(JSON.stringify({ engines: ["mysql"], licensed: true }), { status: 200 });
+      }
+      if (url === "/v1/ext/history/branches/x/restore") {
+        return new Response(JSON.stringify(samplePreview), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const newRes = await prepareHistoryRestore("n1", undefined, api.historyStatus, () => api.historyRestorePreview("x", { line: 0, gtid: "u:2" }));
+    expect(newRes).toEqual({ supported: true, known: true, preview: samplePreview });
+    expect(fetchMock).toHaveBeenCalledWith("/v1/ext/history/status?node=n1", expect.objectContaining({ method: "GET" }));
+    expect(fetchMock).toHaveBeenCalledWith("/v1/ext/history/branches/x/restore", expect.objectContaining({ method: "POST" }));
+
+    fetchMock.mockClear();
+    const oldRes = await prepareHistoryRestore("n2", undefined, api.historyStatus, () => api.historyRestorePreview("x", { line: 0, gtid: "u:2" }));
+    expect(oldRes).toEqual({ supported: false, known: true, preview: null });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/v1/ext/history/status?node=n2", expect.anything());
   });
 });

@@ -67,6 +67,7 @@ export type HistoryTx = {
   file: string;
 };
 export type HistoryEvents = { line: number; recorded: boolean; items: HistoryTx[]; next_before: string | null; retention: string; from_tx?: string };
+export type HistoryStatus = { record_all?: boolean; retention?: string; engines?: string[]; licensed?: boolean; reason?: string; capabilities?: string[] };
 export type HistoryRestoreTarget = ({ gtid: string; time?: never } | { time: string; gtid?: never }) & { line?: number };
 export type HistoryRestorePreview = {
   dry_run: true;
@@ -519,6 +520,7 @@ export const api = {
   deleteBranch: (name: string) => call<Operation>("DELETE", `/v1/branches/${name}`),
   checkpoints: (name: string) => call<{ items: Checkpoint[] }>("GET", `/v1/branches/${name}/checkpoints`).then((r) => r.items),
   checkpointGraph: (name: string) => call<CheckpointList>("GET", `/v1/branches/${name}/checkpoints`),
+  historyStatus: (node?: string) => call<HistoryStatus>("GET", `/v1/ext/history/status${node ? `?node=${encodeURIComponent(node)}` : ""}`),
   historyEvents: (name: string, line: number, limit = 200, before?: string) =>
     call<HistoryEvents>("GET", `/v1/ext/history/branches/${name}/events?line=${line}&limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}`),
   historyRestorePreview: (name: string, to: HistoryRestoreTarget) =>

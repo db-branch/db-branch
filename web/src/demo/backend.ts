@@ -498,6 +498,11 @@ export class DemoBackend {
       const lines = this.linesOf(st).map(({ replay: _replay, ...l }) => ({ ...l, live: l.line === st.line }));
       return ok({ items: st.list, next_cursor: null, lines, live: st.line, head: st.list.find((x) => x.current)?.name ?? null });
     });
+    a("GET", "/v1/ext/history/status", "user", () =>
+      this.moduleActive("history")
+        ? ok({ record_all: s().modules.history === "on", retention: "168h0m0s", engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run"] })
+        : notFound("module"),
+    );
     a("GET", "/v1/ext/history/branches/:name/events", "user", (c) => this.historyEvents(c));
     a("POST", "/v1/ext/history/branches/:name/restore", "user", (c) => this.historyRestore(c));
     a("POST", "/v1/branches/:name/checkpoints", "user", (c) => this.createCheckpoint(c));
