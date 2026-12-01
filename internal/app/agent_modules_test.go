@@ -823,6 +823,61 @@ func TestRecordLoadErrors_LoadErrorをmoduleProblemsへ記録する(t *testing.T
 	}
 }
 
+func TestWireModulesAndSettings_audit_fail_closedがモジュールConfigureへ渡る(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	if err := st.PutSettings(ctx, "core", map[string]string{"audit.fail_closed": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &dbbranch.Service{Store: st}
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	var mu sync.Mutex
+	var got map[string]string
+	mods := []*plugin.Loaded{{
+		Info: plugin.Info{Name: "audit", Version: "0.1.5", Configurable: true},
+		Module: ext.Module{Name: "audit", Version: "0.1.5", Configurable: stubConfigurable{fn: func(_ context.Context, v map[string]string) error {
+			mu.Lock()
+			got = v
+			mu.Unlock()
+			return nil
+		}}},
+	}}
+	_ = wireModulesAndSettings(ctx, cfg, svc, srv, mods, nil, []string{"audit"}, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+	mu.Lock()
+	first := got[ext.AuditFailClosedKey]
+	mu.Unlock()
+	if first != "true" {
+		t.Errorf("%s = %q, want true", ext.AuditFailClosedKey, first)
+	}
+
+	// Dynamic setting update must re-configure the module with the new _audit_fail_closed value.
+	if err := st.PutSettings(ctx, "core", map[string]string{"audit.fail_closed": "false"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(7 * time.Second)
+	var second string
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		second = got[ext.AuditFailClosedKey]
+		mu.Unlock()
+		if second == "false" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if second != "false" {
+		t.Errorf("after dynamic update %s = %q, want false", ext.AuditFailClosedKey, second)
+	}
+}
+
 type atomicBool struct {
 	v sync.Mutex
 	b bool

@@ -135,3 +135,114 @@ func TestMCP_サイズ上限超過ボディを413で拒否する(t *testing.T) {
 		}
 	}
 }
+
+func TestAudit_監査ログの閲覧CSV出力verifyが監査対象となりuiとstatusは対象外(t *testing.T) {
+	f := newFixture(t)
+	sink := &recordingSink{}
+	f.srv.ExtHandlers = map[string]ext.Handler{"audit": &moduleAPI{}}
+	f.srv.Ext = ext.Module{Authorizer: viewerReadsOnly{}, AuditSink: sink}
+	f.srv.TokenAuth = &fakeTokens{}
+	closed := true
+	f.srv.AuditFailClosed = func() bool { return closed }
+	h := f.srv.Handler(false)
+	cookie, _ := login(t, f)
+	sink.reset()
+
+	for _, path := range []string{"/v1/ext/audit/events", "/v1/ext/audit/events.csv", "/v1/ext/audit/verify"} {
+		resp, _ := send(t, h, "GET", path, nil, withSession(cookie, ""))
+		if resp.StatusCode != 201 {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
+	}
+	got := strings.Join(sink.actions(), " ")
+	for _, want := range []string{
+		"ext.audit.read:admin:ext/audit/events:attempt",
+		"ext.audit.read:admin:ext/audit/events:ok",
+		"ext.audit.read:admin:ext/audit/events.csv:attempt",
+		"ext.audit.read:admin:ext/audit/events.csv:ok",
+		"ext.audit.read:admin:ext/audit/verify:attempt",
+		"ext.audit.read:admin:ext/audit/verify:ok",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+
+	sink.reset()
+	// UI assets and /status must not flood the audit log.
+	for _, path := range []string{"/v1/ext/audit/ui/", "/v1/ext/audit/status"} {
+		if resp, _ := send(t, h, "GET", path, nil, withSession(cookie, "")); resp.StatusCode >= 400 {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
+	}
+	if len(sink.events) != 0 {
+		t.Errorf("ui and status should not be audited, got %v", sink.actions())
+	}
+
+	// Denied reads are still audited as denied.
+	if resp, _ := send(t, h, "GET", "/v1/ext/audit/events", nil, bearer("t-branches")); resp.StatusCode != 403 {
+		t.Fatalf("branches token read: %d", resp.StatusCode)
+	}
+	if got := sink.actions(); len(got) != 1 || got[0] != "ext.audit.read:token:dev:ext/audit/events:denied" {
+		t.Errorf("denied audit read = %v", got)
+	}
+}
+
+func TestAudit_Fail_closedでauditモジュール未起動や異常時はAuditSink不在でも503で拒否する(t *testing.T) {
+	f := newFixture(t)
+	f.srv.TokenAuth = &fakeTokens{}
+	f.srv.AuditFailClosed = func() bool { return true }
+	f.srv.PendingModules = func() []string { return []string{"audit"} }
+	h := f.srv.Handler(false)
+
+	// Even moduleExempt mutating calls (like settings) must be refused over HTTPS when audit is pending/broken under fail_closed.
+	resp, body := send(t, h, "PUT", "/v1/settings/core", map[string]any{"values": map[string]string{}}, bearer("t-full"))
+	if resp.StatusCode != 503 || errCode(body) != "audit_unavailable" {
+		t.Fatalf("pending audit under fail_closed: %d %v", resp.StatusCode, body)
+	}
+
+	// Also when ModuleProblems reports an audit error without an AuditSink.
+	f.srv.PendingModules = nil
+	f.srv.ModuleProblems = func() map[string]string { return map[string]string{"audit": "load failed"} }
+	resp, body = send(t, h, "POST", "/v1/bases/prod/stop", nil, bearer("t-full"))
+	if resp.StatusCode != 503 || errCode(body) != "audit_unavailable" {
+		t.Fatalf("audit problem under fail_closed: %d %v", resp.StatusCode, body)
+	}
+
+	// Local socket remains fail-open so admin can recover.
+	if resp, _ := f.do(t, "POST", "/v1/bases/prod/stop", nil); resp.StatusCode != 204 {
+		t.Fatalf("local socket should stay open: %d", resp.StatusCode)
+	}
+}
+
+func TestAudit_fail_closed下では監査ログ閲覧CSV出力verifyもAuditSink失敗や未起動時に503で拒否されパス正規化も効く(t *testing.T) {
+	f := newFixture(t)
+	f.srv.ExtHandlers = map[string]ext.Handler{"audit": &moduleAPI{}}
+	f.srv.Ext = ext.Module{AuditSink: &recordingSink{err: errors.New("not licensed")}}
+	f.srv.TokenAuth = &fakeTokens{}
+	f.srv.AuditFailClosed = func() bool { return true }
+	h := f.srv.Handler(false)
+
+	for _, path := range []string{"/v1/ext/audit/events", "/v1/ext/audit/events.csv", "/v1/ext/audit/verify"} {
+		resp, body := send(t, h, "GET", path, nil, bearer("t-full"))
+		if resp.StatusCode != 503 || errCode(body) != "audit_unavailable" {
+			t.Fatalf("%s when AuditSink errors under fail_closed: %d %v", path, resp.StatusCode, body)
+		}
+	}
+
+	// Normalized path via ModuleAPI (./events) must still be audited.
+	sink := &recordingSink{}
+	f.srv.Ext = ext.Module{AuditSink: sink}
+	api := f.srv.ModuleAPI("audit")
+	resp, err := api.Call(t.Context(), ext.Request{
+		Method:    "GET",
+		Path:      "/./events",
+		Principal: ext.Principal{ID: "admin", Roles: []string{"admin"}},
+	})
+	if err != nil || resp.Status != 201 {
+		t.Fatalf("ModuleAPI ./events: status=%d err=%v", resp.Status, err)
+	}
+	if got := strings.Join(sink.actions(), " "); !strings.Contains(got, "ext.audit.read:admin:ext/audit/events:ok") {
+		t.Errorf("normalized ./events should be audited, got %s", got)
+	}
+}

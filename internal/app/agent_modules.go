@@ -270,7 +270,8 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			if err != nil {
 				v = map[string]string{} // a module without settings still gets the licence
 			}
-			v[ext.LicenseKey], v[ext.NodesKey], v[ext.TrialKey] = core["license.key"], strconv.Itoa(nodes()), trial
+			v[ext.LicenseKey], v[ext.NodesKey], v[ext.TrialKey], v[ext.AuditFailClosedKey] =
+				core["license.key"], strconv.Itoa(nodes()), trial, strconv.FormatBool(auditFailClosed.Load())
 			b, _ := json.Marshal(v)
 			payload := string(b)
 			cfgMu.Lock()
