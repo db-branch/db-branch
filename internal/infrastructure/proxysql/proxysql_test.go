@@ -28,11 +28,18 @@ type fakeProxy struct {
 	// failRead names a table whose query fails; failScan and failIter one
 	// whose rows fail to scan or to iterate to the end.
 	failRead, failScan, failIter string
+	// failReadMsg is what the failing query says (default "proxysql said no").
+	failReadMsg string
+	// onExec runs before each statement (to hold an apply half-way).
+	onExec func()
 }
 
 type conn struct{ p *fakeProxy }
 
 func (c conn) ExecContext(_ context.Context, q string, args ...any) (sql.Result, error) {
+	if c.p.onExec != nil {
+		c.p.onExec()
+	}
 	c.p.ran = append(c.p.ran, fmt.Sprintf("%s %v", q, args))
 	if c.p.failOn != "" && strings.Contains(q, c.p.failOn) {
 		return nil, errors.New("proxysql said no")
@@ -46,6 +53,9 @@ func (conn) Close() error { return nil }
 
 func (c conn) QueryContext(_ context.Context, q string, _ ...any) (proxysql.Rows, error) {
 	if c.p.failRead != "" && strings.Contains(q, c.p.failRead) {
+		if c.p.failReadMsg != "" {
+			return nil, errors.New(c.p.failReadMsg)
+		}
 		return nil, errors.New("proxysql said no")
 	}
 	for table, rows := range c.p.tables {
@@ -383,5 +393,25 @@ func TestStats_既定のドライバーで届かなければエラー(t *testing
 	_ = os.WriteFile(a.CredFile, []byte(`{"user":"dbbranch","password":"x"}`), 0o600)
 	if _, err := a.Stats(ctx, nil); err == nil {
 		t.Error("want error")
+	}
+}
+
+func TestStats_PostgreSQLの統計表がないProxySQLでは問題にしない(t *testing.T) {
+	a, p := statsProxy(t)
+	p.failRead, p.failReadMsg = "stats_pgsql", "Error 1146: no such table: stats_pgsql_global"
+
+	st, err := a.Stats(ctx, nil)
+
+	if err != nil || len(st.Problems) != 0 || len(st.Backends) != 2 {
+		t.Errorf("err %v problems %v backends %d", err, st.Problems, len(st.Backends))
+	}
+}
+
+func TestStats_数値でない値は読めなかったことにする(t *testing.T) {
+	a, p := statsProxy(t)
+	p.tables["stats_mysql_global"] = [][]any{{"Questions", "-5"}}
+
+	if _, err := a.Stats(ctx, nil); err == nil || !strings.Contains(err.Error(), "stats_mysql_global") {
+		t.Errorf("negative counter: %v", err)
 	}
 }

@@ -31,9 +31,13 @@ type Module struct {
 	Now func() time.Time
 
 	admin *Admin
-	mu    sync.Mutex
-	last  *ext.RouteConfig
-	host  ext.Host
+	// applyMu keeps one apply at a time; it is held for as long as ProxySQL
+	// takes. mu guards only the fields below and is never held across it, so
+	// the console stays readable meanwhile.
+	applyMu sync.Mutex
+	mu      sync.Mutex
+	last    *ext.RouteConfig
+	host    ext.Host
 
 	lookMu sync.Mutex
 	looked map[string]look
@@ -64,25 +68,30 @@ func (m *Module) branchNames() map[int]string {
 
 // Route applies c and remembers it.
 func (m *Module) Route(ctx context.Context, c ext.RouteConfig) error {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.last = &c
+	m.mu.Unlock()
 	return m.admin.Apply(ctx, c)
 }
 
 // Configure takes the settings and re-applies the last routing.
 func (m *Module) Configure(ctx context.Context, values map[string]string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
 	routing, err := strconv.ParseBool(orDefault(values["comment_routing"], "true"))
 	if err != nil {
 		return err
 	}
 	m.admin.Options = Options{NoCommentRouting: !routing, ServerVersion: orDefault(values["server_version"], "8.4.0")}
-	if m.last == nil {
+	m.mu.Lock()
+	last := m.last
+	m.mu.Unlock()
+	if last == nil {
 		return nil
 	}
-	return m.admin.Apply(ctx, *m.last)
+	return m.admin.Apply(ctx, *last)
 }
 
 func orDefault(v, d string) string {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,11 +20,14 @@ type fakeAPI struct {
 	stats map[string]proxysql.Stats // by node
 	fail  map[string]error
 	raw   map[string]ext.Response // answers sent as they are
+	mu    sync.Mutex
 	calls []ext.Request
 }
 
 func (f *fakeAPI) Call(_ context.Context, r ext.Request) (ext.Response, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, r)
+	f.mu.Unlock()
 	q, _ := url.ParseQuery(r.RawQuery)
 	node := q.Get("node")
 	if err := f.fail[node]; err != nil {
@@ -324,5 +328,107 @@ func TestSummarize_名前のないホストグループと不明な状態も数�
 	}
 	if got := proxysql.Summarize(time.Time{}, []proxysql.NodeReport{{Stats: &many}}).Digests; len(got) != 10 || got[0].TotalUS != 14 {
 		t.Errorf("top 10: %+v", got)
+	}
+}
+
+func TestServe_cluster読めなかった統計のあるサンプルは毎秒のクエリ数の基準にしない(t *testing.T) {
+	api := &fakeAPI{stats: map[string]proxysql.Stats{"n2": remoteStats("feature-x", 1000, 1)}}
+	m, clk := newConsole(t, api)
+	mustGet(t, m, "/cluster", "nodes=n1,n2")
+	partial := remoteStats("feature-x", 400, 1) // PostgreSQL's share is missing
+	partial.Problems = []string{"postgres: stats_pgsql_global: boom"}
+	api.stats["n2"] = partial
+	clk.t = clk.t.Add(5 * time.Second)
+	got := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2"))
+	if got.Nodes[1].QPS != 0 {
+		t.Errorf("a partial sample is no reset: %+v", got.Nodes[1])
+	}
+	api.stats["n2"] = remoteStats("feature-x", 1500, 1)
+	clk.t = clk.t.Add(5 * time.Second)
+	back := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2"))
+	if back.Nodes[1].QPS != 50 {
+		t.Errorf("(1500-1000)/10s, from the last complete sample: %+v", back.Nodes[1])
+	}
+}
+
+func TestServe_clusterは時計が戻っても基準を取り直す(t *testing.T) {
+	api := &fakeAPI{stats: map[string]proxysql.Stats{"n2": remoteStats("feature-x", 1000, 1)}}
+	m, clk := newConsole(t, api)
+	mustGet(t, m, "/cluster", "nodes=n1,n2")
+	api.stats["n2"] = remoteStats("feature-x", 1500, 1)
+	clk.t = clk.t.Add(-time.Hour)
+	back := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2"))
+	if back.Nodes[1].QPS != 0 {
+		t.Errorf("clock went back: %+v", back.Nodes[1])
+	}
+	api.stats["n2"] = remoteStats("feature-x", 2000, 1)
+	clk.t = clk.t.Add(5 * time.Second)
+	if next := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2")); next.Nodes[1].QPS != 100 {
+		t.Errorf("measured again from the new base: %+v", next.Nodes[1])
+	}
+}
+
+func TestServe_clusterは同じノードを一度だけ見て多すぎる指定は断る(t *testing.T) {
+	api := &fakeAPI{stats: map[string]proxysql.Stats{"n2": remoteStats("feature-x", 5000, 4)}}
+	m, _ := newConsole(t, api)
+
+	rep := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2,n2,%20n1"))
+
+	if len(rep.Nodes) != 2 || len(api.calls) != 1 || rep.Totals.NodesUp != 2 {
+		t.Errorf("nodes %+v calls %d totals %+v", rep.Nodes, len(api.calls), rep.Totals)
+	}
+	var names []string
+	for i := 0; i < proxysql.MaxNodes+1; i++ {
+		names = append(names, fmt.Sprint("n", i))
+	}
+	if r := mustGet(t, m, "/cluster", "nodes="+strings.Join(names, ",")); r.Status != 400 || len(api.calls) != 1 {
+		t.Errorf("too many nodes: %d, calls %d", r.Status, len(api.calls))
+	}
+}
+
+func TestServe_古いモジュールのノードは版が古いと伝える(t *testing.T) {
+	api := &fakeAPI{raw: map[string]ext.Response{"n2": {Status: 404, Body: []byte(`{"error":{"message":"no such path"}}`)}}}
+	m, _ := newConsole(t, api)
+
+	rep := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2"))
+
+	if !strings.Contains(rep.Nodes[1].Error, "older") {
+		t.Errorf("%q", rep.Nodes[1].Error)
+	}
+}
+
+func TestModule_振り分けの反映が長引いても画面は読める(t *testing.T) {
+	a, p := statsProxy(t)
+	m := proxysql.NewModule(a)
+	_ = m.Start(ctx, ext.Host{Node: "n1"})
+	if err := m.Route(ctx, cfgWithNames); err != nil {
+		t.Fatal(err)
+	}
+	hold, entered := make(chan struct{}), make(chan struct{}, 1)
+	p.onExec = func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-hold
+	}
+	routed := make(chan error, 1)
+	go func() { routed <- m.Route(ctx, cfgWithNames) }()
+	<-entered
+
+	done := make(chan ext.Response, 1)
+	go func() { r, _ := get(m, "/cluster", ""); done <- r }()
+	select {
+	case r := <-done:
+		if r.Status != 200 {
+			t.Errorf("status %d", r.Status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the console waits for a slow apply")
+	}
+	p.onExec = nil
+	close(hold)
+	if err := <-routed; err != nil {
+		t.Error(err)
 	}
 }

@@ -174,15 +174,20 @@
       .catch(function (e) { showError(e.message); });
   }
 
+  // One polling chain at a time: leaving the tab ends the chain (the answer
+  // in flight is still drawn), coming back starts a new one.
   var timer = null;
+  var chain = 0;
   function loop() {
+    var mine = ++chain;
     refresh().then(function () {
-      timer = setTimeout(loop, 5000);
+      if (mine === chain && !document.hidden) timer = setTimeout(loop, 5000);
     });
   }
   document.addEventListener("visibilitychange", function () {
     clearTimeout(timer);
-    if (!document.hidden) loop();
+    if (document.hidden) chain++;
+    else loop();
   });
   loop();
 })();

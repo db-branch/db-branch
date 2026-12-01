@@ -29,6 +29,9 @@ type look struct {
 	qps       float64
 }
 
+// MaxNodes is how many nodes one /cluster call reads.
+const MaxNodes = 64
+
 // minRateWindow is the shortest interval a rate is computed over: several
 // people watching must not turn the rate into noise.
 const minRateWindow = time.Second
@@ -87,10 +90,15 @@ func (m *Module) cluster(ctx context.Context, r ext.Request) (ext.Response, erro
 	m.mu.Unlock()
 	q, _ := url.ParseQuery(r.RawQuery)
 	var names []string
+	seen := map[string]bool{}
 	for _, n := range strings.Split(q.Get("nodes"), ",") {
-		if n = strings.TrimSpace(n); n != "" {
+		if n = strings.TrimSpace(n); n != "" && !seen[n] {
+			seen[n] = true
 			names = append(names, n)
 		}
+	}
+	if len(names) > MaxNodes {
+		return jsonError(http.StatusBadRequest, fmt.Sprintf("at most %d nodes", MaxNodes)), nil
 	}
 	if len(names) == 0 {
 		names = []string{host.Node}
@@ -109,7 +117,8 @@ func (m *Module) cluster(ctx context.Context, r ext.Request) (ext.Response, erro
 	now := m.Now()
 	for i := range reports {
 		if reports[i].Stats != nil {
-			reports[i].QPS = m.rate(now, reports[i].Node, reports[i].Stats.Questions)
+			st := reports[i].Stats
+			reports[i].QPS = m.rate(now, reports[i].Node, st.Questions, len(st.Problems) == 0)
 		}
 	}
 	return jsonResponse(Summarize(now, reports))
@@ -136,6 +145,10 @@ func (m *Module) nodeReport(ctx context.Context, host ext.Host, node string, who
 		rep.Error = err.Error()
 		return rep
 	}
+	if resp.Status == http.StatusNotFound {
+		rep.Error = "this node runs an older db-branch-proxysql without the console"
+		return rep
+	}
 	if resp.Status != http.StatusOK {
 		rep.Error = fmt.Sprintf("%d %s", resp.Status, errorMessage(resp.Body))
 		return rep
@@ -160,22 +173,28 @@ func errorMessage(body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-// rate is the node's queries per second since its last sample.
-func (m *Module) rate(now time.Time, node string, questions uint64) float64 {
+// rate is the node's queries per second since its last sample. A sample
+// with unreadable parts (complete false) counts fewer queries than there
+// were, so it neither gives a rate nor becomes the base.
+func (m *Module) rate(now time.Time, node string, questions uint64, complete bool) float64 {
 	m.lookMu.Lock()
 	defer m.lookMu.Unlock()
 	if m.looked == nil {
 		m.looked = map[string]look{}
 	}
 	prev, ok := m.looked[node]
-	switch {
-	case !ok || questions < prev.questions:
-		m.looked[node] = look{at: now, questions: questions}
-		return 0
-	case now.Sub(prev.at) < minRateWindow:
+	if !complete && ok {
 		return prev.qps
 	}
-	qps := float64(questions-prev.questions) / now.Sub(prev.at).Seconds()
+	elapsed := now.Sub(prev.at)
+	switch {
+	case !ok || questions < prev.questions || elapsed <= 0:
+		m.looked[node] = look{at: now, questions: questions}
+		return 0
+	case elapsed < minRateWindow:
+		return prev.qps
+	}
+	qps := float64(questions-prev.questions) / elapsed.Seconds()
 	m.looked[node] = look{at: now, questions: questions, qps: qps}
 	return qps
 }

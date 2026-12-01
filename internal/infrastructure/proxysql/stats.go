@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Stats is what one node's ProxySQL reports, read through its admin
@@ -86,7 +87,10 @@ func (a *Admin) Stats(ctx context.Context, names map[int]string) (Stats, error) 
 				return Stats{}, err
 			}
 			st = before
-			st.Problems = append(st.Problems, fmt.Sprintf("%s: %v", p.name, err))
+			// A ProxySQL without PostgreSQL statistics is no problem.
+			if !strings.Contains(err.Error(), "no such table") {
+				st.Problems = append(st.Problems, fmt.Sprintf("%s: %v", p.name, err))
+			}
 		}
 	}
 	return st, nil
@@ -100,16 +104,20 @@ func readProtocol(ctx context.Context, db DB, p protocolTables, names map[int]st
 			if err := rows.Scan(&name, &value); err != nil {
 				return err
 			}
-			n, _ := strconv.ParseInt(value, 10, 64)
 			switch name {
-			case "Questions":
-				st.Questions += uint64(n)
 			case "Client_Connections_connected":
+				n, err := strconv.ParseInt(value, 10, 64)
 				st.ClientConnections += n
-			case "Slow_queries":
-				st.SlowQueries += uint64(n)
+				return err
+			case "Questions":
+				n, err := strconv.ParseUint(value, 10, 64)
+				st.Questions += n
+				return err
+			default: // Slow_queries
+				n, err := strconv.ParseUint(value, 10, 64)
+				st.SlowQueries += n
+				return err
 			}
-			return nil
 		}); err != nil {
 		return err
 	}
