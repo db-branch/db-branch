@@ -737,3 +737,31 @@ func TestCheckDir_ランチャーサイズ上限と複数バイナリの最大�
 	host.MaxVersions["GLIBC"] = "2..1"
 	_ = elfcheck.CheckDir(domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, rt, host, elfcheck.Options{})
 }
+
+func TestCheckDir_無効化機能のプラグインを除外する(t *testing.T) {
+	rt := t.TempDir()
+	sys := t.TempDir()
+	writeELF(t, filepath.Join(sys, "libc.so.6"), elfSpec{})
+	writeELF(t, filepath.Join(rt, "bin", "postgres"), elfSpec{needed: []string{"libc.so.6"}})
+	writeELF(t, filepath.Join(rt, "usr", "lib", "postgresql", "17", "lib", "llvmjit.so"), elfSpec{needed: []string{"libLLVM.so.19.1"}})
+
+	host := elfcheck.Host{Arch: "amd64", SearchDirs: []string{sys}}
+	pg := domain.RuntimeRef{Engine: domain.Postgres, Version: "17.12"}
+	if err := elfcheck.CheckDir(pg, rt, host, elfcheck.Options{
+		SkipNames: elfcheck.EngineSkipNames(domain.Postgres),
+	}); err != nil {
+		t.Fatalf("expected llvmjit.so to be skipped under jit=off, got %v", err)
+	}
+	if len(elfcheck.EngineSkipNames(domain.MySQL)) != 0 {
+		t.Errorf("expected no default skip names for mysql, got %v", elfcheck.EngineSkipNames(domain.MySQL))
+	}
+
+	// Other shared objects must still be checked.
+	writeELF(t, filepath.Join(rt, "usr", "lib", "postgresql", "17", "lib", "plpgsql.so"), elfSpec{needed: []string{"libmissing.so.1"}})
+	err := elfcheck.CheckDir(pg, rt, host, elfcheck.Options{
+		SkipNames: elfcheck.EngineSkipNames(domain.Postgres),
+	})
+	if !errors.Is(err, domain.ErrRuntimeIncompatible) || !strings.Contains(err.Error(), "libmissing.so.1") {
+		t.Fatalf("expected ErrRuntimeIncompatible for libmissing.so.1, got %v", err)
+	}
+}

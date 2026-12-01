@@ -148,6 +148,7 @@ func New(cfg config.Config) (*App, error) {
 			return elfcheck.CheckDir(ref, dir, host, elfcheck.Options{
 				Node:         a.nodeName,
 				ExtraLibDirs: elfcheck.EngineExtraLibDirs(ref.Engine),
+				SkipNames:    elfcheck.EngineSkipNames(ref.Engine),
 			})
 		},
 	}

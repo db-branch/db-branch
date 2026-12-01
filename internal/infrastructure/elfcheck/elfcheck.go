@@ -25,6 +25,8 @@ type Options struct {
 	// ExtraLibDirs are additional library directories (absolute, or relative to
 	// runtimeDir) that the runtime's launcher puts on LD_LIBRARY_PATH.
 	ExtraLibDirs []string
+	// SkipNames lists base file names (such as disabled plugins) to ignore.
+	SkipNames []string
 }
 
 const launcherMark = "# db-branch: launcher for a binary without an RPATH"
@@ -72,7 +74,7 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 			}
 			return nil
 		}
-		if strings.HasSuffix(name, "-debug") {
+		if strings.HasSuffix(name, "-debug") || slices.Contains(opts.SkipNames, name) {
 			return nil
 		}
 		realPath, err := filepath.EvalSymlinks(path)
@@ -417,6 +419,16 @@ func missingLibraryHint(lib string) string {
 func EngineExtraLibDirs(engine domain.Engine) []string {
 	if engine == domain.Postgres {
 		return []string{"lib"}
+	}
+	return nil
+}
+
+// EngineSkipNames returns base file names unused under db-branch's fixed
+// configuration (for example llvmjit.so, because Postgres runs with jit=off and
+// db-branch does not install libllvm).
+func EngineSkipNames(engine domain.Engine) []string {
+	if engine == domain.Postgres {
+		return []string{"llvmjit.so"}
 	}
 	return nil
 }
