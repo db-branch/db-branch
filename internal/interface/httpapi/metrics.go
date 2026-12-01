@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/pkg/ext"
@@ -229,8 +231,74 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request, svc Branches) {
 		p.sample("dbbranch_api_requests_total", map[string]string{"action": k[0], "outcome": k[1]}, counts[k])
 	}
 
+	s.writeAuditMetrics(ctx, &p)
+
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = w.Write([]byte(p.b.String()))
+}
+
+type auditStatusSnapshot struct {
+	Node                 string `json:"node"`
+	DroppedTotal         uint64 `json:"dropped_total"`
+	SyslogFailuresTotal  uint64 `json:"syslog_failures_total"`
+	WebhookFailuresTotal uint64 `json:"webhook_failures_total"`
+	LastVerify           *struct {
+		CheckedAt time.Time `json:"checked_at"`
+		OK        bool      `json:"ok"`
+		Entries   int       `json:"entries"`
+	} `json:"last_verify"`
+}
+
+func (s *Server) writeAuditMetrics(ctx context.Context, p *promWriter) {
+	h, ok := s.ExtHandlers["audit"]
+	if !ok || h == nil {
+		return
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	resp, err := h.Serve(qctx, ext.Request{Method: http.MethodGet, Path: "/status", Principal: LocalPrincipal})
+	if err != nil {
+		if s.Log != nil {
+			s.Log.Warn("reading audit module status for metrics", "err", err)
+		}
+		return
+	}
+	if resp.Status != http.StatusOK {
+		if s.Log != nil {
+			s.Log.Warn("reading audit module status for metrics", "status", resp.Status)
+		}
+		return
+	}
+	var st auditStatusSnapshot
+	if err := json.Unmarshal(resp.Body, &st); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("decoding audit module status for metrics", "err", err)
+		}
+		return
+	}
+	node := st.Node
+	if node == "" {
+		node = s.Node
+	}
+	p.family("dbbranch_audit_dropped_total", "counter", "Audit entries dropped because the forwarding queue was full on this node.")
+	p.sample("dbbranch_audit_dropped_total", map[string]string{"node": node}, st.DroppedTotal)
+
+	p.family("dbbranch_audit_forward_failures_total", "counter", "Audit forwarding failures on this node, by target.")
+	p.sample("dbbranch_audit_forward_failures_total", map[string]string{"node": node, "target": "syslog"}, st.SyslogFailuresTotal)
+	p.sample("dbbranch_audit_forward_failures_total", map[string]string{"node": node, "target": "webhook"}, st.WebhookFailuresTotal)
+
+	if st.LastVerify != nil {
+		p.family("dbbranch_audit_verify_ok", "gauge", "1 when the last audit hash-chain verification succeeded on this node.")
+		p.sample("dbbranch_audit_verify_ok", map[string]string{"node": node}, b2i(st.LastVerify.OK))
+
+		p.family("dbbranch_audit_verify_entries", "gauge", "Number of audit entries checked by the last verification on this node.")
+		p.sample("dbbranch_audit_verify_entries", map[string]string{"node": node}, st.LastVerify.Entries)
+
+		if !st.LastVerify.CheckedAt.IsZero() {
+			p.family("dbbranch_audit_verify_timestamp_seconds", "gauge", "Unix timestamp of the last audit hash-chain verification on this node.")
+			p.sample("dbbranch_audit_verify_timestamp_seconds", map[string]string{"node": node}, st.LastVerify.CheckedAt.Unix())
+		}
+	}
 }
 
 func sortedPairs(m map[[2]string]int) [][2]string {

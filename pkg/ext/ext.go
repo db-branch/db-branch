@@ -372,9 +372,10 @@ type Configurable interface {
 
 // Keys the agent adds to every module's settings.
 const (
-	LicenseKey = "_license"
-	NodesKey   = "_nodes"
-	TrialKey   = "_trial" // RFC 3339; empty before a paid module was loaded
+	LicenseKey         = "_license"
+	NodesKey           = "_nodes"
+	TrialKey           = "_trial" // RFC 3339; empty before a paid module was loaded
+	AuditFailClosedKey = "_audit_fail_closed"
 )
 
 // Request is a call to a module's own API: /v1/ext/<module>/<Path>. The

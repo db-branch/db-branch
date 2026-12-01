@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **History CLI (`db-branch branch history`, `branch restore --gtid|--time --dry-run`)**: added `db-branch branch history <branch>` (`--line`, `--limit`, `--before`, `--inherited`) to list recorded transactions and extended `db-branch branch restore <branch>` with `--gtid`, `--time`, `--line`, and `--dry-run` for point-in-time restore and preview.
 - **Console history time-restore, paging, and preview**: added history pagination beyond 200 transactions (`Load older`), a date/time restore form (`Restore to time`), and pre-restore dry-run previews (base checkpoint and replay count) in the Checkpoints panel (`checkpoints.tsx`).
+- **Audit read self-auditing and Prometheus observability (`GA-AUDIT`)**:
+  - Audited `GET /v1/ext/audit/events`, `/v1/ext/audit/events.csv`, and `/v1/ext/audit/verify` as `ext.audit.read` (`ext/audit/events`, `ext/audit/events.csv`, `ext/audit/verify`), including `attempt` recording under `audit.fail_closed`, while keeping `/ui/` and `/status` unaudited.
+  - Added `ext.AuditFailClosedKey` (`_audit_fail_closed`) passed to modules via `Configurable.Configure`, and enforced `503 audit_unavailable` in `httpapi` when `audit.fail_closed=true` and `audit` is pending or reporting a load/start problem without an active `AuditSink`.
+  - Exposed `audit` module `/status` metrics in `GET /v1/metrics`: `dbbranch_audit_dropped_total`, `dbbranch_audit_forward_failures_total{target="syslog|webhook"}`, `dbbranch_audit_verify_ok`, `dbbranch_audit_verify_entries`, and `dbbranch_audit_verify_timestamp_seconds`.
 
 ## [0.4.4] - 2026-11-29
 

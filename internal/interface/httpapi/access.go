@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -248,6 +250,9 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 		if res.Name == "" && r.Method == http.MethodPost {
 			res.Name = peekName(r)
 		}
+		if name, ok := auditedReadResource(r, action); ok && name != "" {
+			res.Name = name
+		}
 		target.name = res.Name
 		r = r.WithContext(context.WithValue(r.Context(), resourceKey{}, target))
 		if pending := s.pending(); len(pending) > 0 && !moduleExempt(action) && !forwardedIn && p.ID != LocalPrincipal.ID {
@@ -264,6 +269,11 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() {
+			if s.auditModuleUnavailable() {
+				s.requests.add(action, ext.OutcomeFailed)
+				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
+				return
+			}
 			// Fail closed: the intent is on record before the change runs.
 			if err := s.record(r, p, action, res, ext.OutcomeAttempt, 0); err != nil {
 				s.requests.add(action, ext.OutcomeFailed)
@@ -327,7 +337,39 @@ func pathResource(r *http.Request) string {
 
 // changes: the request changes something or reads what the audit log must show.
 func changes(r *http.Request, action string) bool {
-	return r.Method != http.MethodGet || auditedReads[action]
+	if r.Method != http.MethodGet {
+		return true
+	}
+	_, ok := auditedReadResource(r, action)
+	return ok
+}
+
+func auditedReadResource(r *http.Request, action string) (string, bool) {
+	if auditedReads[action] {
+		return "", true
+	}
+	if action == "ext.audit.read" {
+		switch clean := path.Clean("/" + r.PathValue("path")); clean {
+		case "/events", "/events.csv", "/verify":
+			return path.Join("audit", clean), true
+		}
+	}
+	return "", false
+}
+
+func (s *Server) auditModuleUnavailable() bool {
+	if s.Ext.AuditSink != nil {
+		return false
+	}
+	if slices.Contains(s.pending(), "audit") {
+		return true
+	}
+	if s.ModuleProblems != nil {
+		if msg := s.ModuleProblems()["audit"]; msg != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) auditFailClosed() bool { return s.AuditFailClosed != nil && s.AuditFailClosed() }
