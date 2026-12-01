@@ -1,9 +1,11 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/filestore"
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/usecase/token"
+	"github.com/db-branch/db-branch/pkg/ext"
 )
 
 func scrape(t *testing.T, f *fixture) (int, string) {
@@ -264,5 +267,88 @@ func TestMetrics_Base制限サービスTokenは許可Base以外のBase名と件�
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("missing expected metric %q in:\n%s", want, out)
 		}
+	}
+}
+
+type stubAuditStatusHandler struct {
+	status int
+	body   string
+	err    error
+}
+
+func (s stubAuditStatusHandler) Serve(_ context.Context, r ext.Request) (ext.Response, error) {
+	if s.err != nil {
+		return ext.Response{}, s.err
+	}
+	if r.Path == "/status" {
+		return ext.Response{Status: s.status, ContentType: "application/json", Body: []byte(s.body)}, nil
+	}
+	return ext.Response{Status: 404}, nil
+}
+
+func TestMetrics_auditモジュールのstatusをPrometheusメトリクスに出力する(t *testing.T) {
+	f := newFixture(t)
+	f.srv.ExtHandlers = map[string]ext.Handler{
+		"audit": stubAuditStatusHandler{
+			status: 200,
+			body: `{
+				"node": "node1",
+				"dropped_total": 3,
+				"syslog_failures_total": 2,
+				"webhook_failures_total": 5,
+				"last_verify": {"checked_at": "2026-12-01T09:00:00Z", "ok": false, "entries": 42, "files": 2, "problem": "edited"}
+			}`,
+		},
+	}
+	code, out := scrape(t, f)
+	if code != 200 {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+	for _, want := range []string{
+		`dbbranch_audit_dropped_total{node="node1"} 3`,
+		`dbbranch_audit_forward_failures_total{node="node1",target="syslog"} 2`,
+		`dbbranch_audit_forward_failures_total{node="node1",target="webhook"} 5`,
+		`dbbranch_audit_verify_ok{node="node1"} 0`,
+		`dbbranch_audit_verify_entries{node="node1"} 42`,
+		`dbbranch_audit_verify_timestamp_seconds{node="node1"} 1796115600`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	// Failing or missing /status must not break /v1/metrics, and logs a warning.
+	var logs bytes.Buffer
+	f.srv.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	f.srv.ExtHandlers["audit"] = stubAuditStatusHandler{err: errors.New("rpc down")}
+	if code, _ := scrape(t, f); code != 200 {
+		t.Errorf("metrics failed when audit /status errored: %d", code)
+	}
+	f.srv.ExtHandlers["audit"] = stubAuditStatusHandler{status: 503, body: `{}`}
+	if code, _ := scrape(t, f); code != 200 {
+		t.Errorf("metrics failed when audit /status returned 503: %d", code)
+	}
+	f.srv.ExtHandlers["audit"] = stubAuditStatusHandler{status: 200, body: `{not json`}
+	if code, _ := scrape(t, f); code != 200 {
+		t.Errorf("metrics failed when audit /status returned invalid json: %d", code)
+	}
+	if !strings.Contains(logs.String(), "reading audit module status") || !strings.Contains(logs.String(), "decoding audit module status") {
+		t.Errorf("expected warning logs for audit /status errors, got:\n%s", logs.String())
+	}
+
+	// Empty node falls back to s.Node, nil last_verify omits verify_* metrics, zero checked_at omits timestamp.
+	f.srv.ExtHandlers["audit"] = stubAuditStatusHandler{
+		status: 200,
+		body:   `{"dropped_total":1,"syslog_failures_total":0,"webhook_failures_total":0}`,
+	}
+	if code, out := scrape(t, f); code != 200 || !strings.Contains(out, `dbbranch_audit_dropped_total{node="node1"} 1`) || strings.Contains(out, "dbbranch_audit_verify_ok") {
+		t.Errorf("nil last_verify: code=%d out=%s", code, out)
+	}
+	f.srv.ExtHandlers["audit"] = stubAuditStatusHandler{
+		status: 200,
+		body:   `{"last_verify":{"ok":true,"entries":7}}`,
+	}
+	if code, out := scrape(t, f); code != 200 || !strings.Contains(out, `dbbranch_audit_verify_ok{node="node1"} 1`) || strings.Contains(out, "dbbranch_audit_verify_timestamp_seconds") {
+		t.Errorf("zero checked_at: code=%d out=%s", code, out)
 	}
 }

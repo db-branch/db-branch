@@ -498,6 +498,11 @@ export class DemoBackend {
       const lines = this.linesOf(st).map(({ replay: _replay, ...l }) => ({ ...l, live: l.line === st.line }));
       return ok({ items: st.list, next_cursor: null, lines, live: st.line, head: st.list.find((x) => x.current)?.name ?? null });
     });
+    a("GET", "/v1/ext/history/status", "user", () =>
+      this.moduleActive("history")
+        ? ok({ record_all: s().modules.history === "on", retention: "168h0m0s", engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run"] })
+        : notFound("module"),
+    );
     a("GET", "/v1/ext/history/branches/:name/events", "user", (c) => this.historyEvents(c));
     a("POST", "/v1/ext/history/branches/:name/restore", "user", (c) => this.historyRestore(c));
     a("POST", "/v1/branches/:name/checkpoints", "user", (c) => this.createCheckpoint(c));
@@ -767,12 +772,21 @@ export class DemoBackend {
     if (!("name" in b)) return b;
     const st = this.checkpointsOf(b.name);
     const line = Number(c.q.get("line") ?? st.line);
-    if (!this.linesOf(st).some((l) => l.line === line)) return fail(400, "invalid_request", "line: a line of this branch");
-    const limit = Math.min(500, Math.max(1, Number(c.q.get("limit") ?? 100)));
+    if (!Number.isInteger(line) || !this.linesOf(st).some((l) => l.line === line)) return fail(400, "invalid_request", "line: a line of this branch");
+    const rawLimit = c.q.get("limit");
+    const limit = rawLimit === null ? 100 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) return fail(400, "invalid_request", "limit: a number from 1 to 500");
     const all = this.fakeTxs(b, line).reverse();
-    const items = all.slice(0, limit);
+    const before = c.q.get("before") ?? "";
+    let start = 0;
+    if (before) {
+      const idx = all.findIndex((x) => x.gtid === before);
+      if (idx < 0) return fail(400, "invalid_request", "before: not a transaction of this line");
+      start = idx + 1;
+    }
+    const items = all.slice(start, start + limit);
     const fromTx = this.linesOf(st).find((l) => l.line === line)?.replay?.gtid;
-    return ok({ line, recorded: !!b.record && runtimeEngine(b.runtime) === "mysql", items, next_before: all.length > limit ? items[items.length - 1].gtid : null, retention: "168h0m0s", ...(fromTx && all.some((x) => x.gtid === fromTx) ? { from_tx: fromTx } : {}) });
+    return ok({ line, recorded: !!b.record && runtimeEngine(b.runtime) === "mysql", items, next_before: start + limit < all.length ? items[items.length - 1].gtid : null, retention: "168h0m0s", ...(fromTx && all.some((x) => x.gtid === fromTx) ? { from_tx: fromTx } : {}) });
   }
 
   // historyRestore restores the newest checkpoint of the line before the
@@ -781,14 +795,35 @@ export class DemoBackend {
     const b = this.historyBranch(c);
     if (!("name" in b)) return b;
     const st = this.checkpointsOf(b.name);
-    const line = Number(c.body.line ?? st.line);
-    const tx = this.fakeTxs(b, line).find((x) => x.gtid === c.body.gtid);
-    if (!tx) return fail(409, "conflict", `line ${line} has no recorded transaction ${String(c.body.gtid)}`);
-    if (b.status !== "ready") return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
+    const line = c.body.line === undefined ? st.line : Number(c.body.line);
+    if (!Number.isInteger(line) || !this.linesOf(st).some((l) => l.line === line)) return fail(409, "conflict", `branch ${b.name} has no line ${String(c.body.line)}`);
+    const all = this.fakeTxs(b, line);
+    const dryRun = !!c.body.dry_run;
+    const hasGTID = typeof c.body.gtid === "string" && c.body.gtid !== "";
+    const hasTime = typeof c.body.time === "string" && c.body.time !== "";
+    if (hasGTID === hasTime) {
+      return fail(400, "invalid_request", "give gtid or time (not both)");
+    }
+    let tx: ReturnType<DemoBackend["fakeTxs"]>[number] | undefined;
+    if (hasGTID) {
+      tx = all.find((x) => x.gtid === c.body.gtid);
+      if (!tx) return fail(409, "conflict", `line ${line} has no recorded transaction ${String(c.body.gtid)}`);
+    } else {
+      const targetMs = Date.parse(String(c.body.time));
+      if (Number.isNaN(targetMs)) return fail(400, "invalid_request", "time: RFC 3339");
+      for (const item of all) {
+        if (Date.parse(item.time) > targetMs) break;
+        tx = item;
+      }
+      if (!tx) return fail(409, "conflict", `line ${line} has no recorded change at or before ${String(c.body.time)}`);
+    }
+    if (b.status !== "ready" && (!dryRun || b.status !== "paused")) return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
     const base = st.list.filter((x) => x.line === line && Date.parse(x.created_at) <= Date.parse(tx.time)).pop();
     // What the module replays on the new line: the line's transactions after that checkpoint, up to this one.
-    const all = this.fakeTxs(b, line);
     const replayed = all.slice(0, all.findIndex((x) => x.gtid === tx.gtid) + 1).filter((x) => !base || Date.parse(x.time) > Date.parse(base.created_at));
+    if (dryRun) {
+      return ok({ dry_run: true, line, base: base ? base.name : "@reset", replay: replayed.length, gtid: tx.gtid, time: tx.time, sql: tx.sql });
+    }
     const ms = TIMING.restoreMysql + 1200;
     return this.branchAction(c, "history.restore", "restoring", ms, { k: "branch.restore", name: b.name, checkpoint: base ? base.name : "@reset", replay: { line, gtid: tx.gtid, txs: replayed } });
   }

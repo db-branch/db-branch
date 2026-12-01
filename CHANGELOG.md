@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Pre-install ELF compatibility check (`RT-ELF`)**: `db-branch runtime install` (`POST /v1/runtimes`) now inspects unpacked runtime ELF binaries and bundled shared libraries via `debug/elf` before marking an install complete, comparing required `GLIBC_*` / `GLIBCXX_*` / `CXXABI_*` versions against host `libc.so.6` / `libstdc++.so.6` `verdef` and verifying `DT_NEEDED` shared libraries against bundled `$ORIGIN` paths, compatibility links, `/etc/ld.so.cache`, and `ld.so` search paths. Incompatible builds fail cleanly without leaving partial files behind, returning structured reasons (`runtime_incompatible` and `RuntimeInstallResult` on the operation) with concrete missing libraries/versions, hints (such as OpenSSL 1.1 on Ubuntu 24.04+), and next-step guidance across CLI, API, and the Web Console (`Cluster` Engines panel, EN/JA). In clusters, all reachable nodes are checked and any failing node's name and reason are reported while rolling back the cluster runtime entry and newly unpacked files.
+- **History CLI (`db-branch branch history`, `branch restore --gtid|--time --dry-run`)**: added `db-branch branch history <branch>` (`--line`, `--limit`, `--before`, `--inherited`) to list recorded transactions and extended `db-branch branch restore <branch>` with `--gtid`, `--time`, `--line`, and `--dry-run` for point-in-time restore and preview.
+- **Console history time-restore, paging, and preview**: added history pagination beyond 200 transactions (`Load older`), a date/time restore form (`Restore to time`), and pre-restore dry-run previews (base checkpoint and replay count) in the Checkpoints panel (`checkpoints.tsx`).
+- **Audit read self-auditing and Prometheus observability (`GA-AUDIT`)**:
+  - Audited `GET /v1/ext/audit/events`, `/v1/ext/audit/events.csv`, and `/v1/ext/audit/verify` as `ext.audit.read` (`ext/audit/events`, `ext/audit/events.csv`, `ext/audit/verify`), including `attempt` recording under `audit.fail_closed`, while keeping `/ui/` and `/status` unaudited.
+  - Added `ext.AuditFailClosedKey` (`_audit_fail_closed`) passed to modules via `Configurable.Configure`, and enforced `503 audit_unavailable` in `httpapi` when `audit.fail_closed=true` and `audit` is pending or reporting a load/start problem without an active `AuditSink`.
+  - Exposed `audit` module `/status` metrics in `GET /v1/metrics`: `dbbranch_audit_dropped_total`, `dbbranch_audit_forward_failures_total{target="syslog|webhook"}`, `dbbranch_audit_verify_ok`, `dbbranch_audit_verify_entries`, and `dbbranch_audit_verify_timestamp_seconds`.
+
+### Fixed
+
+- **Guard `dry_run` history restore requests by module capability**: CLI (`branch restore --dry-run`) and Console previews now inspect `GET /v1/ext/history/status` for `"restore_dry_run"` before sending `dry_run: true`, preventing older `history` modules (`<= 0.1.5`) from ignoring `dry_run` and executing a live restore.
 
 ## [0.4.4] - 2026-11-29
 
