@@ -36,6 +36,10 @@ const MaxNodes = 64
 // people watching must not turn the rate into noise.
 const minRateWindow = time.Second
 
+// staleWindow is how far behind the last sample a sample may be and still be
+// taken as overtaken; further back, the clock itself was set back.
+const staleWindow = time.Minute
+
 // Serve is the module's API: /stats (this node), /cluster?nodes=a,b (every
 // node, summed up) and the console page and its files.
 func (m *Module) Serve(ctx context.Context, r ext.Request) (ext.Response, error) {
@@ -103,6 +107,9 @@ func (m *Module) cluster(ctx context.Context, r ext.Request) (ext.Response, erro
 	if len(names) == 0 {
 		names = []string{host.Node}
 	}
+	// The time of the samples is taken before they are, so a slow request
+	// does not make its older numbers look newer than another's.
+	sampled := m.Now()
 	reports := make([]NodeReport, len(names))
 	done := make(chan struct{})
 	for i, n := range names {
@@ -117,10 +124,10 @@ func (m *Module) cluster(ctx context.Context, r ext.Request) (ext.Response, erro
 	for i := range reports {
 		if reports[i].Stats != nil {
 			st := reports[i].Stats
-			reports[i].QPS = m.rate(reports[i].Node, st.Questions, len(st.Problems) == 0)
+			reports[i].QPS = m.rate(sampled, reports[i].Node, st.Questions, len(st.Problems) == 0)
 		}
 	}
-	return jsonResponse(Summarize(m.Now(), reports))
+	return jsonResponse(Summarize(sampled, reports))
 }
 
 func (m *Module) nodeReport(ctx context.Context, host ext.Host, node string, who ext.Principal) NodeReport {
@@ -175,11 +182,9 @@ func errorMessage(body []byte) string {
 // rate is the node's queries per second since its last sample. A sample
 // with unreadable parts (complete false) counts fewer queries than there
 // were, so it neither gives a rate nor becomes the base.
-func (m *Module) rate(node string, questions uint64, complete bool) float64 {
+func (m *Module) rate(now time.Time, node string, questions uint64, complete bool) float64 {
 	m.lookMu.Lock()
 	defer m.lookMu.Unlock()
-	// The clock is read under the lock, so samples are in the order of time.
-	now := m.Now()
 	if m.looked == nil {
 		m.looked = map[string]look{}
 	}
@@ -188,6 +193,10 @@ func (m *Module) rate(node string, questions uint64, complete bool) float64 {
 		return prev.qps
 	}
 	elapsed := now.Sub(prev.at)
+	if ok && elapsed < 0 && elapsed > -staleWindow {
+		// Overtaken by a newer sample of another request: nothing to learn.
+		return prev.qps
+	}
 	switch {
 	case !ok || questions < prev.questions || elapsed <= 0:
 		m.looked[node] = look{at: now, questions: questions}

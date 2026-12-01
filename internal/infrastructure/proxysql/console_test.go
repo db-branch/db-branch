@@ -451,3 +451,26 @@ func TestServe_clusterは最初のサンプルが不完全でもその後に跳�
 		t.Errorf("rate from the base: %+v", got.Nodes[1])
 	}
 }
+
+func TestServe_clusterは追い越された古いサンプルを捨てる(t *testing.T) {
+	api := &fakeAPI{stats: map[string]proxysql.Stats{"n2": remoteStats("feature-x", 1000, 1)}}
+	m, clk := newConsole(t, api)
+	mustGet(t, m, "/cluster", "nodes=n1,n2")
+	api.stats["n2"] = remoteStats("feature-x", 1500, 1)
+	clk.t = clk.t.Add(5 * time.Second)
+	mustGet(t, m, "/cluster", "nodes=n1,n2") // 100 q/s
+
+	// A slow request that took its sample before that one finishes now.
+	api.stats["n2"] = remoteStats("feature-x", 1200, 1)
+	clk.t = clk.t.Add(-2 * time.Second)
+	late := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2"))
+
+	if late.Nodes[1].QPS != 100 {
+		t.Errorf("an older sample changes nothing: %+v", late.Nodes[1])
+	}
+	api.stats["n2"] = remoteStats("feature-x", 2000, 1)
+	clk.t = clk.t.Add(7 * time.Second) // 5s after the base
+	if next := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2")); next.Nodes[1].QPS != 100 {
+		t.Errorf("(2000-1500)/5s from the kept base: %+v", next.Nodes[1])
+	}
+}
