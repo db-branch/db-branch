@@ -33,6 +33,7 @@
     "Count": "回数",
     "Total (ms)": "合計 (ms)",
     "Average (ms)": "平均 (ms)",
+    "Deleted": "削除済み",
     "Nothing yet.": "まだありません。",
     "Could not read: ": "取得できません: ",
     "Updated ": "更新 ",
@@ -134,7 +135,7 @@
     frag.appendChild(section("Top statements", table(
       ["Branch", "User", "Statement", "Count", "Total (ms)", "Average (ms)"],
       rep.digests.map(function (d) {
-        return [d.branch || "hostgroup " + d.hostgroup, d.user, { text: d.text, cls: "mono wrap" }, num(d.count), ms(d.total_us), ms(d.count ? d.total_us / d.count : 0)];
+        return [d.branch || (d.deleted ? t("Deleted") + " (hostgroup " + d.hostgroup + ")" : "hostgroup " + d.hostgroup), d.user, { text: d.text, cls: "mono wrap" }, num(d.count), ms(d.total_us), ms(d.count ? d.total_us / d.count : 0)];
       }))));
 
     app.replaceChildren(frag);

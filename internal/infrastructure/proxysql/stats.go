@@ -54,10 +54,13 @@ type Digest struct {
 	Protocol  string `json:"protocol"`
 	Hostgroup int    `json:"hostgroup"`
 	Branch    string `json:"branch"`
-	User      string `json:"user"`
-	Text      string `json:"text"`
-	Count     uint64 `json:"count"`
-	TotalUS   uint64 `json:"total_us"`
+	// Deleted: the routing names no branch for the hostgroup, so the branch
+	// is gone (ProxySQL keeps its statistics until it restarts).
+	Deleted bool   `json:"deleted,omitempty"`
+	User    string `json:"user"`
+	Text    string `json:"text"`
+	Count   uint64 `json:"count"`
+	TotalUS uint64 `json:"total_us"`
 }
 
 // digestLimit is how many statements Stats keeps.

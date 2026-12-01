@@ -48,7 +48,7 @@ func (m *Module) Serve(ctx context.Context, r ext.Request) (ext.Response, error)
 	}
 	switch r.Path {
 	case "/stats":
-		st, err := m.admin.Stats(ctx, m.branchNames())
+		st, err := m.stats(ctx)
 		if err != nil {
 			return jsonError(http.StatusServiceUnavailable, err.Error()), nil
 		}
@@ -63,6 +63,20 @@ func (m *Module) Serve(ctx context.Context, r ext.Request) (ext.Response, error)
 		return asset("assets/console.css", "text/css; charset=utf-8")
 	}
 	return jsonError(http.StatusNotFound, "no such path"), nil
+}
+
+// stats reads this node's statistics. Once the routing is known, a statement
+// of a hostgroup it names no branch for belongs to a deleted branch.
+func (m *Module) stats(ctx context.Context) (Stats, error) {
+	names := m.branchNames()
+	st, err := m.admin.Stats(ctx, names)
+	if err != nil || names == nil {
+		return st, err
+	}
+	for i, d := range st.Digests {
+		st.Digests[i].Deleted = d.Branch == "" && d.Hostgroup != 0
+	}
+	return st, nil
 }
 
 func asset(name, contentType string) (ext.Response, error) {
@@ -135,7 +149,7 @@ func (m *Module) nodeReport(ctx context.Context, host ext.Host, node string, who
 	var st Stats
 	if node == host.Node {
 		var err error
-		if st, err = m.admin.Stats(ctx, m.branchNames()); err != nil {
+		if st, err = m.stats(ctx); err != nil {
 			rep.Error = err.Error()
 			return rep
 		}
