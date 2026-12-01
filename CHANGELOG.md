@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **History CLI (`db-branch branch history`, `branch restore --gtid|--time --dry-run`)**: added `db-branch branch history <branch>` (`--line`, `--limit`, `--before`, `--inherited`) to list recorded transactions and extended `db-branch branch restore <branch>` with `--gtid`, `--time`, `--line`, and `--dry-run` for point-in-time restore and preview.
+- **Console history time-restore, paging, and preview**: added history pagination beyond 200 transactions (`Load older`), a date/time restore form (`Restore to time`), and pre-restore dry-run previews (base checkpoint and replay count) in the Checkpoints panel (`checkpoints.tsx`).
+
 ## [0.4.4] - 2026-11-29
 
 Fixes console updates that failed on single-node clusters, and keeps older modules from stalling the agent.

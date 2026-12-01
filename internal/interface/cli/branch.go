@@ -364,19 +364,14 @@ func (a *App) branchCommand() *cobra.Command {
 			})(cmd, args)
 		},
 	}
-	restore := &cobra.Command{
-		Use:   "restore <name> <checkpoint>",
-		Short: "Put a branch back to a checkpoint (changes after the last checkpoint are lost on restore: save a checkpoint first)",
-		Args:  cobra.ExactArgs(2),
-		RunE:  a.restoreCheckpoint(&noWait),
-	}
+	restore := a.restoreCommand(&noWait)
 	for _, c := range []*cobra.Command{create, fork, reset, pause, resume, recreate, del, restore} {
 		c.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
 	}
 	upgrade := a.upgradeCommand(&noWait)
 	upgrade.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
 	merge := a.mergeCommand(&noWait)
-	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), restore, upgrade, merge)
+	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge)
 	return cmd
 }
 

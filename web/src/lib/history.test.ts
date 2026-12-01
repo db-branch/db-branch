@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryTx } from "../api";
-import { filterTxs, firstLine, hasHistoryModule, rowsLabel, tablesOf, txNumber } from "./history";
+import { filterTxs, firstLine, hasHistoryModule, mergeLineEvents, rowsLabel, tablesOf, txNumber } from "./history";
 
 describe("hasHistoryModule", () => {
   it("is true only when the history module is loaded", () => {
@@ -71,5 +71,13 @@ describe("filterTxs", () => {
     expect(filterTxs(sample, { text: "", table: "shop.orders" }).map((x) => x.gtid)).toEqual(["u:1", "u:3"]);
     expect(filterTxs(sample, { text: "delete", table: "shop.orders" }).map((x) => x.gtid)).toEqual(["u:3"]);
     expect(filterTxs(sample, { text: "delete", table: "shop.items" })).toEqual([]);
+  });
+});
+
+describe("mergeLineEvents", () => {
+  it("deduplicates newest and older pages and returns oldest-first order", () => {
+    const newest = [mk(4, "", []), mk(3, "", [])];
+    const older = [mk(3, "", []), mk(2, "", []), mk(1, "", [])];
+    expect(mergeLineEvents(newest, older).map((x) => x.gtid)).toEqual(["u:1", "u:2", "u:3", "u:4"]);
   });
 });
