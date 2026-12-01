@@ -962,3 +962,32 @@ func TestFSM_PHCパスワードハッシュはプロトコル32を要求する(t
 		t.Fatalf("PutUser(legacy).Needs() = %d, want %d", got, domain.ProtocolUsers)
 	}
 }
+
+func TestFSM_SnapshotRestoreがUsersStampとModuleDataStampを更新する(t *testing.T) {
+	f := raftstore.NewFSM()
+	apply(t, f, raftstore.PutModuleData("auth", "k1", []byte("v1")))
+	apply(t, f, raftstore.InsertUser(domain.User{ID: "user:a@x.io", Email: "a@x.io", Name: "A", SessionGen: 1}))
+
+	snap, err := f.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := snap.Persist(&sink{Buffer: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	snap.Release()
+
+	g := raftstore.NewFSM()
+	uBefore := g.UsersStamp()
+	mBefore := g.ModuleDataStamp("auth")
+	if err := g.Restore(io.NopCloser(&buf)); err != nil {
+		t.Fatal(err)
+	}
+	if uAfter := g.UsersStamp(); uAfter == uBefore || uAfter == 0 {
+		t.Fatalf("UsersStamp across Restore: before=%d after=%d", uBefore, uAfter)
+	}
+	if mAfter := g.ModuleDataStamp("auth"); mAfter == mBefore || mAfter == "" {
+		t.Fatalf("ModuleDataStamp across Restore: before=%q after=%q", mBefore, mAfter)
+	}
+}

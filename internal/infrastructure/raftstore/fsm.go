@@ -442,6 +442,11 @@ type FSM struct {
 	// adminStamp encodes (seq << 1) | hasAdmin so AdminStore.Stamp can check
 	// for admin credential changes lock-free.
 	adminStamp atomic.Uint64
+	// usersStamp increments whenever Users changes so caches invalidate immediately.
+	usersStamp atomic.Uint64
+	// moduleEpoch and moduleStamps track per-module ModuleData changes (under mu).
+	moduleEpoch  uint64
+	moduleStamps map[string]uint64
 }
 
 // Index returns the last log index the FSM has applied.
@@ -451,6 +456,25 @@ func (f *FSM) Index() uint64 { return f.index.Load() }
 func (f *FSM) AdminStamp() (uint64, bool) {
 	v := f.adminStamp.Load()
 	return v, v&1 == 1
+}
+
+// UsersStamp returns a monotonic change stamp for replicated user accounts.
+func (f *FSM) UsersStamp() uint64 {
+	return f.usersStamp.Load()
+}
+
+// ModuleDataStamp returns a per-module monotonic change stamp.
+func (f *FSM) ModuleDataStamp(module string) string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return fmt.Sprintf("%d:%d", f.moduleEpoch, f.moduleStamps[module])
+}
+
+func (f *FSM) bumpModuleStamp(module string) {
+	if f.moduleStamps == nil {
+		f.moduleStamps = map[string]uint64{}
+	}
+	f.moduleStamps[module]++
 }
 
 func (f *FSM) bumpAdminStamp(hasAdmin bool) {
@@ -604,6 +628,7 @@ func (f *FSM) apply(c Command) error {
 			return fmt.Errorf("user %s: %w", c.User.ID, domain.ErrAlreadyExists)
 		}
 		s.Users[c.User.ID] = c.User.Clone()
+		f.usersStamp.Add(1)
 	case "put_user":
 		if s.Users == nil {
 			s.Users = map[string]domain.User{}
@@ -614,6 +639,7 @@ func (f *FSM) apply(c Command) error {
 			}
 		}
 		s.Users[c.User.ID] = c.User.Clone()
+		f.usersStamp.Add(1)
 	case "delete_user":
 		cur, ok := s.Users[c.Name]
 		if !ok {
@@ -628,6 +654,7 @@ func (f *FSM) apply(c Command) error {
 			}
 		}
 		delete(s.Users, c.Name)
+		f.usersStamp.Add(1)
 	case "put_module_data":
 		if s.ModuleData == nil {
 			s.ModuleData = map[string]map[string][]byte{}
@@ -636,11 +663,13 @@ func (f *FSM) apply(c Command) error {
 			s.ModuleData[c.Name] = map[string][]byte{}
 		}
 		s.ModuleData[c.Name][c.Key] = append([]byte{}, c.Value...)
+		f.bumpModuleStamp(c.Name)
 	case "delete_module_data":
 		delete(s.ModuleData[c.Name], c.Key)
 		if len(s.ModuleData[c.Name]) == 0 {
 			delete(s.ModuleData, c.Name)
 		}
+		f.bumpModuleStamp(c.Name)
 	case "put_settings":
 		if s.Settings == nil {
 			s.Settings = map[string]map[string]string{}
@@ -997,6 +1026,9 @@ func (f *FSM) Restore(r io.ReadCloser) error {
 	defer f.mu.Unlock()
 	f.state = st
 	f.bumpAdminStamp(st.Admin != nil)
+	f.usersStamp.Add(1)
+	f.moduleEpoch++
+	f.moduleStamps = nil
 	return nil
 }
 

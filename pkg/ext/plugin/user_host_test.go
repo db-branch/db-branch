@@ -126,3 +126,46 @@ func Test_モジュールはエージェントのユーザー操作を呼べる(
 		t.Fatalf("error sentinel = %v, want ErrConflict", err)
 	}
 }
+
+type stampedUserHost struct {
+	*fakeUserHost
+	stamp string
+}
+
+func (s *stampedUserHost) Stamp(context.Context) (string, error) {
+	if s.fail != nil {
+		return "", s.fail
+	}
+	return s.stamp, nil
+}
+
+// legacyUserHostServer mimics an older agent without the "stamp" UserHostCall op.
+type legacyUserHostServer struct{ U ext.UserStore }
+
+func (s *legacyUserHostServer) Call(c UserHostCall, out *UserHostReply) error {
+	if c.Op == "stamp" {
+		out.Err = toRPC(errors.New(`unknown user host operation "stamp"`))
+		return nil
+	}
+	return (&UserHostServer{U: s.U}).Call(c, out)
+}
+
+func TestUserRemote_Stamp委譲と古いホストでのフォールバック(t *testing.T) {
+	su := &stampedUserHost{fakeUserHost: &fakeUserHost{}, stamp: "u1"}
+	ur := &userRemote{c: dialRPCForTest(t, &UserHostServer{U: su})}
+	if got, err := ur.Stamp(ctx); err != nil || got != "u1" {
+		t.Fatalf("Stamp = (%q, %v), want u1", got, err)
+	}
+	su.fail = errors.New("boom")
+	if _, err := ur.Stamp(ctx); err == nil {
+		t.Fatal("expected error from stampedUserHost")
+	}
+	plainUR := &userRemote{c: dialRPCForTest(t, &UserHostServer{U: &fakeUserHost{}})}
+	if got, err := plainUR.Stamp(ctx); err != nil || got != "" {
+		t.Fatalf("plain user Stamp = (%q, %v), want empty", got, err)
+	}
+	legacyUR := &userRemote{c: dialRPCForTest(t, &legacyUserHostServer{U: &fakeUserHost{}})}
+	if got, err := legacyUR.Stamp(ctx); err != nil || got != "" {
+		t.Fatalf("legacy user Stamp = (%q, %v), want empty", got, err)
+	}
+}

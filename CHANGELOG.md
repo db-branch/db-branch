@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows [Kee
   - Audited `GET /v1/ext/audit/events`, `/v1/ext/audit/events.csv`, and `/v1/ext/audit/verify` as `ext.audit.read` (`ext/audit/events`, `ext/audit/events.csv`, `ext/audit/verify`), including `attempt` recording under `audit.fail_closed`, while keeping `/ui/` and `/status` unaudited.
   - Added `ext.AuditFailClosedKey` (`_audit_fail_closed`) passed to modules via `Configurable.Configure`, and enforced `503 audit_unavailable` in `httpapi` when `audit.fail_closed=true` and `audit` is pending or reporting a load/start problem without an active `AuditSink`.
   - Exposed `audit` module `/status` metrics in `GET /v1/metrics`: `dbbranch_audit_dropped_total`, `dbbranch_audit_forward_failures_total{target="syslog|webhook"}`, `dbbranch_audit_verify_ok`, `dbbranch_audit_verify_entries`, and `dbbranch_audit_verify_timestamp_seconds`.
+- **Module data & user change stamps (`GA-AUTH`)**: added `domain.UserStamper` / `domain.ModuleDataStamper`, change stamps in `raftstore` / `filestore` (`UsersStamp` / `ModuleDataStamp`), and `Stamp` RPC in `pkg/ext/plugin` so modules can cache snapshots in memory while reflecting multi-node changes immediately.
+
+### Fixed
+
+- **SSO failure auditing & renamed SSO user token revocation (`GA-AUTH`)**: recorded `/v1/ext/auth/sso/callback` failures (`status >= 400` or `sso_error` redirect, local or node-forwarded, GET or POST) to `AuditSink` (`auth.login` / `outcome=failed`), and revoked `X-Db-Branch-Revoke-Owner` personal tokens when deleting renamed SSO users (`DELETE /v1/ext/auth/users/{email}`).
 
 ## [0.4.4] - 2026-11-29
 

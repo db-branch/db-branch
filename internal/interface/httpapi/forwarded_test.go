@@ -151,3 +151,64 @@ func TestRequireSession_公開入口で偽装ヘッダを大小文字や空値�
 		})
 	}
 }
+
+type forwardedSSOModule struct{}
+
+func (forwardedSSOModule) Serve(_ context.Context, _ ext.Request) (ext.Response, error) {
+	return ext.Response{Status: 302, Headers: map[string]string{
+		"Location":               "/?sso_error=local+unlinked",
+		"X-Db-Branch-Audit-User": "user:alice@example.com",
+	}}, nil
+}
+
+type captureAuditSink struct {
+	events []ext.Event
+}
+
+func (s *captureAuditSink) Record(_ context.Context, ev ext.Event) error {
+	s.events = append(s.events, ev)
+	return nil
+}
+
+func TestExt_ノード転送されたSSOコールバック失敗も入口ノードで監査し内部ヘッダを除去する(t *testing.T) {
+	sink := &captureAuditSink{}
+	c := &maskTestCluster{}
+	peerSrv := &Server{
+		Node:        "node2",
+		Cluster:     c,
+		Renewal:     stubRenewal{},
+		ExtHandlers: map[string]ext.Handler{"auth": forwardedSSOModule{}},
+		ExtPublic:   map[string][]string{"auth": {"/sso/"}},
+	}
+	peerH := peerSrv.Handler(false)
+	c.peer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rr := r.Clone(context.WithValue(r.Context(), forwardedKey{}, true))
+		peerH.ServeHTTP(w, rr)
+	})
+
+	s := &Server{
+		Node:        "node1",
+		Cluster:     c,
+		Renewal:     stubRenewal{},
+		Ext:         ext.Module{AuditSink: sink},
+		ExtHandlers: map[string]ext.Handler{"auth": forwardedSSOModule{}},
+		ExtPublic:   map[string][]string{"auth": {"/sso/"}},
+	}
+	h := s.Handler(false)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/ext/auth/sso/callback?node=node2", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	if rec.Header().Get("X-Db-Branch-Audit-User") != "" {
+		t.Fatalf("internal header leaked: %q", rec.Header().Get("X-Db-Branch-Audit-User"))
+	}
+	if rec.Header().Get("Location") != "/?sso_error=local+unlinked" {
+		t.Fatalf("Location = %q", rec.Header().Get("Location"))
+	}
+	if len(sink.events) != 1 || sink.events[0].Action != "auth.login" || sink.events[0].Outcome != ext.OutcomeFailed || sink.events[0].Principal.ID != "user:alice@example.com" {
+		t.Fatalf("unexpected audit events: %+v", sink.events)
+	}
+}

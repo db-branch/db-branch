@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -75,8 +77,10 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		action = "ext." + module + ".read"
 	}
+	var lastHeaders map[string]string
 	serve := func(w http.ResponseWriter, r *http.Request) {
-		if s.forward(w, r, s.extNode(r)) {
+		if handled, _, captured := s.forwardCapture(w, r, s.extNode(r), "X-Db-Branch-Audit-User"); handled {
+			lastHeaders = captured
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxExtBody+1))
@@ -119,30 +123,37 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 		if resp.Status == 0 {
 			resp.Status = http.StatusOK
 		}
-		if module == "auth" && r.Method == http.MethodDelete && resp.Status >= 200 && resp.Status < 300 && s.Tokens != nil {
-			if email, ok := strings.CutPrefix("/"+r.PathValue("path"), "/users/"); ok {
-				email = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(email)), "/")
-				if email != "" && !strings.Contains(email, "/") {
-					if err := s.Tokens.RevokeByOwner(r.Context(), "user:"+email); err != nil && s.Log != nil {
-						s.Log.Warn("revoking personal tokens for deleted user", "owner", "user:"+email, "err", err)
-					}
-				}
+		lastHeaders = resp.Headers
+		if forwardedFromNode(r) && module == "auth" {
+			if auditUser := strings.TrimSpace(extHeader(resp.Headers, "X-Db-Branch-Audit-User")); auditUser != "" {
+				w.Header().Set("X-Db-Branch-Audit-User", auditUser)
 			}
+		}
+		if module == "auth" && r.Method == http.MethodDelete && resp.Status >= 200 && resp.Status < 300 && s.Tokens != nil {
+			s.revokeDeletedAuthUserTokens(r.Context(), "/"+r.PathValue("path"), resp.Headers)
 		}
 		w.WriteHeader(resp.Status)
 		_, _ = w.Write(resp.Body)
 	}
-	if s.isPublic(module, "/"+r.PathValue("path")) {
+	modPath := "/" + r.PathValue("path")
+	if s.isPublic(module, modPath) {
 		// Public paths (e.g. single sign-on) answer anyone; the module checks
 		// what it is given.
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || forwardedFromNode(r) {
+		if forwardedFromNode(r) {
 			serve(w, r)
+			return
+		}
+		tw, sw := track(w)
+		serve(tw, r)
+		if module == "auth" && modPath == "/sso/callback" && isSSOCallbackFailure(sw.status, lastHeaders) {
+			s.audit(r, ssoAuditPrincipal(r, lastHeaders), "auth.login", ext.Resource{Kind: "auth", Name: "sso"}, ext.OutcomeFailed, sw.status)
+			return
+		}
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			return
 		}
 		// A change through a public path is audited like any other (the
 		// request is not authorized here: the module decides).
-		tw, sw := track(w)
-		serve(tw, r)
 		outcome := ext.OutcomeOK
 		if sw.status >= 400 {
 			outcome = ext.OutcomeFailed
@@ -151,6 +162,58 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.guard(action, serve)(w, r)
+}
+
+func extHeader(headers map[string]string, key string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, key) {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *Server) revokeDeletedAuthUserTokens(ctx context.Context, modPath string, headers map[string]string) {
+	owners := make([]string, 0, 2)
+	if owner := strings.ToLower(strings.TrimSpace(extHeader(headers, "X-Db-Branch-Revoke-Owner"))); owner != "" {
+		owners = append(owners, owner)
+	}
+	if email, ok := strings.CutPrefix(modPath, "/users/"); ok {
+		email = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(email)), "/")
+		if email != "" && !strings.Contains(email, "/") {
+			id := "user:" + email
+			if len(owners) == 0 || owners[0] != id {
+				owners = append(owners, id)
+			}
+		}
+	}
+	for _, owner := range owners {
+		if err := s.Tokens.RevokeByOwner(ctx, owner); err != nil && s.Log != nil {
+			s.Log.Warn("revoking personal tokens for deleted user", "owner", owner, "err", err)
+		}
+	}
+}
+
+func isSSOCallbackFailure(status int, headers map[string]string) bool {
+	if status >= 400 {
+		return true
+	}
+	loc := extHeader(headers, "Location")
+	if loc == "" {
+		return false
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		return strings.Contains(loc, "sso_error=")
+	}
+	return u.Query().Has("sso_error")
+}
+
+func ssoAuditPrincipal(r *http.Request, headers map[string]string) ext.Principal {
+	if id := strings.TrimSpace(extHeader(headers, "X-Db-Branch-Audit-User")); id != "" {
+		return ext.Principal{ID: id, Name: strings.TrimPrefix(id, "user:")}
+	}
+	return principalOf(r)
 }
 
 // extNode is the node that answers a module request: the one named by

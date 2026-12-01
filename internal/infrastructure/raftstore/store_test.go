@@ -1154,3 +1154,101 @@ func TestServiceTokenRestrictions_プロトコル29未満の混在クラスタ�
 		t.Fatalf("stored restricted token = %+v", found)
 	}
 }
+
+func TestStore_ModuleDataStampとUsersStampが変更とレプリケーションと復元で更新される(t *testing.T) {
+	cl := newCluster(t, 3)
+	l := cl.leader(t)
+	var follower *raftstore.Store
+	for _, s := range cl.stores {
+		if !s.IsLeader() {
+			follower = s
+			break
+		}
+	}
+
+	sAuth0, err := l.ModuleDataStamp(ctx, "auth")
+	if err != nil || sAuth0 == "" {
+		t.Fatalf("initial ModuleDataStamp(auth) = (%q, %v)", sAuth0, err)
+	}
+	sAudit0, _ := l.ModuleDataStamp(ctx, "audit")
+	u0, err := l.UsersStamp(ctx)
+	if err != nil || u0 == "" {
+		t.Fatalf("initial UsersStamp = (%q, %v)", u0, err)
+	}
+
+	// Changing another module's data does not invalidate auth's stamp.
+	if err := l.PutModuleData(ctx, "audit", "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := l.ModuleDataStamp(ctx, "auth"); got != sAuth0 {
+		t.Fatalf("auth stamp changed on audit write: %q -> %q", sAuth0, got)
+	}
+	if got, _ := l.ModuleDataStamp(ctx, "audit"); got == sAudit0 {
+		t.Fatalf("audit stamp did not change on write: %q", got)
+	}
+
+	// Leader write updates follower stamp upon replication.
+	if err := l.PutModuleData(ctx, "auth", "user/a@x.io", []byte(`{"role":"viewer"}`)); err != nil {
+		t.Fatal(err)
+	}
+	sAuth1, _ := l.ModuleDataStamp(ctx, "auth")
+	if sAuth1 == sAuth0 {
+		t.Fatalf("auth stamp did not change on PutModuleData: %q", sAuth1)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if fStamp, _ := follower.ModuleDataStamp(ctx, "auth"); fStamp == sAuth1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fStamp, _ := follower.ModuleDataStamp(ctx, "auth"); fStamp != sAuth1 {
+		t.Fatalf("follower ModuleDataStamp = %q, want %q", fStamp, sAuth1)
+	}
+	if err := l.DeleteModuleData(ctx, "auth", "user/a@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	sAuth2, _ := l.ModuleDataStamp(ctx, "auth")
+	if sAuth2 == sAuth1 {
+		t.Fatalf("auth stamp did not change on DeleteModuleData: %q", sAuth2)
+	}
+
+	// UsersStamp updates on InsertUser, PutUser, DeleteUser and replicates to follower.
+	u1Obj := domain.User{ID: "admin", Name: "admin", Hash: []byte("h1"), SessionGen: 1}
+	if err := l.InsertUser(ctx, u1Obj); err != nil {
+		t.Fatal(err)
+	}
+	u2Obj := domain.User{ID: "user:a@x.io", Email: "a@x.io", Name: "A", Hash: []byte("h2"), SessionGen: 1}
+	if err := l.InsertUser(ctx, u2Obj); err != nil {
+		t.Fatal(err)
+	}
+	u1, _ := l.UsersStamp(ctx)
+	if u1 == u0 {
+		t.Fatalf("UsersStamp did not change on InsertUser: %q", u1)
+	}
+	u2Obj.Name = "Alice"
+	if err := l.PutUser(ctx, u2Obj); err != nil {
+		t.Fatal(err)
+	}
+	u2, _ := l.UsersStamp(ctx)
+	if u2 == u1 {
+		t.Fatalf("UsersStamp did not change on PutUser: %q", u2)
+	}
+	if err := l.DeleteUser(ctx, "user:a@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	u3, _ := l.UsersStamp(ctx)
+	if u3 == u2 {
+		t.Fatalf("UsersStamp did not change on DeleteUser: %q", u3)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if fStamp, _ := follower.UsersStamp(ctx); fStamp == u3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fStamp, _ := follower.UsersStamp(ctx); fStamp != u3 {
+		t.Fatalf("follower UsersStamp = %q, want %q", fStamp, u3)
+	}
+}

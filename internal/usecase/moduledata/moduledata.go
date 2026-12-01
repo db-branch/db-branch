@@ -142,3 +142,14 @@ func (st store) Take(ctx context.Context, key string) ([]byte, bool, error) {
 	}
 	return v, true, nil
 }
+
+// Stamp returns a monotonic change stamp when the backend implements ModuleDataStamper.
+func (st store) Stamp(ctx context.Context) (string, error) {
+	if st.s == nil {
+		return "", ErrUnavailable
+	}
+	if sp, ok := st.s.(domain.ModuleDataStamper); ok {
+		return sp.ModuleDataStamp(ctx, st.module)
+	}
+	return "", nil
+}

@@ -71,6 +71,12 @@ type UserStore interface {
 	DeleteUser(ctx context.Context, id string) error
 }
 
+// UserStamper is an optional extension of UserStore returning a cheap monotonic
+// change stamp whenever any user record changes.
+type UserStamper interface {
+	UsersStamp(ctx context.Context) (string, error)
+}
+
 // NormalizeEmail canonicalizes an email address.
 func NormalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))

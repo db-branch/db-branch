@@ -688,9 +688,23 @@ func (s *Store) PutUser(ctx context.Context, u domain.User) error {
 	return s.Apply(ctx, PutUser(u))
 }
 
+var (
+	_ domain.UserStamper       = (*Store)(nil)
+	_ domain.ModuleDataStamper = (*Store)(nil)
+)
+
+// UsersStamp returns a monotonic change stamp for replicated user accounts.
+func (s *Store) UsersStamp(context.Context) (string, error) {
+	return strconv.FormatUint(s.fsm.UsersStamp(), 10), nil
+}
+
 // DeleteUser removes a user atomically in Raft.
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	return s.Apply(ctx, DeleteUser(id))
+}
+
+func (s *Store) ModuleDataStamp(_ context.Context, module string) (string, error) {
+	return s.fsm.ModuleDataStamp(module), nil
 }
 
 func (s *Store) ListModuleData(_ context.Context, module string) (map[string][]byte, error) {
