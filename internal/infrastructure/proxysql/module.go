@@ -63,7 +63,11 @@ func (m *Module) branchNames() map[int]string {
 	if m.last == nil {
 		return nil
 	}
-	return routing.BranchNames(*m.last)
+	names := routing.BranchNames(*m.last)
+	if names == nil {
+		names = map[int]string{} // known routing with no branch: not "unknown"
+	}
+	return names
 }
 
 // Route applies c and remembers it.

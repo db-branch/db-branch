@@ -474,3 +474,38 @@ func TestServe_clusterは追い越された古いサンプルを捨てる(t *tes
 		t.Errorf("(2000-1500)/5s from the kept base: %+v", next.Nodes[1])
 	}
 }
+
+func TestServe_statsは設定を受け取った後で名前を引けない文を削除済みとする(t *testing.T) {
+	a, p := statsProxy(t)
+	p.tables["stats_mysql_query_digest"] = [][]any{
+		{1001, "app", "SELECT ?", 5, 50},
+		{999, "old", "SELECT ? FROM gone", 3, 30},
+	}
+	fresh := proxysql.NewModule(a) // no routing received yet
+
+	var st proxysql.Stats
+	_ = json.Unmarshal(mustGet(t, fresh, "/stats", "").Body, &st)
+	for _, d := range st.Digests {
+		if d.Deleted {
+			t.Errorf("before the first routing every name is unknown, not deleted: %+v", d)
+		}
+	}
+	if err := fresh.Route(ctx, cfgWithNames); err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal(mustGet(t, fresh, "/stats", "").Body, &st)
+	if len(st.Digests) != 2 || st.Digests[0].Deleted || st.Digests[0].Branch != "feature-x" || !st.Digests[1].Deleted || st.Digests[1].Branch != "" {
+		t.Errorf("digests: %+v", st.Digests)
+	}
+}
+
+func TestSummarize_削除済みの印は合算しても残る(t *testing.T) {
+	d := proxysql.Digest{Hostgroup: 999, User: "u", Text: "A", Count: 1, TotalUS: 1, Deleted: true}
+	a, b := proxysql.Stats{Digests: []proxysql.Digest{d}}, proxysql.Stats{Digests: []proxysql.Digest{d}}
+
+	rep := proxysql.Summarize(time.Time{}, []proxysql.NodeReport{{Node: "n1", Stats: &a}, {Node: "n2", Stats: &b}})
+
+	if len(rep.Digests) != 1 || !rep.Digests[0].Deleted || rep.Digests[0].Count != 2 {
+		t.Errorf("%+v", rep.Digests)
+	}
+}
