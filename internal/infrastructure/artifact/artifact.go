@@ -18,9 +18,9 @@ import (
 
 var (
 	// ErrDigestMismatch is returned when downloaded bytes do not match the pinned SHA-256.
-	ErrDigestMismatch = errors.New("sha256 mismatch")
+	ErrDigestMismatch = fmt.Errorf("%w: sha256 mismatch", domain.ErrDownloadFailed)
 	// ErrSizeMismatch is returned when the download is larger or smaller than declared.
-	ErrSizeMismatch = errors.New("size mismatch")
+	ErrSizeMismatch = fmt.Errorf("%w: size mismatch", domain.ErrDownloadFailed)
 	// ErrUseURL is returned by Fetch to download from the artifact's URL
 	// instead (in a cluster: on the leader).
 	ErrUseURL = errors.New("download from the artifact url")
@@ -70,11 +70,11 @@ func (c Cache) open(ctx context.Context, a domain.Artifact) (io.ReadCloser, erro
 	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", domain.ErrDownloadFailed, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", a.URL, resp.Status)
+		return nil, fmt.Errorf("%w: GET %s: %s", domain.ErrDownloadFailed, a.URL, resp.Status)
 	}
 	return resp.Body, nil
 }
@@ -82,6 +82,9 @@ func (c Cache) open(ctx context.Context, a domain.Artifact) (io.ReadCloser, erro
 func (c Cache) download(ctx context.Context, a domain.Artifact, dst string) error {
 	src, err := c.open(ctx, a)
 	if err != nil {
+		if !errors.Is(err, domain.ErrDownloadFailed) {
+			return fmt.Errorf("%w: %w", domain.ErrDownloadFailed, err)
+		}
 		return err
 	}
 	defer src.Close()
@@ -102,7 +105,7 @@ func (c Cache) download(ctx context.Context, a domain.Artifact, dst string) erro
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", a.URL, err)
+		return fmt.Errorf("%w: GET %s: %w", domain.ErrDownloadFailed, a.URL, err)
 	}
 	if a.Size > 0 && n != a.Size {
 		return fmt.Errorf("GET %s: %w: got %d bytes, want %d", a.URL, ErrSizeMismatch, n, a.Size)

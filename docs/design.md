@@ -81,8 +81,8 @@ DB サーバーのバイナリは OS のパッケージに依存せず、db-bran
 ### 追加と削除
 
 ```
-db-branch runtime available mysql            # 取得できるバージョンの一覧
-db-branch runtime install mysql@8.4.3
+db-branch runtime available [mysql|postgres] [series]  # 導入できるバージョンの一覧と互換性理由
+db-branch runtime install mysql@8.0.39                    # サポート中メジャー版内の任意のマイナー版を導入
 db-branch runtime install postgres@17.2
 db-branch runtime list
 db-branch runtime remove mysql@8.0.40        # 参照するベースがあれば拒否
@@ -123,7 +123,11 @@ db-branch runtime remove mysql@8.0.40        # 参照するベースがあれば
 
 PostgreSQL には公式の汎用バイナリ tarball がないため、PGDG の .deb を展開して使う。こうするとマイナーバージョンまで固定できる。
 
-PGDG の .deb はディストリビューションごとにビルドされ、そのリリースのシステムライブラリ（ICU など）にリンクしている。カタログ（`runtimes.json`）は PostgreSQL のアーティファクトを `distros`（`ubuntu-24.04`、`ubuntu-26.04`）ごとに持ち、ノードは `/etc/os-release` の `ID` と `VERSION_ID` から自分のディストリビューションを決めて、合うビルド（`pgdg24.04+N` / `pgdg26.04+N`）を取得する。未対応のディストリビューションでは、そのOS名と対応するOSを挙げてエラーにし、別の版へ黙って切り替えることはしない。MySQL の tarball は glibc の汎用ビルドなので、ディストリビューションを問わない。クラスタのリーダーがほかのノードへ配るときも、要求したノードのディストリビューションのビルドを返す。カタログの PostgreSQL の項目は `scripts/pgdg-catalog.py` が PGDG のパッケージ索引から生成する。
+PGDG の .deb はディストリビューションごとにビルドされ、そのリリースのシステムライブラリ（ICU など）にリンクしている。カタログは組み込みの `runtimes.json`（エアギャップ環境でもオフライン利用可能）に加えて、サポート中のメジャー系列（MySQL `5.6` / `5.7` / `8.0` / `8.4` / `9.x`、PostgreSQL `17` / `18` / `19`）内で任意のマイナー版を上流から直接解決する。
+
+- **PostgreSQL（PGDG）**: プライマリ（`apt.postgresql.org`）およびアーカイブ（`apt-archive.postgresql.org`）の `<codename>-pgdg(-archive)/InRelease` をバイナリ内包の PGDG PGP 公開鍵（`B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8`）で検証し、`Packages.gz` / `Packages.bz2` / `Packages` の SHA-256 を照合した上で `postgresql-<major>`・`postgresql-client-<major>`・`libpq5` の 3 つの `.deb` の URL・サイズ・SHA-256 を確定する。各ノードの OS（`/etc/os-release` の `ID` と `VERSION_ID`）に合うビルドがないバージョン（例: Ubuntu 26.04 の `18.2` 未満）は互換性理由を明示して拒否する。
+- **MySQL（Oracle 公式 Linux generic tarball）**: `dev.mysql.com/downloads/mysql/` および `downloads.mysql.com/archives/community/` から対象シリーズの配布版・glibc 互換ビルド（`amd64` は `-minimal` 優先、`arm64` は 8.0.31+ の `aarch64`）を取得し、tarball の `.asc` 分離署名を内包した Oracle MySQL Release Engineering 公開鍵（`BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`、`859BE8D7C586F538430B19C2467B942D3A79BD29`、`A4A9406876FCBD3C456770C88C718D3B5072E1F5`）とストリーミング SHA-256 ハッシュで検証して URL・サイズ・SHA-256 を確定する。
+- **クラスタでの解決と配布**: 上流への問い合わせと検証はリーダー（または要求を受けリーダーへ転送された経路）がクラスタ全ノードの `arch/distro` 向けに一度だけ行い、確定したアーティファクト（`URL` / `SHA256` / `Size`）を Raft（`put_runtime_artifacts`、Protocol 33）へ保存し、フォロワーはリーダーのキャッシュ済みメタデータ・バイナリストリーム（`/internal/v1/artifacts/{engine}/{version}` および `/meta`）から同一バイトを取得して自身の SHA-256 で再検証する。失敗時は新規ファイルと Raft 記録をロールバックし、署名不正（`502 signature_invalid`）・上流到達不能（`502 upstream_unreachable`）・取得検証失敗（`502 download_failed`）・未提供/非対応環境（`422 runtime_unavailable`）・ELF 非互換（`422 runtime_incompatible`）の原因と対処を返す。
 
 ### ベース・ブランチとの関係
 

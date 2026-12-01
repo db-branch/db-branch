@@ -55,7 +55,8 @@ type Server struct {
 	API http.Handler
 	// Artifact opens a runtime archive for another node (the leader serves
 	// them so only it downloads from upstream). Optional.
-	Artifact func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+	Artifact        func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+	ResolveArtifact func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
 	// SendBase streams a base's snapshots (see dbbranch.Service.SendBase). Optional.
 	SendBase func(ctx context.Context, base domain.Name, from, to string, w io.Writer) error
 	// ServiceIDs returns the db-branch uid/gid of the cluster, told to nodes
@@ -84,6 +85,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /internal/v1/moduledata", member(s.moduleDataOp))
 	if s.Artifact != nil {
 		mux.HandleFunc("GET /internal/v1/artifacts/{engine}/{version}", member(s.artifact))
+	}
+	if s.ResolveArtifact != nil {
+		mux.HandleFunc("GET /internal/v1/artifacts/{engine}/{version}/meta", member(s.artifactMeta))
 	}
 	if s.SendBase != nil {
 		mux.HandleFunc("GET /internal/v1/bases/{name}/stream", member(s.stream))
@@ -386,6 +390,52 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type artifactMetaError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type artifactMetaResponse struct {
+	Items []domain.Artifact `json:"items"`
+}
+
+var artifactMetaSentinels = []struct {
+	err    error
+	code   string
+	status int
+}{
+	{domain.ErrRuntimeNotFound, "runtime_not_found", http.StatusUnprocessableEntity},
+	{domain.ErrUnsupportedArch, "unsupported_arch", http.StatusUnprocessableEntity},
+	{domain.ErrUnsupportedDistro, "unsupported_distro", http.StatusUnprocessableEntity},
+	{domain.ErrSignatureInvalid, "signature_invalid", http.StatusBadGateway},
+	{domain.ErrUpstreamUnreachable, "upstream_unreachable", http.StatusBadGateway},
+	{domain.ErrDownloadFailed, "download_failed", http.StatusBadGateway},
+}
+
+func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {
+	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	arts, err := s.ResolveArtifact(r.Context(), ref, r.URL.Query().Get("platform"))
+	if err != nil {
+		code, status := "", http.StatusInternalServerError
+		for _, m := range artifactMetaSentinels {
+			if errors.Is(err, m.err) {
+				code, status = m.code, m.status
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(artifactMetaError{Code: code, Message: err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(artifactMetaResponse{Items: arts})
+}
+
 type applyResponse struct {
 	Index uint64 `json:"index"`
 }
@@ -599,6 +649,43 @@ func (c *Client) get(ctx context.Context, u url.URL) (io.ReadCloser, error) {
 // The caller verifies it against its own pinned digest.
 func (c *Client) OpenArtifact(ctx context.Context, apiAddr string, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error) {
 	q := url.Values{"arch": {arch}, "part": {strconv.Itoa(part)}}
-	u := url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/artifacts/" + string(ref.Engine) + "/" + ref.Version, RawQuery: q.Encode()}
-	return c.get(ctx, u)
+	return c.get(ctx, url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/artifacts/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version), RawQuery: q.Encode()})
+}
+
+// ResolveArtifact asks the cluster leader at apiAddr to resolve upstream
+// artifacts for ref and platform. Older leaders return domain.ErrUnsupported.
+func (c *Client) ResolveArtifact(ctx context.Context, apiAddr string, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	q := url.Values{"platform": {platform}}
+	u := url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/artifacts/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/meta", RawQuery: q.Encode()}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("%w: %s", domain.ErrUnsupported, bytes.TrimSpace(msg))
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		var apiErr artifactMetaError
+		if json.Unmarshal(body, &apiErr) == nil && apiErr.Message != "" {
+			for _, m := range artifactMetaSentinels {
+				if apiErr.Code == m.code {
+					return nil, fmt.Errorf("%w: %s", m.err, apiErr.Message)
+				}
+			}
+			return nil, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, apiErr.Message)
+		}
+		return nil, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, bytes.TrimSpace(body))
+	}
+	var out artifactMetaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
 }

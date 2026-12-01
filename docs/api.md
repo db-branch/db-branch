@@ -88,6 +88,9 @@
 | 429 | `quota_exceeded` | ユーザー別最大ブランチ数 (`branch.max_per_user`) 超過 |
 | 500 | `internal` | 想定外の内部エラー（詳細はノードのログのみに出力） |
 | 501 | `cannot_verify` / `not_implemented` | ライセンスルート公開鍵のないビルド、または単一ノード未対応機能（バックアップ等） |
+| 502 | `signature_invalid` | 上流リポジトリの PGP/GPG 署名検証に失敗 |
+| 502 | `upstream_unreachable` | 上流パッケージリポジトリまたは公式配布ページに到達不能 |
+| 502 | `download_failed` | アーカイブのダウンロードまたは SHA-256 / サイズ検証に失敗 |
 | 503 | `no_leader` | Raft リーダー不在（選出中・過半数割れ） |
 | 503 | `no_capacity` | 配置・再開に必要なメモリ予算に空きがない |
 | 503 | `not_initialized` | `db-branch init` 未実行 |
@@ -564,12 +567,13 @@ PUT /v1/bases/prod/refresh
 | `DELETE` | `/v1/runtimes/{engine}/{version}` | 204 | `runtime.remove` |
 
 ```json
-POST /v1/runtimes          {"runtime": "mysql@8.4.13"}
-GET  /v1/runtimes/available?engine=mysql
-→ {"items": [{"runtime": "mysql@8.4.13", "engine": "mysql", "version": "8.4.13"}], "next_cursor": null}
+POST /v1/runtimes          {"runtime": "mysql@8.0.39"}
+GET  /v1/runtimes/available?engine=mysql&series=8.0
+→ {"items": [{"runtime": "mysql@8.4.13", "engine": "mysql", "version": "8.4.13", "builtin": true, "compatible": true}], "next_cursor": null}
 ```
 
-- インストールはリーダーが外部から取得し、他のノードはリーダーから受け取る（design.md §4）。展開後に各ノードで ELF の glibc / libstdc++ / 共有ライブラリ互換性を検査し、1 ノードでも合わなければ理由とノード名を `operation.error` / `operation.result` に返して展開物とクラスタ記録を残さない
+- `GET /v1/runtimes/available` は `?engine=`（`mysql` / `postgres` / モジュールエンジン）と `?series=`（`8.0` / `18` 等）を受け付け、組み込みカタログに加えて上流の公開バージョンを列挙する。クラスタではリーダーへ転送され、全ノードの OS / アーキテクチャごとに導入可否と非互換理由（`compatible: false`, `reason_code`, `reason`, `nodes`）、上流取得失敗時の `warnings` / `upstream_errors` を返す
+- インストールはリーダーが上流の署名（PGDG `InRelease` / Oracle MySQL `.asc`）と SHA-256 を検証して解決したアーティファクト一覧を Raft（Protocol 33 `put_runtime_artifacts`）へ共有し、各ノードがリーダー経由で取得する（エアギャップ時は組み込みカタログをオフライン利用）。導入前の解決失敗や展開後の ELF 互換性検証失敗時は理由とノード名を返し、展開物・Raft 記録を残さず取り消す
 - 削除は全ノードから消す。ベースやブランチが使っていれば `409 in_use`
 
 ### 5.4 クラスタとノード

@@ -587,7 +587,7 @@ export class DemoBackend {
     if (!b) return notFound("branch");
     const body = c.body as { runtime?: string; check_only?: boolean; force?: boolean };
     const to = String(body.runtime ?? "");
-    if (!/^(mysql|postgres)@[0-9]+\.[0-9]+(\.[0-9]+)?$/.test(to)) return fail(400, "invalid_request", `invalid runtime "${to}": want engine@version, e.g. mysql@8.4.13`);
+    if (!/^(mysql|postgres)@[0-9]+\.[0-9]+(\.[0-9]+){0,2}$/.test(to)) return fail(400, "invalid_request", `invalid runtime "${to}": want engine@version, e.g. mysql@8.4.13`);
     if (b.status !== "ready") return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
     const problem = upgradeProblem(b.runtime, to);
     if (problem) return fail(422, "upgrade_not_allowed", `upgrade not allowed: ${b.runtime} to ${to}: ${problem}`);

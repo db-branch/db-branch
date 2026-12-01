@@ -235,3 +235,21 @@ func TestGet_取得元がURLを使うよう返せばURLから取る(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestGet_ダウンロードやハッシュ不一致はErrDownloadFailedも満たす(t *testing.T) {
+	srv, _ := server(t, "wrong", http.StatusOK)
+	c := artifact.Cache{Dir: t.TempDir(), Client: srv.Client()}
+	if _, err := c.Get(ctx, domain.Artifact{URL: srv.URL + "/a", SHA256: digest(body), Size: int64(len("wrong"))}); !errors.Is(err, domain.ErrDownloadFailed) || !errors.Is(err, artifact.ErrDigestMismatch) {
+		t.Errorf("digest err = %v, want ErrDownloadFailed + ErrDigestMismatch", err)
+	}
+	if _, err := c.Get(ctx, domain.Artifact{URL: srv.URL + "/a", SHA256: digest("wrong"), Size: 2}); !errors.Is(err, domain.ErrDownloadFailed) || !errors.Is(err, artifact.ErrSizeMismatch) {
+		t.Errorf("size err = %v, want ErrDownloadFailed + ErrSizeMismatch", err)
+	}
+	notFound, _ := server(t, "missing", http.StatusNotFound)
+	if _, err := (artifact.Cache{Dir: t.TempDir(), Client: notFound.Client()}).Get(ctx, domain.Artifact{URL: notFound.URL + "/a", SHA256: digest(body)}); !errors.Is(err, domain.ErrDownloadFailed) {
+		t.Errorf("404 err = %v, want ErrDownloadFailed", err)
+	}
+	if _, err := c.Get(ctx, domain.Artifact{URL: "https://127.0.0.1:1/a", SHA256: digest(body)}); !errors.Is(err, domain.ErrDownloadFailed) {
+		t.Errorf("connect err = %v, want ErrDownloadFailed", err)
+	}
+}

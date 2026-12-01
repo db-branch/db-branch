@@ -24,25 +24,29 @@ type RuntimeRef struct {
 	Version string
 }
 
-// major.minor[.patch] with an optional suffix such as "-custom".
-var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]+(\.[a-z0-9]+)*)?$`)
+// major.minor[.patch[.hotfix]] with an optional suffix such as "-custom".
+var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+){0,2}(-[a-z0-9]+(\.[a-z0-9]+)*)?$`)
 
 // ParseRuntimeRef parses "engine@version" for an engine of DefaultRuntimes.
 func ParseRuntimeRef(s string) (RuntimeRef, error) { return DefaultRuntimes.Parse(s) }
 
 func (r RuntimeRef) String() string { return string(r.Engine) + "@" + r.Version }
 
+// ProtocolRuntimeArtifacts is the cluster protocol from which resolved
+// upstream runtime artifacts are replicated via Raft.
+const ProtocolRuntimeArtifacts = 33
+
 // Artifact is a downloadable runtime archive pinned by its SHA-256 digest.
 type Artifact struct {
-	URL    string
-	SHA256 string
-	Size   int64
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
 	// Ref and Arch say what the archive is, so it can be asked for by name
 	// (from the cluster leader) as well as by URL.
-	Ref  RuntimeRef
-	Arch string
+	Ref  RuntimeRef `json:"ref,omitzero"`
+	Arch string     `json:"arch,omitempty"`
 	// Part numbers the archives of a runtime made of several (from 0).
-	Part int
+	Part int `json:"part,omitempty"`
 }
 
 var (
@@ -52,13 +56,58 @@ var (
 	ErrRuntimeInstalled = errors.New("runtime already installed")
 	// ErrRuntimeNotInstalled is returned when removing a runtime that is not present.
 	ErrRuntimeNotInstalled = errors.New("runtime not installed")
+	// ErrSignatureInvalid is returned when upstream signature verification fails.
+	ErrSignatureInvalid = errors.New("upstream signature verification failed")
+	// ErrUpstreamUnreachable is returned when an upstream catalog/repository cannot be reached.
+	ErrUpstreamUnreachable = errors.New("upstream repository unreachable")
+	// ErrDownloadFailed is returned when downloading or digest-verifying an archive fails.
+	ErrDownloadFailed = errors.New("runtime download failed")
+	// ErrUnsupportedArch is returned when a runtime has no build for the node's CPU architecture.
+	ErrUnsupportedArch = errors.New("architecture not supported")
 )
+
+// AvailableRuntime describes one version offered for installation along with
+// cluster/node compatibility metadata.
+type AvailableRuntime struct {
+	Ref        RuntimeRef `json:"-"`
+	Runtime    string     `json:"runtime"`
+	Engine     string     `json:"engine"`
+	Version    string     `json:"version"`
+	Builtin    bool       `json:"builtin,omitempty"`
+	Compatible bool       `json:"compatible"`
+	ReasonCode string     `json:"reason_code,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Nodes      []string   `json:"nodes,omitempty"`
+}
+
+// UpstreamError describes a failure to query an upstream runtime source.
+type UpstreamError struct {
+	Engine  string `json:"engine"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// AvailableReport is the full listing returned by an upstream-aware catalog.
+type AvailableReport struct {
+	Items          []AvailableRuntime `json:"items"`
+	Warnings       []string           `json:"warnings,omitempty"`
+	UpstreamErrors []UpstreamError    `json:"upstream_errors,omitempty"`
+}
 
 // RuntimeCatalog lists the runtimes that can be downloaded.
 type RuntimeCatalog interface {
 	// Lookup returns the archives that make up ref for arch, in install order.
 	Lookup(ref RuntimeRef, arch string) ([]Artifact, error)
 	Available(engine Engine, arch string) []RuntimeRef
+}
+
+// ContextualCatalog is an optional extension of RuntimeCatalog for catalogs
+// that resolve upstream artifacts over the network and report detailed
+// availability and compatibility reasons.
+type ContextualCatalog interface {
+	RuntimeCatalog
+	ResolveRuntime(ctx context.Context, ref RuntimeRef, platform string) ([]Artifact, error)
+	AvailableReport(ctx context.Context, engine Engine, series string, platforms []string) AvailableReport
 }
 
 // ArtifactCache returns a local, digest-verified copy of an artifact, downloading it if needed.

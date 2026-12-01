@@ -184,7 +184,7 @@ func hasSingleNodeState(cfg config.Config) bool {
 
 // startCluster brings up Raft and the node API. It returns nil when the node
 // is not clustered.
-func startCluster(ctx context.Context, cfg config.Config, pool string, api http.Handler, send sendBase, artifacts openArtifact, log *slog.Logger) (*clusterRuntime, error) {
+func startCluster(ctx context.Context, cfg config.Config, pool string, api http.Handler, send sendBase, artifacts openArtifact, resolve resolveArtifact, log *slog.Logger) (*clusterRuntime, error) {
 	cc, err := LoadClusterConfig(cfg)
 	if err != nil || cc == nil {
 		return nil, err
@@ -229,7 +229,7 @@ func startCluster(ctx context.Context, cfg config.Config, pool string, api http.
 		_ = store.Close()
 		return nil, fmt.Errorf("node API listen: %w", err)
 	}
-	c.server = &http.Server{Handler: (&nodeapi.Server{Store: store, Client: client, CA: ca, API: api, SendBase: send, Artifact: artifacts, ServiceIDs: c.clusterServiceIDs}).Handler(), TLSConfig: cert.ServerTLS(false), ReadHeaderTimeout: 10 * time.Second}
+	c.server = &http.Server{Handler: (&nodeapi.Server{Store: store, Client: client, CA: ca, API: api, SendBase: send, Artifact: artifacts, ResolveArtifact: resolve, ServiceIDs: c.clusterServiceIDs}).Handler(), TLSConfig: cert.ServerTLS(false), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = c.server.ServeTLS(l, "", "") }()
 
 	if unconfigured && cc.Bootstrap {

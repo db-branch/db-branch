@@ -31,8 +31,9 @@ type backupFile struct {
 	Format     int                          `json:"format"`
 	TakenAt    time.Time                    `json:"taken_at"`
 	Node       string                       `json:"node"`
-	Admin      *auth.Credentials            `json:"admin,omitempty"`
-	Runtimes   map[string]bool              `json:"runtimes,omitempty"`
+	Admin            *auth.Credentials                  `json:"admin,omitempty"`
+	Runtimes         map[string]bool                    `json:"runtimes,omitempty"`
+	RuntimeArtifacts map[string]map[string][]domain.Artifact `json:"runtime_artifacts,omitempty"`
 	RouteUsers map[string]domain.RouteUser  `json:"route_users,omitempty"`
 	Modules    map[string]domain.ModuleSpec `json:"modules,omitempty"`
 	Settings   map[string]map[string]string `json:"settings,omitempty"`
@@ -48,7 +49,7 @@ type backupFile struct {
 // carefully as the cluster itself.
 func (s *Store) WriteBackup(w io.Writer, node string, now time.Time) error {
 	st := s.fsm.State()
-	b := backupFile{Format: BackupFormat, TakenAt: now.UTC(), Node: node, Admin: st.Admin, Runtimes: st.Runtimes, RouteUsers: st.RouteUsers,
+	b := backupFile{Format: BackupFormat, TakenAt: now.UTC(), Node: node, Admin: st.Admin, Runtimes: st.Runtimes, RuntimeArtifacts: st.RuntimeArtifacts, RouteUsers: st.RouteUsers,
 		Modules: st.Modules, Settings: st.Settings, Tokens: st.Tokens, Users: st.Users, ModuleData: st.ModuleData, Bases: st.Bases, Branches: st.Branches}
 	zw := gzip.NewWriter(w)
 	if err := json.NewEncoder(zw).Encode(b); err != nil {
@@ -144,6 +145,19 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 		ref, err := domain.ParseRuntimeRef(rt)
 		if on && err == nil {
 			apply(s.AddRuntime(ctx, ref), &sum.Runtimes)
+		}
+	}
+	if s.ClusterProtocol() >= domain.ProtocolRuntimeArtifacts {
+		for rt, byPlatform := range b.RuntimeArtifacts {
+			ref, err := domain.ParseRuntimeRef(rt)
+			if err != nil {
+				continue
+			}
+			for platform, arts := range byPlatform {
+				if len(arts) > 0 {
+					apply(s.PutRuntimeArtifacts(ctx, ref, platform, arts), nil)
+				}
+			}
 		}
 	}
 	for n := range b.Bases {

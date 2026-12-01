@@ -312,7 +312,8 @@ export function RuntimeInstallFailures({
 // where each one is, what uses it, and what can be added. Installing and
 // removing act on the whole cluster.
 function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[]; installing: Operation[]; installOps?: Operation[] }) {
-  const { data: available } = useLive(api.availableRuntimes, ["runtime"]);
+  const { data: report } = useLive(api.availableRuntimesReport, ["runtime"]);
+  const available = report?.items;
   const { data: bases } = useLive(api.bases, ["base"]);
   const { data: branches } = useLive(api.branches, ["branch"]);
   const [adding, setAdding] = useState(false);
@@ -407,7 +408,14 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
           </table>
         </div>
       )}
-      {adding && <AddEngine available={addable} onClose={() => setAdding(false)} onInstall={(rt) => install(rt).then(() => setAdding(false))} />}
+      {adding && (
+        <AddEngine
+          available={addable}
+          warnings={report?.warnings ?? []}
+          onClose={() => setAdding(false)}
+          onInstall={(rt) => install(rt).then(() => setAdding(false))}
+        />
+      )}
       {removing && (
         <Dialog title={t("Remove {name}?", { name: removing })} onClose={() => setRemoving(null)}>
           <p>{t("It is uninstalled from every node. Nothing uses it now; you can install it again later.")}</p>
@@ -431,28 +439,117 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
   );
 }
 
-// AddEngine offers the versions not yet everywhere, grouped by engine.
-function AddEngine({ available, onClose, onInstall }: { available: Runtime[]; onClose: () => void; onInstall: (rt: string) => void }) {
+function runtimeSeriesOf(r: Runtime): string {
+  const base = r.version.split("-")[0];
+  const parts = base.split(".");
+  return r.engine === "mysql" && parts.length >= 2 ? `${parts[0]}.${parts[1]}` : parts[0] ?? "";
+}
+
+// AddEngine offers the versions not yet everywhere, with search, series filtering,
+// built-in indicators, and host/cluster compatibility reasons.
+export function AddEngine({
+  available,
+  warnings = [],
+  onClose,
+  onInstall,
+}: {
+  available: Runtime[];
+  warnings?: string[];
+  onClose: () => void;
+  onInstall: (rt: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [engineFilter, setEngineFilter] = useState("all");
+  const [seriesFilter, setSeriesFilter] = useState("");
+
   const engines = [...new Set(available.map((r) => r.engine))];
+  const engineScoped = engineFilter === "all" ? available : available.filter((r) => r.engine === engineFilter);
+  const seriesOptions = [...new Set(engineScoped.map(runtimeSeriesOf).filter(Boolean))];
+  const q = query.trim().toLowerCase();
+  const filtered = engineScoped.filter((r) => {
+    if (seriesFilter && runtimeSeriesOf(r) !== seriesFilter) return false;
+    if (q && !r.runtime.toLowerCase().includes(q) && !r.version.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const visibleEngines = [...new Set(filtered.map((r) => r.engine))];
+
   return (
     <Drawer title={t("Add engine")} onClose={onClose}>
       <p className="muted">{t("Installs on every node. Takes a minute or two; progress shows in the Engines table.")}</p>
-      {engines.map((e) => (
-        <div key={e} className="engine-group">
-          <h3>{e === "mysql" ? t("MySQL") : e === "postgres" ? t("PostgreSQL") : e}</h3>
-          <ul className="plain-list">
-            {available
-              .filter((r) => r.engine === e)
-              .map((r) => (
-                <li key={r.runtime} className="engine-choice">
-                  <Engine runtime={r.runtime} />
-                  <span className="spacer" />
-                  <button onClick={() => onInstall(r.runtime)}>{t("Install")}</button>
-                </li>
-              ))}
+      {warnings.length > 0 && (
+        <div className="upgrade-box upgrade-warn" role="status">
+          <p className="upgrade-headline small">{t("Could not reach some upstream repositories; showing cached/built-in versions.")}</p>
+          <ul className="plain-list small muted">
+            {warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
           </ul>
         </div>
-      ))}
+      )}
+      <div className="engine-filters">
+        <input
+          type="search"
+          aria-label={t("Search versions")}
+          placeholder={t("Search versions")}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {engines.length > 1 && (
+          <div className="segmented small">
+            <button type="button" className={engineFilter === "all" ? "active" : ""} onClick={() => { setEngineFilter("all"); setSeriesFilter(""); }}>
+              {t("All")}
+            </button>
+            {engines.map((e) => (
+              <button type="button" key={e} className={engineFilter === e ? "active" : ""} onClick={() => { setEngineFilter(e); setSeriesFilter(""); }}>
+                {e === "mysql" ? t("MySQL") : e === "postgres" ? t("PostgreSQL") : e}
+              </button>
+            ))}
+          </div>
+        )}
+        {seriesOptions.length > 1 && (
+          <div className="segmented small">
+            <button type="button" className={seriesFilter === "" ? "active" : ""} onClick={() => setSeriesFilter("")}>
+              {t("All")}
+            </button>
+            {seriesOptions.map((s) => (
+              <button type="button" key={s} className={seriesFilter === s ? "active" : ""} onClick={() => setSeriesFilter(s)}>
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {visibleEngines.length === 0 ? (
+        <p className="muted">{t("No versions match.")}</p>
+      ) : (
+        visibleEngines.map((e) => (
+          <div key={e} className="engine-group">
+            <h3>{e === "mysql" ? t("MySQL") : e === "postgres" ? t("PostgreSQL") : e}</h3>
+            <ul className="plain-list">
+              {filtered
+                .filter((r) => r.engine === e)
+                .map((r) => {
+                  const compatible = r.compatible !== false;
+                  return (
+                    <li key={r.runtime} className={`engine-choice${compatible ? "" : " engine-incompat"}`}>
+                      <div className="engine-choice-info">
+                        <span>
+                          <Engine runtime={r.runtime} />
+                          {r.builtin && <span className="badge">{t("built-in")}</span>}
+                        </span>
+                        {!compatible && r.reason && <span className="muted small">{r.reason}</span>}
+                      </div>
+                      <span className="spacer" />
+                      <button disabled={!compatible} title={!compatible ? r.reason : undefined} onClick={() => onInstall(r.runtime)}>
+                        {t("Install")}
+                      </button>
+                    </li>
+                  );
+                })}
+            </ul>
+          </div>
+        ))
+      )}
     </Drawer>
   );
 }

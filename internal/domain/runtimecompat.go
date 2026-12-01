@@ -140,12 +140,53 @@ type RuntimeInstallResult struct {
 	Suggestion string               `json:"suggestion,omitempty"`
 }
 
+// RuntimeInstallError carries a structured code, optional node/distro, and
+// actionable suggestion for non-ELF runtime installation failures (unavailable
+// version/OS/arch, signature mismatch, unreachable upstream, download failure).
+type RuntimeInstallError struct {
+	Runtime    RuntimeRef `json:"runtime"`
+	Node       string     `json:"node,omitempty"`
+	Distro     string     `json:"distro,omitempty"`
+	Code       string     `json:"code"`
+	Message    string     `json:"message,omitempty"`
+	Suggestion string     `json:"suggestion,omitempty"`
+	Err        error      `json:"-"`
+}
+
+func (e *RuntimeInstallError) Unwrap() error { return e.Err }
+
+func (e *RuntimeInstallError) Error() string {
+	if e.Message != "" {
+		if e.Suggestion != "" && !strings.Contains(e.Message, e.Suggestion) {
+			return e.Message + ". " + e.Suggestion
+		}
+		return e.Message
+	}
+	if e.Err != nil {
+		if e.Suggestion != "" {
+			return e.Err.Error() + ". " + e.Suggestion
+		}
+		return e.Err.Error()
+	}
+	return e.Code
+}
+
 // ErrorCodeForInstall returns the machine-readable API error code for an install error.
 func ErrorCodeForInstall(err error) string {
+	var ie *RuntimeInstallError
+	if errors.As(err, &ie) && ie.Code != "" {
+		return ie.Code
+	}
 	switch {
 	case errors.Is(err, ErrRuntimeIncompatible):
 		return "runtime_incompatible"
-	case errors.Is(err, ErrRuntimeNotFound), errors.Is(err, ErrUnsupportedDistro):
+	case errors.Is(err, ErrSignatureInvalid):
+		return "signature_invalid"
+	case errors.Is(err, ErrUpstreamUnreachable):
+		return "upstream_unreachable"
+	case errors.Is(err, ErrDownloadFailed):
+		return "download_failed"
+	case errors.Is(err, ErrRuntimeNotFound), errors.Is(err, ErrUnsupportedDistro), errors.Is(err, ErrUnsupportedArch):
 		return "runtime_unavailable"
 	case errors.Is(err, ErrRuntimeInstalled):
 		return "already_exists"
@@ -183,6 +224,24 @@ func NewRuntimeInstallResult(ref RuntimeRef, node string, err error) RuntimeInst
 				Error:      err.Error(),
 				Issues:     incompat.Issues,
 				Suggestion: incompat.Suggestion,
+			}}
+		}
+		return res
+	}
+	var ie *RuntimeInstallError
+	if errors.As(err, &ie) {
+		res.Suggestion = ie.Suggestion
+		n := node
+		if n == "" {
+			n = ie.Node
+		}
+		if n != "" || ie.Distro != "" {
+			res.Nodes = []NodeInstallFailure{{
+				Node:       n,
+				Distro:     ie.Distro,
+				Code:       code,
+				Error:      err.Error(),
+				Suggestion: ie.Suggestion,
 			}}
 		}
 		return res

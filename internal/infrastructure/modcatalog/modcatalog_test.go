@@ -205,3 +205,64 @@ func TestCache_モジュールのエンジンだけ公開アドレス限定の�
 		t.Fatalf("external %v core %v", external.got, core.got)
 	}
 }
+
+type contextualBase struct {
+	base
+	resolved string
+	rep      domain.AvailableReport
+}
+
+func (b *contextualBase) ResolveRuntime(_ context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	b.resolved = ref.String() + "@" + platform
+	return b.Lookup(ref, platform)
+}
+
+func (b *contextualBase) AvailableReport(_ context.Context, _ domain.Engine, _ string, _ []string) domain.AvailableReport {
+	return b.rep
+}
+
+func TestContextual_ベースがContextualCatalogならResolveとAvailableReportを委譲しモジュール分も併せる(t *testing.T) {
+	cb := &contextualBase{
+		rep: domain.AvailableReport{
+			Items:    []domain.AvailableRuntime{{Runtime: "mysql@8.0.39", Engine: "mysql", Version: "8.0.39", Compatible: true}},
+			Warnings: []string{"upstream warn"},
+		},
+	}
+	cat := &modcatalog.Catalog{
+		Base:    cb,
+		Modules: map[domain.Engine]modcatalog.Source{"clickhouse": &source{entries: entries()}},
+		Resolve: publicIP,
+		Now:     time.Now,
+	}
+	var _ domain.ContextualCatalog = cat
+
+	my := domain.RuntimeRef{Engine: domain.MySQL, Version: "8.0.39"}
+	if _, err := cat.ResolveRuntime(context.Background(), my, "amd64/ubuntu-24.04"); err != nil {
+		t.Fatalf("ResolveRuntime core engine: %v", err)
+	}
+	if cb.resolved != "mysql@8.0.39@amd64/ubuntu-24.04" {
+		t.Fatalf("did not delegate ResolveRuntime to ContextualCatalog base: %q", cb.resolved)
+	}
+	// Module engine still works through ResolveRuntime without calling Base.
+	ch := domain.RuntimeRef{Engine: "clickhouse", Version: "24.8.1"}
+	if arts, err := cat.ResolveRuntime(context.Background(), ch, "amd64"); err != nil || len(arts) != 1 {
+		t.Fatalf("ResolveRuntime module engine = %v, %v", arts, err)
+	}
+
+	// Empty engine merges core contextual report + module versions; module engine returns module versions.
+	rep := cat.AvailableReport(context.Background(), "", "", []string{"amd64/ubuntu-24.04"})
+	if len(rep.Items) < 2 || len(rep.Warnings) != 1 {
+		t.Fatalf("AvailableReport merged = %+v", rep)
+	}
+	repCH := cat.AvailableReport(context.Background(), "clickhouse", "24.8", []string{"amd64/ubuntu-24.04"})
+	if len(repCH.Items) != 1 || repCH.Items[0].Version != "24.8.1" {
+		t.Fatalf("AvailableReport module series = %+v", repCH)
+	}
+
+	// Non-contextual base fallback and empty platforms.
+	plainCat := &modcatalog.Catalog{Base: &base{}, Resolve: publicIP, Now: time.Now}
+	repPlain := plainCat.AvailableReport(context.Background(), domain.MySQL, "1.0", nil)
+	if len(repPlain.Items) != 1 || repPlain.Items[0].Version != "1.0" || !repPlain.Items[0].Builtin {
+		t.Fatalf("plain base AvailableReport = %+v", repPlain)
+	}
+}

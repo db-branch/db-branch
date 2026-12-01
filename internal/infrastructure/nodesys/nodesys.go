@@ -5,6 +5,7 @@ package nodesys
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ func (c *Collector) Get(ctx context.Context) domain.NodeSystem {
 		return c.last
 	}
 	var s domain.NodeSystem
+	s.Arch = runtime.GOARCH
 	if r, err := osrelease.Read(c.OSRelease); err == nil {
 		s.Distro, s.OS = r.Distro, r.Pretty
 	}

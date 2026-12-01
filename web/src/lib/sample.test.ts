@@ -26,6 +26,10 @@ describe("pickSampleRuntime", () => {
       runtime: "mysql@8.0.46",
       installed: false,
     });
+    expect(pickSampleRuntime("mysql", ["mysql@5.7.44"], ["mysql@8.4.13", "mysql@8.4.13.1"])).toEqual({
+      runtime: "mysql@8.4.13.1",
+      installed: false,
+    });
     expect(pickSampleRuntime("postgres", ["postgres@19.0"], ["postgres@19.0", "postgres@18.6", "postgres@18.7"])).toEqual({
       runtime: "postgres@18.7",
       installed: false,

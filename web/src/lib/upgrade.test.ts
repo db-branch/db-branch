@@ -8,6 +8,8 @@ describe("which runtimes a Branch may move to (the server's rules)", () => {
     expect(upgradeProblem("mysql@8.0.46", "mysql@8.4.13")).toBe("");
     expect(upgradeProblem("mysql@8.4.13", "mysql@9.4.0")).toBe("");
     expect(upgradeProblem("mysql@8.4.9", "mysql@8.4.13")).toBe("");
+    expect(upgradeProblem("mysql@8.4.13", "mysql@8.4.13.1")).toBe("");
+    expect(upgradeProblem("mysql@8.4.13.2", "mysql@8.4.13.10")).toBe("");
     expect(upgradeProblem("postgres@17.2", "postgres@17.11")).toBe("");
     expect(upgradeProblem("postgres@19.0", "postgres@19.1")).toBe("");
   });
@@ -15,6 +17,7 @@ describe("which runtimes a Branch may move to (the server's rules)", () => {
     expect(upgradeProblem("mysql@8.0.46", "mysql@9.4.0")).toContain("8.4");
     expect(upgradeProblem("mysql@8.4.13", "mysql@9.8.0")).toContain("9.7");
     expect(upgradeProblem("mysql@8.4.13", "mysql@8.0.46")).toContain("Downgrades");
+    expect(upgradeProblem("mysql@8.4.13.1", "mysql@8.4.13")).toContain("Downgrades");
     expect(upgradeProblem("mysql@8.4.13", "mysql@8.4.13")).toContain("already");
     expect(upgradeProblem("mysql@8.4.13", "postgres@18.6")).toContain("one engine");
     expect(upgradeProblem("mysql@5.5.62", "mysql@5.7.44")).toContain("start from MySQL 5.6");

@@ -67,18 +67,44 @@ type clusterRuntime struct {
 	system func(context.Context) domain.NodeSystem
 }
 
+func (c *clusterRuntime) leaderAddr() (string, error) {
+	id, _ := c.store.Leader()
+	n, ok := c.store.State().Nodes[id]
+	if id == "" || !ok || n.Address == "" {
+		return "", domain.ErrNoLeader
+	}
+	return n.Address, nil
+}
+
 // fetchArtifact gets a runtime archive from the leader; the leader itself
 // downloads from upstream.
 func (c *clusterRuntime) fetchArtifact(ctx context.Context, a domain.Artifact) (io.ReadCloser, error) {
 	if c.store.IsLeader() {
 		return nil, artifact.ErrUseURL
 	}
-	id, _ := c.store.Leader()
-	n, ok := c.store.State().Nodes[id]
-	if id == "" || !ok || n.Address == "" {
-		return nil, fmt.Errorf("fetch %s from the leader: %w", a.Ref, domain.ErrNoLeader)
+	addr, err := c.leaderAddr()
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s from the leader: %w", a.Ref, err)
 	}
-	return c.client.OpenArtifact(ctx, n.Address, a.Ref, a.Arch, a.Part)
+	return c.client.OpenArtifact(ctx, addr, a.Ref, a.Arch, a.Part)
+}
+
+func (c *clusterRuntime) resolveArtifact(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	addr, err := c.leaderAddr()
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s on the leader: %w", ref, err)
+	}
+	return c.client.ResolveArtifact(ctx, addr, ref, platform)
+}
+
+// PutRuntimeArtifacts records resolved upstream artifacts in Raft.
+func (c *clusterRuntime) PutRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef, platform string, arts []domain.Artifact) error {
+	return c.store.PutRuntimeArtifacts(ctx, ref, platform, arts)
+}
+
+// DeleteRuntimeArtifacts removes recorded upstream artifacts for ref in Raft.
+func (c *clusterRuntime) DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef) error {
+	return c.store.DeleteRuntimeArtifacts(ctx, ref)
 }
 
 // AddRuntime implements httpapi.Cluster.
@@ -101,6 +127,7 @@ func installingHere(ops *operation.Manager, node string, ref domain.RuntimeRef) 
 }
 
 type openArtifact = func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+type resolveArtifact = func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
 
 type sendBase = func(ctx context.Context, base domain.Name, from, to string, w io.Writer) error
 

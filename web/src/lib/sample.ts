@@ -8,7 +8,7 @@ export type SampleRuntimeChoice = {
   installed: boolean;
 };
 
-type VersionParts = [number, number, number];
+type VersionParts = [number, number, number, number];
 
 function parseParts(runtime: string): { engine: string; v: VersionParts } {
   const [engine, version = ""] = runtime.split("@");
@@ -16,13 +16,13 @@ function parseParts(runtime: string): { engine: string; v: VersionParts } {
     .split("-")[0]
     .split(".")
     .map((n) => parseInt(n, 10) || 0);
-  return { engine, v: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0] };
+  return { engine, v: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, nums[3] ?? 0] };
 }
 
 function cmpVersion(a: string, b: string): number {
   const pa = parseParts(a).v;
   const pb = parseParts(b).v;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
   }
   return 0;

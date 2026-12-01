@@ -991,3 +991,70 @@ func TestFSM_SnapshotRestoreがUsersStampとModuleDataStampを更新する(t *te
 		t.Fatalf("ModuleDataStamp across Restore: before=%q after=%q", mBefore, mAfter)
 	}
 }
+
+func TestFSM_ランタイムのアーティファクトはプロトコル33を要求しコピーや削除とSnapshotRestoreができる(t *testing.T) {
+	if raftstore.Protocol < domain.ProtocolRuntimeArtifacts {
+		t.Fatalf("raftstore.Protocol = %d, below %d", raftstore.Protocol, domain.ProtocolRuntimeArtifacts)
+	}
+	ref := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.5"}
+	arts := []domain.Artifact{{URL: "https://apt.postgresql.org/a.deb", SHA256: "deadbeef", Size: 123, Ref: ref, Arch: "amd64", Part: 0}}
+	putCmd := raftstore.PutRuntimeArtifacts(ref, "amd64/ubuntu-24.04", arts)
+	if got := putCmd.Needs(); got != domain.ProtocolRuntimeArtifacts {
+		t.Fatalf("PutRuntimeArtifacts.Needs() = %d, want %d", got, domain.ProtocolRuntimeArtifacts)
+	}
+	delCmd := raftstore.DeleteRuntimeArtifacts(ref)
+	if got := delCmd.Needs(); got != domain.ProtocolRuntimeArtifacts {
+		t.Fatalf("DeleteRuntimeArtifacts.Needs() = %d, want %d", got, domain.ProtocolRuntimeArtifacts)
+	}
+
+	f := raftstore.NewFSM()
+	for _, bad := range []raftstore.Command{
+		{Op: "put_runtime_artifacts"},
+		{Op: "put_runtime_artifacts", Name: "postgres@18.5", Key: "amd64/ubuntu-24.04"},
+		{Op: "delete_runtime_artifacts"},
+	} {
+		if res := f.Apply(&raft.Log{Data: mustEncode(bad)}); res == nil {
+			t.Errorf("%+v without required fields must fail", bad)
+		}
+	}
+
+	apply(t, f, putCmd)
+	arts[0].URL = "mutated"
+	st := f.State()
+	got := st.RuntimeArtifacts["postgres@18.5"]["amd64/ubuntu-24.04"]
+	if len(got) != 1 || got[0].URL != "https://apt.postgresql.org/a.deb" {
+		t.Fatalf("stored aliased command slice: %+v", got)
+	}
+	got[0].URL = "mutated-state"
+	if f.State().RuntimeArtifacts["postgres@18.5"]["amd64/ubuntu-24.04"][0].URL != "https://apt.postgresql.org/a.deb" {
+		t.Fatal("State() shares RuntimeArtifacts slice with FSM")
+	}
+
+	var buf bytes.Buffer
+	snap, err := f.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snap.Persist(&sink{Buffer: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	snap.Release()
+
+	g := raftstore.NewFSM()
+	if err := g.Restore(io.NopCloser(&buf)); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.State().RuntimeArtifacts["postgres@18.5"]["amd64/ubuntu-24.04"]) != 1 {
+		t.Fatalf("RuntimeArtifacts lost across Snapshot/Restore: %+v", g.State().RuntimeArtifacts)
+	}
+
+	apply(t, f, raftstore.RemoveRuntime(ref))
+	if _, ok := f.State().RuntimeArtifacts["postgres@18.5"]; ok {
+		t.Fatalf("RemoveRuntime did not delete RuntimeArtifacts: %+v", f.State().RuntimeArtifacts)
+	}
+	apply(t, f, putCmd)
+	apply(t, f, delCmd)
+	if _, ok := f.State().RuntimeArtifacts["postgres@18.5"]; ok {
+		t.Fatalf("DeleteRuntimeArtifacts did not delete: %+v", f.State().RuntimeArtifacts)
+	}
+}

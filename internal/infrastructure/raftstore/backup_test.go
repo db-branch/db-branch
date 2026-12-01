@@ -24,6 +24,7 @@ func TestBackup_設定と記録を書き出し別のクラスタに戻せる(t *
 	_ = src.PutModuleData(ctx, "auth", "user/a@example.com", []byte(`{"email":"a@example.com"}`))
 	_ = src.PutRouteUser(ctx, domain.RouteUser{Name: "app"})
 	_ = src.AddRuntime(ctx, domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"})
+	_ = src.PutRuntimeArtifacts(ctx, domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, "amd64", []domain.Artifact{{URL: "https://cdn.mysql.com/8.4.13.tar.xz", SHA256: "abc", Size: 42, Arch: "amd64"}})
 	_ = src.PutBase(ctx, domain.Base{Name: name("prod")})
 	_ = src.PutBranch(ctx, domain.Branch{Name: name("feature-x")})
 
@@ -56,6 +57,9 @@ func TestBackup_設定と記録を書き出し別のクラスタに戻せる(t *
 	}
 	if st.Tokens["t1"].Hash != "h1" || !st.Modules["auth"].Wanted || string(st.ModuleData["auth"]["user/a@example.com"]) == "" || len(st.RouteUsers) != 1 || !st.Runtimes["mysql@8.4.13"] {
 		t.Errorf("state %+v", st)
+	}
+	if arts := st.RuntimeArtifacts["mysql@8.4.13"]["amd64"]; len(arts) != 1 || arts[0].SHA256 != "abc" {
+		t.Errorf("runtime artifacts not restored: %+v", st.RuntimeArtifacts)
 	}
 	// Bases and branches are recorded but not restored: their data is not in the backup.
 	if len(st.Bases) != 0 || len(st.Branches) != 0 {

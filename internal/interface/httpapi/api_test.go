@@ -916,3 +916,95 @@ func TestPauseとResume_状態を確かめてから受け付ける(t *testing.T)
 		t.Errorf("calls = %q", got)
 	}
 }
+
+type fakeResolverRuntimes struct {
+	*fakeRuntimes
+	report        domain.AvailableReport
+	gotEngine     domain.Engine
+	gotSeries     string
+	gotPlatforms  []string
+	resolveArts   []domain.Artifact
+	resolveErr    error
+	resolvedCalls []string
+}
+
+func (r *fakeResolverRuntimes) Resolve(_ context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	r.resolvedCalls = append(r.resolvedCalls, ref.String()+"@"+platform)
+	if r.resolveErr != nil {
+		return nil, r.resolveErr
+	}
+	out := make([]domain.Artifact, len(r.resolveArts))
+	copy(out, r.resolveArts)
+	for i := range out {
+		if out[i].Arch == "" {
+			out[i].Arch = platform
+		}
+	}
+	return out, nil
+}
+
+func (r *fakeResolverRuntimes) AvailableReport(_ context.Context, engine domain.Engine, series string, platforms []string) domain.AvailableReport {
+	r.gotEngine, r.gotSeries = engine, series
+	r.gotPlatforms = append([]string(nil), platforms...)
+	return r.report
+}
+
+func TestRuntimes_RuntimeResolverで上流一覧と解決エラーコードを返す(t *testing.T) {
+	f := newFixture(t)
+	rr := &fakeResolverRuntimes{
+		fakeRuntimes: f.runtimes,
+		report: domain.AvailableReport{
+			Items: []domain.AvailableRuntime{
+				{Runtime: "postgres@18.5", Engine: "postgres", Version: "18.5", Compatible: true},
+				{Runtime: "postgres@18.0", Engine: "postgres", Version: "18.0", Compatible: false, ReasonCode: "unsupported_distro", Reason: "only 18.2+ on ubuntu-26.04"},
+			},
+			Warnings:       []string{"pgdg archive unavailable"},
+			UpstreamErrors: []domain.UpstreamError{{Engine: "postgres", Code: "upstream_unreachable", Message: "503"}},
+		},
+		resolveArts: []domain.Artifact{{URL: "https://apt.postgresql.org/pg185.deb", SHA256: "abc", Size: 10}},
+	}
+	f.srv.Runtimes = rr
+
+	resp, body := f.do(t, "GET", "/v1/runtimes/available?engine=postgres&series=18", nil)
+	if resp.StatusCode != 200 || rr.gotEngine != domain.Postgres || rr.gotSeries != "18" {
+		t.Fatalf("GET /v1/runtimes/available = %d %v (engine=%q series=%q)", resp.StatusCode, body, rr.gotEngine, rr.gotSeries)
+	}
+	if its := body["items"].([]any); len(its) != 2 || body["next_cursor"] != nil {
+		t.Fatalf("items/cursor = %v", body)
+	}
+	if ws := body["warnings"].([]any); len(ws) != 1 || len(body["upstream_errors"].([]any)) != 1 {
+		t.Fatalf("warnings/errors = %v", body)
+	}
+
+	// Empty report items marshals as [] rather than null, and fallback ?engine=&series= filters non-resolver catalogs.
+	rr.report = domain.AvailableReport{}
+	respNil, bodyNil := f.do(t, "GET", "/v1/runtimes/available", nil)
+	if respNil.StatusCode != 200 || len(bodyNil["items"].([]any)) != 0 {
+		t.Fatalf("nil report items = %d %v", respNil.StatusCode, bodyNil)
+	}
+	f.srv.Runtimes = f.runtimes
+	respFilt, bodyFilt := f.do(t, "GET", "/v1/runtimes/available?engine=mysql&series=1.0", nil)
+	if respFilt.StatusCode != 200 || len(bodyFilt["items"].([]any)) != 1 {
+		t.Fatalf("filtered fallback items = %d %v", respFilt.StatusCode, bodyFilt)
+	}
+	f.srv.Runtimes = rr
+
+	for _, tc := range []struct {
+		err      error
+		wantHTTP int
+		wantCode string
+	}{
+		{domain.ErrRuntimeNotFound, 422, "runtime_unavailable"},
+		{domain.ErrUnsupportedArch, 422, "runtime_unavailable"},
+		{domain.ErrUnsupportedDistro, 422, "runtime_unavailable"},
+		{domain.ErrSignatureInvalid, 502, "signature_invalid"},
+		{domain.ErrUpstreamUnreachable, 502, "upstream_unreachable"},
+		{domain.ErrDownloadFailed, 502, "download_failed"},
+	} {
+		rr.resolveErr = tc.err
+		r, b := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "postgres@18.5"})
+		if r.StatusCode != tc.wantHTTP || errCode(b) != tc.wantCode {
+			t.Errorf("err=%v: status=%d code=%s, want %d %s", tc.err, r.StatusCode, errCode(b), tc.wantHTTP, tc.wantCode)
+		}
+	}
+}

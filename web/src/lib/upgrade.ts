@@ -23,28 +23,28 @@ export type UpgradeResult = {
   log_excerpt?: string;
 };
 
-type Version = [number, number, number];
+type Version = [number, number, number, number];
 
 function parts(runtime: string): { engine: string; v: Version } {
   const [engine, version = ""] = runtime.split("@");
   const nums = version.split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
-  return { engine, v: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0] };
+  return { engine, v: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0, nums[3] ?? 0] };
 }
 
 function cmp(a: Version, b: Version): number {
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  for (let i = 0; i < 4; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
   return 0;
 }
 
 // The series of MySQL an upgrade may not jump over (5.7 is one: 5.6 goes to 5.7 before 8.0).
 const MYSQL_LTS: Version[] = [
-  [5, 7, 0],
-  [8, 0, 0],
-  [8, 4, 0],
-  [9, 7, 0],
+  [5, 7, 0, 0],
+  [8, 0, 0, 0],
+  [8, 4, 0, 0],
+  [9, 7, 0, 0],
 ];
 
-const series = (v: Version): Version => [v[0], v[1], 0];
+const series = (v: Version): Version => [v[0], v[1], 0, 0];
 
 // upgradeProblem says why a branch on from cannot move to to ("" when it can).
 export function upgradeProblem(from: string, to: string): string {

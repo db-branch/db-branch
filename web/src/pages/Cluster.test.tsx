@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClusterNode, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
 import { setLanguage } from "../lib/i18n";
-import { formatCompatIssue, RuntimeInstallFailures } from "./Cluster";
+import { AddEngine, formatCompatIssue, RuntimeInstallFailures } from "./Cluster";
 
 const noop = () => {};
 
@@ -115,5 +115,54 @@ describe("RuntimeInstallFailures", () => {
     expect(formatCompatIssue({ kind: "glibcxx", binary: "bin/mysqld", required: "3.4.32" })).toContain("GLIBCXX_3.4.32");
     expect(formatCompatIssue({ kind: "cxxabi", binary: "bin/mysqld", required: "CXXABI_1.3.15", host: "1.3.13" })).toContain("CXXABI_1.3.15");
     expect(formatCompatIssue({ kind: "wrong_arch", binary: "bin/mysqld", required: "EM_AARCH64", host: "amd64" })).toContain("EM_AARCH64");
+  });
+
+  it("surfaces upstream signature, unreachable, and download error messages", () => {
+    const ops = [
+      {
+        id: "op_sig",
+        kind: "runtime.install",
+        target: { resource: "runtime", name: "mysql@8.0.39" },
+        node: "node1",
+        state: "failed" as const,
+        phase: "",
+        error: "signature verification failed",
+        created_at: "2026-11-18T10:00:00Z",
+        updated_at: "2026-11-18T10:00:10Z",
+        seq: 4,
+        result: {
+          runtime: "mysql@8.0.39",
+          status: "failed" as const,
+          code: "signature_invalid",
+          error: "signature verification failed",
+        },
+      },
+    ];
+    const h = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1")]} dismissed={[]} onDismiss={noop} />);
+    expect(h).toContain("mysql@8.0.39");
+    expect(h).toContain("signature verification failed");
+  });
+});
+
+describe("AddEngine", () => {
+  it("shows search input, series filter, built-in badge, incompatible reason, and upstream warnings", () => {
+    const h = renderToStaticMarkup(
+      <AddEngine
+        available={[
+          { runtime: "mysql@8.4.13", engine: "mysql", version: "8.4.13", builtin: true, compatible: true },
+          { runtime: "mysql@8.0.39", engine: "mysql", version: "8.0.39", compatible: true },
+          { runtime: "postgres@18.0", engine: "postgres", version: "18.0", compatible: false, reason_code: "unsupported_distro", reason: "only 18.2 and newer are published for ubuntu-26.04" },
+        ]}
+        warnings={["pgdg archive returned 404"]}
+        onClose={noop}
+        onInstall={noop}
+      />,
+    );
+    expect(h).toContain("Search versions");
+    expect(h).toContain("mysql@8.4.13");
+    expect(h).toContain("built-in");
+    expect(h).toContain("mysql@8.0.39");
+    expect(h).toContain("only 18.2 and newer are published for ubuntu-26.04");
+    expect(h).toContain("pgdg archive returned 404");
   });
 });

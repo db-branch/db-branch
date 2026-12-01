@@ -108,7 +108,7 @@ export function Bases() {
 
   const localNode = caps?.node || cluster?.nodes[0]?.name || "";
   const installedHere = cluster?.nodes.find((n) => n.name === localNode)?.runtimes ?? cluster?.nodes[0]?.runtimes ?? [];
-  const availableNames = (available ?? []).map((r) => r.runtime);
+  const availableNames = (available ?? []).filter((r) => r.compatible !== false).map((r) => r.runtime);
 
   useEffect(() => {
     if (!sampleOp) return;
