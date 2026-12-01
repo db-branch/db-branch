@@ -26,6 +26,7 @@ import (
 )
 
 type fakeCluster struct {
+	mu         sync.Mutex
 	status     httpapi.ClusterStatus
 	err        error
 	forwardErr error
@@ -49,23 +50,32 @@ type fakeCluster struct {
 }
 
 func (f *fakeCluster) RemoveNode(_ context.Context, node string, force bool) (membership.RemoveReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.removals = append(f.removals, fmt.Sprintf("%s %v", node, force))
 	return f.removeDone, f.removeErr
 }
 
 func (f *fakeCluster) AddRuntime(_ context.Context, ref domain.RuntimeRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.added = append(f.added, ref.String())
 	return f.err
 }
 
 func (f *fakeCluster) RemoveRuntime(_ context.Context, ref domain.RuntimeRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.removed = append(f.removed, ref.String())
 	return f.err
 }
 
 func (f *fakeCluster) Forward(node string) (http.Handler, error) {
-	if f.forwardErr != nil {
-		return nil, f.forwardErr
+	f.mu.Lock()
+	fErr := f.forwardErr
+	f.mu.Unlock()
+	if fErr != nil {
+		return nil, fErr
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body []byte
@@ -76,12 +86,16 @@ func (f *fakeCluster) Forward(node string) (http.Handler, error) {
 			http.Error(w, fmt.Sprintf("body length %d != ContentLength %d (body drained before forward)", len(body), r.ContentLength), http.StatusBadGateway)
 			return
 		}
+		f.mu.Lock()
 		f.principals = append(f.principals, r.Header.Get("X-Db-Branch-Principal"))
 		f.forwarded = append(f.forwarded, fmt.Sprintf("%s %s %s via=%s %s", node, r.Method, r.URL.Path, r.Header.Get("X-Db-Branch-Forwarded"), bytes.TrimSpace(body)))
-		if code, ok := f.replies[node]; ok {
+		code, hasReply := f.replies[node]
+		replyBody := f.replyBody
+		f.mu.Unlock()
+		if hasReply {
 			msg := "runtime in use"
-			if f.replyBody != "" {
-				msg = f.replyBody
+			if replyBody != "" {
+				msg = replyBody
 			}
 			http.Error(w, msg, code)
 			return
@@ -1408,17 +1422,22 @@ func (c *rawPeerCluster) Forward(node string) (http.Handler, error) {
 
 type fakeClusterWithArtifacts struct {
 	*fakeCluster
+	artMu   sync.Mutex
 	putArts []string
 	delArts []string
 	putErr  error
 }
 
 func (f *fakeClusterWithArtifacts) PutRuntimeArtifacts(_ context.Context, ref domain.RuntimeRef, platform string, arts []domain.Artifact) error {
+	f.artMu.Lock()
+	defer f.artMu.Unlock()
 	f.putArts = append(f.putArts, fmt.Sprintf("%s@%s=%d", ref, platform, len(arts)))
 	return f.putErr
 }
 
 func (f *fakeClusterWithArtifacts) DeleteRuntimeArtifacts(_ context.Context, ref domain.RuntimeRef) error {
+	f.artMu.Lock()
+	defer f.artMu.Unlock()
 	f.delArts = append(f.delArts, ref.String())
 	return nil
 }

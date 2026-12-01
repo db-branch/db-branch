@@ -382,6 +382,7 @@ func (f *fakeBranches) StopBase(_ context.Context, n domain.Name) error {
 }
 
 type fakeRuntimes struct {
+	mu         sync.Mutex
 	installed  []domain.RuntimeRef
 	removed    []domain.RuntimeRef
 	listErr    error
@@ -390,6 +391,8 @@ type fakeRuntimes struct {
 }
 
 func (r *fakeRuntimes) Install(_ context.Context, ref domain.RuntimeRef) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.installErr != nil {
 		return r.installErr
 	}
@@ -397,6 +400,8 @@ func (r *fakeRuntimes) Install(_ context.Context, ref domain.RuntimeRef) error {
 	return nil
 }
 func (r *fakeRuntimes) Remove(_ context.Context, ref domain.RuntimeRef) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.removeErr != nil {
 		return r.removeErr
 	}
