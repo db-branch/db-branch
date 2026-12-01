@@ -286,7 +286,10 @@ func TestStatements_ルールのユーザー名をusernameカラムに入れる(
 
 func statsProxy(t *testing.T) (*proxysql.Admin, *fakeProxy) {
 	a, p := newAdmin(t)
-	p.creds = "admin:admin"
+	// db-branch has set the proxy up already: reading takes nothing over.
+	p.creds = "dbbranch:pw"
+	_ = os.MkdirAll(filepath.Dir(a.CredFile), 0o755)
+	_ = os.WriteFile(a.CredFile, []byte(`{"user":"dbbranch","password":"pw"}`), 0o600)
 	p.tables = map[string][][]any{
 		"stats_mysql_global": {{"Questions", 1234}, {"Client_Connections_connected", 7}, {"Slow_queries", 2}},
 		"stats_mysql_connection_pool": {
@@ -413,5 +416,26 @@ func TestStats_数値でない値は読めなかったことにする(t *testing
 
 	if _, err := a.Stats(ctx, nil); err == nil || !strings.Contains(err.Error(), "stats_mysql_global") {
 		t.Errorf("negative counter: %v", err)
+	}
+}
+
+func TestStats_まだ設定していないProxySQLは乗っ取らず未設定と伝える(t *testing.T) {
+	a, p := newAdmin(t) // default credentials, no credential file
+
+	_, err := a.Stats(ctx, nil)
+
+	if err == nil || !strings.Contains(err.Error(), "not set up") {
+		t.Errorf("err: %v", err)
+	}
+	if len(p.logins) != 0 || len(p.ran) != 0 {
+		t.Errorf("reading must not log in or change anything: %v %v", p.logins, p.ran)
+	}
+	if _, statErr := os.Stat(a.CredFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error("no credentials may be written by a read")
+	}
+	_ = os.MkdirAll(filepath.Dir(a.CredFile), 0o755)
+	_ = os.WriteFile(a.CredFile, []byte("{"), 0o600)
+	if _, err := a.Stats(ctx, nil); err == nil {
+		t.Error("broken credential file: want error")
 	}
 }

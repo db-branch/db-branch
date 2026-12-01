@@ -432,3 +432,22 @@ func TestModule_振り分けの反映が長引いても画面は読める(t *tes
 		t.Error(err)
 	}
 }
+
+func TestServe_clusterは最初のサンプルが不完全でもその後に跳ねない(t *testing.T) {
+	partial := remoteStats("feature-x", 400, 1)
+	partial.Problems = []string{"postgres: boom"}
+	api := &fakeAPI{stats: map[string]proxysql.Stats{"n2": partial}}
+	m, clk := newConsole(t, api)
+	mustGet(t, m, "/cluster", "nodes=n1,n2")
+
+	api.stats["n2"] = remoteStats("feature-x", 1000, 1) // PostgreSQL's queries are counted again
+	clk.t = clk.t.Add(5 * time.Second)
+	if got := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2")); got.Nodes[1].QPS != 0 {
+		t.Errorf("the first complete sample is only a base: %+v", got.Nodes[1])
+	}
+	api.stats["n2"] = remoteStats("feature-x", 1500, 1)
+	clk.t = clk.t.Add(5 * time.Second)
+	if got := decodeReport(t, mustGet(t, m, "/cluster", "nodes=n1,n2")); got.Nodes[1].QPS != 100 {
+		t.Errorf("rate from the base: %+v", got.Nodes[1])
+	}
+}

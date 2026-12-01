@@ -114,14 +114,13 @@ func (m *Module) cluster(ctx context.Context, r ext.Request) (ext.Response, erro
 	for range names {
 		<-done
 	}
-	now := m.Now()
 	for i := range reports {
 		if reports[i].Stats != nil {
 			st := reports[i].Stats
-			reports[i].QPS = m.rate(now, reports[i].Node, st.Questions, len(st.Problems) == 0)
+			reports[i].QPS = m.rate(reports[i].Node, st.Questions, len(st.Problems) == 0)
 		}
 	}
-	return jsonResponse(Summarize(now, reports))
+	return jsonResponse(Summarize(m.Now(), reports))
 }
 
 func (m *Module) nodeReport(ctx context.Context, host ext.Host, node string, who ext.Principal) NodeReport {
@@ -176,14 +175,16 @@ func errorMessage(body []byte) string {
 // rate is the node's queries per second since its last sample. A sample
 // with unreadable parts (complete false) counts fewer queries than there
 // were, so it neither gives a rate nor becomes the base.
-func (m *Module) rate(now time.Time, node string, questions uint64, complete bool) float64 {
+func (m *Module) rate(node string, questions uint64, complete bool) float64 {
 	m.lookMu.Lock()
 	defer m.lookMu.Unlock()
+	// The clock is read under the lock, so samples are in the order of time.
+	now := m.Now()
 	if m.looked == nil {
 		m.looked = map[string]look{}
 	}
 	prev, ok := m.looked[node]
-	if !complete && ok {
+	if !complete {
 		return prev.qps
 	}
 	elapsed := now.Sub(prev.at)

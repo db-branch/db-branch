@@ -75,7 +75,7 @@ var protocols = []protocolTables{{"mysql", "stats_mysql"}, {"postgres", "stats_p
 // statistics that cannot be read are reported in Problems.
 func (a *Admin) Stats(ctx context.Context, names map[int]string) (Stats, error) {
 	var st Stats
-	db, err := a.connect(ctx)
+	db, err := a.connectRead()
 	if err != nil {
 		return st, fmt.Errorf("proxysql admin %s: %w", a.Addr, err)
 	}

@@ -125,6 +125,22 @@ func (a *Admin) connect(ctx context.Context) (DB, error) {
 	return a.takeOver(ctx)
 }
 
+// ErrNotSetUp is what reading statistics says of a ProxySQL db-branch has not
+// taken over yet: a read must not change the proxy's credentials.
+var ErrNotSetUp = errors.New("proxysql is not set up by db-branch yet (no routing has been applied)")
+
+// connectRead logs in with db-branch's own credentials, and only those.
+func (a *Admin) connectRead() (DB, error) {
+	c, err := a.loadCreds()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotSetUp
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a.open(c.User, c.Password)
+}
+
 func randomPassword() string {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, 32)
