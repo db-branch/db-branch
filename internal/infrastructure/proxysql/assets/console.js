@@ -27,7 +27,6 @@
     "Connect errors": "接続エラー",
     "Queries": "クエリ",
     "Comment rule hits": "コメント規則の一致",
-    "Slowest (ms)": "最大遅延 (ms)",
     "Top statements": "負荷の大きい文",
     "User": "ユーザー",
     "Statement": "文",
@@ -127,9 +126,9 @@
       }))));
 
     frag.appendChild(section("Branches", table(
-      ["Branch", "Servers", "Status", "In use", "Idle", "Connect errors", "Queries", "Comment rule hits", "Slowest (ms)"],
+      ["Branch", "Servers", "Status", "In use", "Idle", "Connect errors", "Queries", "Comment rule hits"],
       rep.branches.map(function (b) {
-        return [b.branch, num(b.backends), status(b.status), num(b.conn_used), num(b.conn_free), num(b.conn_err), num(b.queries), num(b.rule_hits), ms(b.latency_us)];
+        return [b.branch, num(b.backends), status(b.status), num(b.conn_used), num(b.conn_free), num(b.conn_err), num(b.queries), num(b.rule_hits)];
       }))));
 
     frag.appendChild(section("Top statements", table(
