@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/rpc"
+	"strings"
 
 	"github.com/db-branch/db-branch/pkg/ext"
 )
@@ -200,6 +201,7 @@ type UserHostCall struct {
 type UserHostReply struct {
 	User  ext.User
 	Users []ext.User
+	Stamp string
 	Err   RPCError
 }
 
@@ -223,6 +225,10 @@ func (s *UserHostServer) Call(c UserHostCall, out *UserHostReply) error {
 		err = u.DeleteUser(ctx, c.ID)
 	case "verify":
 		out.User, err = u.VerifyPassword(ctx, c.Client, c.Username, c.PW)
+	case "stamp":
+		if sp, ok := u.(stampProvider); ok {
+			out.Stamp, err = sp.Stamp(ctx)
+		}
 	default:
 		err = fmt.Errorf("unknown user host operation %q", c.Op)
 	}
@@ -268,4 +274,12 @@ func (u *userRemote) DeleteUser(_ context.Context, id string) error {
 func (u *userRemote) VerifyPassword(_ context.Context, client, username, password string) (ext.User, error) {
 	out, err := u.call(UserHostCall{Op: "verify", Client: client, Username: username, PW: password})
 	return out.User, err
+}
+
+func (u *userRemote) Stamp(context.Context) (string, error) {
+	out, err := u.call(UserHostCall{Op: "stamp"})
+	if err != nil && (strings.Contains(err.Error(), "unknown user host operation") || isMissingRPCMethod(err)) {
+		return "", nil
+	}
+	return out.Stamp, err
 }

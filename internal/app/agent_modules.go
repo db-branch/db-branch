@@ -1083,6 +1083,13 @@ func (s authUserDeleteStore) Take(ctx context.Context, key string) ([]byte, bool
 	return v, true, nil
 }
 
+func (s authUserDeleteStore) Stamp(ctx context.Context) (string, error) {
+	if sp, ok := s.Store.(interface{ Stamp(context.Context) (string, error) }); ok {
+		return sp.Stamp(ctx)
+	}
+	return "", nil
+}
+
 // attachMaskers makes the masker modules available by name, governed by
 // the (first) module with a mask policy.
 func attachMaskers(a *App, mods []*plugin.Loaded, combined ext.Module, launcher maskLauncher) {

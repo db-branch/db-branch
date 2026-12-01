@@ -114,6 +114,20 @@ func TestUserHostAdapter_And_ErrorMapping(t *testing.T) {
 	if newUserHost(&auth.Service{}, nil, nil) != nil {
 		t.Fatal("newUserHost with nil Users should return nil")
 	}
+	stamper, ok := host.(interface{ Stamp(context.Context) (string, error) })
+	if !ok {
+		t.Fatal("userHostAdapter must implement Stamp")
+	}
+	s0, err := stamper.Stamp(ctx)
+	if err != nil || s0 == "" {
+		t.Fatalf("Stamp = (%q, %v)", s0, err)
+	}
+	if _, err := host.CreateUser(ctx, ext.UserCreate{Email: "bob@example.com", Password: "bob super secret pass"}); err != nil {
+		t.Fatal(err)
+	}
+	if s1, err := stamper.Stamp(ctx); err != nil || s1 == s0 {
+		t.Fatalf("Stamp after CreateUser = (%q, %v), want != %q", s1, err, s0)
+	}
 }
 
 func TestMergeSingleNodeUsers_And_MigrateAdminIfEmpty(t *testing.T) {

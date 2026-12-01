@@ -629,6 +629,20 @@ func TestModuleStore_authモジュールがuser削除時に個人トークンを
 	if bobAfter, _ := toks.ListOwned(ctx, bob.ID); len(bobAfter) != 0 {
 		t.Errorf("Take on user/bob did not revoke personal tokens: %+v", bobAfter)
 	}
+	stamper, ok := authStore.(interface{ Stamp(context.Context) (string, error) })
+	if !ok {
+		t.Fatal("authUserDeleteStore must implement Stamp")
+	}
+	s0, err := stamper.Stamp(ctx)
+	if err != nil || s0 == "" {
+		t.Fatalf("Stamp = (%q, %v)", s0, err)
+	}
+	if err := authStore.Put(ctx, "user/carol@example.com", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if s1, err := stamper.Stamp(ctx); err != nil || s1 == s0 {
+		t.Fatalf("Stamp after Put = (%q, %v), want != %q", s1, err, s0)
+	}
 }
 
 func TestSweepExpiredTokens_クラスタではリーダーだけがGCを実行する(t *testing.T) {

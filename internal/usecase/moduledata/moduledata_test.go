@@ -207,3 +207,34 @@ func (a *atomicMem) TakeModuleData(_ context.Context, _ string, key string) ([]b
 	}
 	return v, ok, nil
 }
+
+type stampedMem struct {
+	mem
+	stamp string
+}
+
+func (s *stampedMem) ModuleDataStamp(_ context.Context, module string) (string, error) {
+	return module + ":" + s.stamp, nil
+}
+
+func TestStore_StampはModuleDataStamperへ委譲し未対応時は空文字を返す(t *testing.T) {
+	nilStore := moduledata.For(nil, "auth").(interface {
+		Stamp(context.Context) (string, error)
+	})
+	if _, err := nilStore.Stamp(ctx); !errors.Is(err, moduledata.ErrUnavailable) {
+		t.Fatalf("nil Stamp = %v, want ErrUnavailable", err)
+	}
+	plain := moduledata.For(mem{}, "auth").(interface {
+		Stamp(context.Context) (string, error)
+	})
+	if got, err := plain.Stamp(ctx); err != nil || got != "" {
+		t.Fatalf("plain Stamp = (%q, %v), want empty", got, err)
+	}
+	sm := &stampedMem{mem: mem{}, stamp: "s1"}
+	stamped := moduledata.For(sm, "auth").(interface {
+		Stamp(context.Context) (string, error)
+	})
+	if got, err := stamped.Stamp(ctx); err != nil || got != "auth:s1" {
+		t.Fatalf("stamped Stamp = (%q, %v), want auth:s1", got, err)
+	}
+}
