@@ -23,7 +23,23 @@ import (
 // DB is the part of *sql.DB the admin uses.
 type DB interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (Rows, error)
 	Close() error
+}
+
+// Rows is the part of *sql.Rows the admin reads statistics with.
+type Rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+	Close() error
+}
+
+// sqlDB lets *sql.DB satisfy DB (its QueryContext returns *sql.Rows).
+type sqlDB struct{ *sql.DB }
+
+func (d sqlDB) QueryContext(ctx context.Context, query string, args ...any) (Rows, error) {
+	return d.DB.QueryContext(ctx, query, args...)
 }
 
 // Admin applies routing configs to ProxySQL on this node.
@@ -73,7 +89,11 @@ func open(user, password, addr string) (DB, error) {
 	// The admin interface has no server-side prepared statements.
 	cfg.InterpolateParams = true
 	cfg.AllowNativePasswords = true
-	return sql.Open("mysql", cfg.FormatDSN())
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+	return sqlDB{db}, nil
 }
 
 func (a *Admin) open(user, password string) (DB, error) {
@@ -103,6 +123,22 @@ func (a *Admin) connect(ctx context.Context) (DB, error) {
 		return nil, err
 	}
 	return a.takeOver(ctx)
+}
+
+// ErrNotSetUp is what reading statistics says of a ProxySQL db-branch has not
+// taken over yet: a read must not change the proxy's credentials.
+var ErrNotSetUp = errors.New("proxysql is not set up by db-branch yet (no routing has been applied)")
+
+// connectRead logs in with db-branch's own credentials, and only those.
+func (a *Admin) connectRead() (DB, error) {
+	c, err := a.loadCreds()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotSetUp
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a.open(c.User, c.Password)
 }
 
 func randomPassword() string {

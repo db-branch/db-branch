@@ -308,3 +308,25 @@ func TestPlan_別エンジンのルートユーザーと同名でもブランチ
 		t.Errorf("pg users = %+v", c.Postgres.Users)
 	}
 }
+
+func TestBranchNames_ホストグループからブランチ名を引ける(t *testing.T) {
+	hosts := map[string]string{"n1": "192.0.2.10"}
+	pg := branch("pg-one", "n1", 40002, domain.BranchReady)
+	pg.Runtime = domain.RuntimeRef{Engine: domain.Postgres, Version: "17.2"}
+	c := routing.Plan([]domain.Branch{branch("feature-x", "n1", 40001, domain.BranchReady), pg}, hosts,
+		[]domain.RouteUser{{Name: "app", Password: "p", DefaultBranch: name("feature-x")}})
+
+	got := routing.BranchNames(c)
+
+	if len(got) != 2 {
+		t.Fatalf("want one entry per branch (no entry rules, no catch-all), got %v", got)
+	}
+	for _, s := range append(append([]routing.Server{}, c.MySQL.Servers...), c.Postgres.Servers...) {
+		if got[s.Hostgroup] == "" {
+			t.Errorf("hostgroup %d has no branch in %v", s.Hostgroup, got)
+		}
+	}
+	if got[c.MySQL.Servers[0].Hostgroup] != "feature-x" || got[c.Postgres.Servers[0].Hostgroup] != "pg-one" {
+		t.Errorf("got %v", got)
+	}
+}

@@ -64,6 +64,26 @@ func branchPattern(n domain.Name) string {
 	return commentStart + `\s*'` + regexp.QuoteMeta(n.String()) + `'` + commentEnd
 }
 
+var branchPatternName = regexp.MustCompile(`^` + regexp.QuoteMeta(commentStart+`\s*'`) + `([^']+)'`)
+
+// BranchNames maps each branch's hostgroup to its name, read back from the
+// comment rules Plan wrote (the console shows branches, the proxy counts
+// hostgroups). Entry rules and the catch-all name no branch.
+func BranchNames(c Config) map[int]string {
+	out := map[int]string{}
+	for _, t := range []Tables{c.MySQL, c.Postgres} {
+		for _, r := range t.Rules {
+			if r.FlagIn != commentFlag || r.Hostgroup == NoHostgroup {
+				continue
+			}
+			if m := branchPatternName.FindStringSubmatch(r.Pattern); m != nil {
+				out[r.Hostgroup] = m[1]
+			}
+		}
+	}
+	return out
+}
+
 // Plan computes the proxy config. hosts maps node names to the address the
 // proxy uses to reach that node's servers ("" is this node). Only MySQL and
 // PostgreSQL go through the proxy; a branch of an external engine has no
