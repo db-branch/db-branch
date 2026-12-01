@@ -701,3 +701,39 @@ func TestLoadHostFrom_各種異常系を安全に処理する(t *testing.T) {
 	// LoadHost itself never panics regardless of OS.
 	_ = elfcheck.LoadHost("amd64", "ubuntu-24.04")
 }
+
+func TestCheckDir_ランチャーサイズ上限と複数バイナリの最大バージョン比較と壊れたシンボリックリンク(t *testing.T) {
+	rt := t.TempDir()
+	sys := t.TempDir()
+	writeELF(t, filepath.Join(sys, "libc.so.6"), elfSpec{})
+	writeELF(t, filepath.Join(rt, "lib", "private", "libpriv.so.1"), elfSpec{})
+
+	// .real binary without launcher, and .real binary with >4096-byte launcher -> neither gets lib/private implicitly.
+	writeELF(t, filepath.Join(rt, "bin", "nolink.real"), elfSpec{needed: []string{"libpriv.so.1"}})
+	writeELF(t, filepath.Join(rt, "bin", "big.real"), elfSpec{needed: []string{"libpriv.so.1"}})
+	_ = os.WriteFile(filepath.Join(rt, "bin", "big"), bytes.Repeat([]byte{'#'}, 5000), 0o755)
+
+	// Broken symlink inside runtimeDir -> skipped safely.
+	_ = os.Symlink("does-not-exist", filepath.Join(rt, "bin", "broken-link"))
+
+	// Two binaries requiring GLIBC_2.31 and GLIBC_2.35 -> max GLIBC_2.35 wins.
+	writeELF(t, filepath.Join(rt, "bin", "a"), elfSpec{verneed: map[string][]string{"libc.so.6": {"GLIBC_2.31"}}})
+	writeELF(t, filepath.Join(rt, "bin", "b"), elfSpec{verneed: map[string][]string{"libc.so.6": {"GLIBC_2.35"}}})
+
+	host := elfcheck.Host{
+		Arch:        "amd64",
+		MaxVersions: map[string]string{"GLIBC": "2.x"}, // invalid host version string -> parseVersionNumbers false
+		SearchDirs:  []string{sys},
+	}
+	err := elfcheck.CheckDir(domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, rt, host, elfcheck.Options{})
+	if !errors.Is(err, domain.ErrRuntimeIncompatible) {
+		t.Fatalf("expected ErrRuntimeIncompatible, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "GLIBC_2.35") || !strings.Contains(err.Error(), "libpriv.so.1") {
+		t.Errorf("error = %q", err.Error())
+	}
+
+	// Empty-segment version in host -> also handled cleanly.
+	host.MaxVersions["GLIBC"] = "2..1"
+	_ = elfcheck.CheckDir(domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, rt, host, elfcheck.Options{})
+}
