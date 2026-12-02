@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { api, Branch, ownerLabel } from "../api";
 import { extendTtl } from "../lib/branches";
+import { supportsProxy } from "../lib/connect";
 import { engineLabel, formatDateTime, relative } from "../lib/format";
 import { serverError } from "../lib/errors";
 import { t } from "../lib/i18n";
@@ -126,7 +127,7 @@ export function BranchView({
       </dl>
       <div className="branch-actions" role="group" aria-label={t("Actions")}>
         {b.status === "lost" && !b.parent_branch && may("branch.recreate") && <button onClick={onRecreate}>{t("Recreate")}</button>}
-        {b.proxy && engineLabel(b.runtime).engine !== "postgres" && may("branch.connect") && <button onClick={onCopyProxy}>{t("Copy proxy URL")}</button>}
+        {b.proxy && supportsProxy(engineLabel(b.runtime).engine) && may("branch.connect") && <button onClick={onCopyProxy}>{t("Copy proxy URL")}</button>}
         {onFork && may("branch.fork") && (b.status === "ready" || b.status === "paused") && b.checkpoints && <button onClick={onFork}>Fork</button>}
         {b.status === "ready" && may("branch.pause", "branch.update") && <button onClick={onPause}>Pause</button>}
         {b.status === "paused" && may("branch.resume", "branch.update") && <button onClick={onResume}>Resume</button>}

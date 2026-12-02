@@ -78,7 +78,7 @@ func (s *Service) reserveBase(ctx context.Context, req CreateBaseRequest) (domai
 	if err != nil {
 		return domain.Base{}, err
 	}
-	replicas, err := s.normalizeReplicaNodes(ctx, s.Node, s.ownDistro(req.Runtime.Engine), req.ReplicaNodes)
+	replicas, err := s.normalizeReplicaNodes(ctx, s.Node, req.Runtime.Engine, s.ownDistro(req.Runtime.Engine), req.ReplicaNodes)
 	if err != nil {
 		return domain.Base{}, err
 	}
@@ -121,7 +121,7 @@ func (s *Service) SetReplicaNodes(ctx context.Context, name domain.Name, nodes *
 		return base, err
 	}
 	snap, _ := base.LatestSnapshot()
-	norm, err := s.normalizeReplicaNodes(ctx, base.Node, s.originDistro(base, snap, all), nodes)
+	norm, err := s.normalizeReplicaNodes(ctx, base.Node, base.Runtime.Engine, s.originDistro(base, snap, all), nodes)
 	if err != nil {
 		return base, err
 	}
@@ -134,8 +134,9 @@ func (s *Service) SetReplicaNodes(ctx context.Context, name domain.Name, nodes *
 // normalizeReplicaNodes checks that every listed node exists and returns the
 // list sorted, without duplicates and without the base's own node (implied).
 // distro, when set, is the distribution a collation-bound base was made on:
-// a listed node known to run another is refused.
-func (s *Service) normalizeReplicaNodes(ctx context.Context, origin, distro string, nodes *[]string) (*[]string, error) {
+// a listed node known to run another is refused. When engine is an external
+// runtime module, nodes without that module loaded are refused.
+func (s *Service) normalizeReplicaNodes(ctx context.Context, origin string, engine domain.Engine, distro string, nodes *[]string) (*[]string, error) {
 	if nodes == nil {
 		return nil, nil
 	}
@@ -143,20 +144,23 @@ func (s *Service) normalizeReplicaNodes(ctx context.Context, origin, distro stri
 	if err != nil {
 		return nil, err
 	}
-	exist, have := map[string]bool{}, map[string]string{}
+	byName := make(map[string]domain.Node, len(all))
 	for _, n := range all {
-		exist[n.Name], have[n.Name] = true, n.System.Distro
+		byName[n.Name] = n
 	}
 	seen := map[string]bool{}
 	out := []string{}
 	for _, n := range *nodes {
 		n = strings.TrimSpace(n)
+		node, ok := byName[n]
 		switch {
-		case !exist[n]:
+		case !ok:
 			return nil, fmt.Errorf("%w: node %q does not exist", domain.ErrInvalidReplicas, n)
 		case n == origin || seen[n]:
-		case !domain.SameDistro(distro, have[n]):
-			return nil, domain.ErrDistroMismatch(n, have[n], distro)
+		case !domain.SameDistro(distro, node.System.Distro):
+			return nil, domain.ErrDistroMismatch(n, node.System.Distro, distro)
+		case !domain.IsBuiltinEngine(engine) && !node.HasRuntimeModule(engine):
+			return nil, domain.ErrEngineNotLoaded(n, engine)
 		default:
 			seen[n] = true
 			out = append(out, n)

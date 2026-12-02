@@ -47,7 +47,7 @@ func TestWireModulesAndSettings_backupDirの危険なパスを拒否する(t *te
 	wire := func() {
 		wCtx, wCancel := context.WithCancel(ctx)
 		_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
-			func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+			func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 		wCancel()
 	}
 
@@ -128,7 +128,7 @@ func TestWireModulesAndSettings_clusterJoinTokenTTLを検証し反映する(t *t
 
 	wCtx, wCancel := context.WithCancel(ctx)
 	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
-		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 	wCancel()
 
 	if got := time.Duration(clusterJoinTokenTTL.Load()); got != 24*time.Hour {
@@ -144,7 +144,7 @@ func TestWireModulesAndSettings_clusterJoinTokenTTLを検証し反映する(t *t
 	}
 	wCtx2, wCancel2 := context.WithCancel(ctx)
 	_ = wireModulesAndSettings(wCtx2, cfg, svc, srv, nil, nil, nil, nil,
-		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 	wCancel2()
 	if got := time.Duration(clusterJoinTokenTTL.Load()); got != 2*time.Hour {
 		t.Errorf("updated clusterJoinTokenTTL = %v, want 2h", got)
@@ -179,7 +179,7 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 
 	wCtx, wCancel := context.WithCancel(ctx)
 	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
-		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 	defer wCancel()
 
 	vals, err := srv.Settings.Values(ctx, settings.CoreScope)
@@ -812,7 +812,7 @@ func TestWireModulesAndSettings_1つのモジュールがConfigureでハング�
 
 	start := time.Now()
 	_ = wireModulesAndSettings(ctx, cfg, svc, srv, mods, nil, []string{"a", "b"}, nil,
-		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("wireModulesAndSettings blocked for %v", elapsed)
 	}
@@ -864,7 +864,7 @@ func TestWireModulesAndSettings_audit_fail_closedがモジュールConfigureへ�
 		}}},
 	}}
 	_ = wireModulesAndSettings(ctx, cfg, svc, srv, mods, nil, []string{"audit"}, nil,
-		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog())
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
 	mu.Lock()
 	first := got[ext.AuditFailClosedKey]
 	mu.Unlock()

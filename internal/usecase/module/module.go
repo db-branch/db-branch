@@ -6,8 +6,13 @@ package module
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -28,10 +33,28 @@ type Packages interface {
 // ErrUnavailable is returned when no package exists for a module.
 var ErrUnavailable = errors.New("no package for this module in the configured APT repositories")
 
+// RuntimeSync installs, inspects, and removes GitHub-synced external runtime
+// modules on the local node.
+type RuntimeSync interface {
+	InstalledVersion(engine string) (version string, ok bool, err error)
+	InstallFromArchive(ctx context.Context, m domain.ModuleSpec, archivePath string, upgrade bool) error
+	Remove(ctx context.Context, engine string) error
+}
+
+// UsageChecker reports bases and branches using an engine across the cluster.
+type UsageChecker interface {
+	InUse(ctx context.Context, engine domain.Engine) (bases []string, branches []string, err error)
+}
+
 // Service records wanted modules and applies them to this node.
 type Service struct {
-	Store    domain.ModuleStore
-	Packages Packages
+	Store       domain.ModuleStore
+	Packages    Packages
+	RuntimeSync RuntimeSync
+	Artifacts   domain.ArtifactCache
+	Usage       UsageChecker
+	// Arch selects this node's CPU architecture (defaults to runtime.GOARCH).
+	Arch string
 	// Rolled returns the versions an update rollout installed, by package.
 	// A node that runs one is not put back to the older recorded version
 	// while the rollout is under way (or was stopped). Optional.
@@ -47,6 +70,27 @@ type Service struct {
 	Listed func(ctx context.Context) string
 
 	mu sync.Mutex
+}
+
+func (s *Service) arch() string {
+	if s.Arch != "" {
+		return s.Arch
+	}
+	return runtime.GOARCH
+}
+
+func (s *Service) requireProtocol(ctx context.Context, need int, reason string) error {
+	if s.Nodes == nil {
+		return nil
+	}
+	nodes, err := s.Nodes(ctx)
+	if err != nil {
+		return err
+	}
+	if have := domain.ClusterProtocol(nodes, need); have < need {
+		return fmt.Errorf("%w: %s (cluster protocol %d, need %d; upgrade all nodes first)", domain.ErrClusterUpgrading, reason, have, need)
+	}
+	return nil
 }
 
 const prefix = "db-branch-"
@@ -88,14 +132,8 @@ func (s *Service) InstallRuntime(ctx context.Context, engine, version, source st
 	default:
 		return domain.ModuleSpec{}, fmt.Errorf("%w: unknown source %q (apt or local)", domain.ErrInvalidModule, source)
 	}
-	if s.Nodes != nil {
-		nodes, err := s.Nodes(ctx)
-		if err != nil {
-			return domain.ModuleSpec{}, err
-		}
-		if domain.ClusterProtocol(nodes, domain.ProtocolRuntimeModules) < domain.ProtocolRuntimeModules {
-			return domain.ModuleSpec{}, domain.ErrClusterUpgrading
-		}
+	if err := s.requireProtocol(ctx, domain.ProtocolRuntimeModules, "runtime modules require every cluster node to support protocol 21"); err != nil {
+		return domain.ModuleSpec{}, err
 	}
 	m := domain.ModuleSpec{Name: domain.RuntimeModuleName(engine), Wanted: true, Kind: domain.ModuleKindRuntime, Source: source}
 	switch {
@@ -116,6 +154,104 @@ func (s *Service) InstallRuntime(ctx context.Context, engine, version, source st
 	return m, s.Store.PutModule(ctx, m)
 }
 
+func validateRuntimeGitHubSpec(m domain.ModuleSpec) error {
+	if !strings.HasPrefix(m.Name, "rt-") || m.Name != domain.RuntimeModuleName(m.Engine()) {
+		return fmt.Errorf("%w: runtime module name %q must start with rt-", domain.ErrInvalidModule, m.Name)
+	}
+	if err := domain.ValidRuntimeModuleEngine(m.Engine()); err != nil {
+		return err
+	}
+	if m.Repo == "" || m.Version == "" || m.Tag == "" || len(m.Assets) == 0 {
+		return fmt.Errorf("%w: missing repository, version, tag, or assets", domain.ErrInvalidModule)
+	}
+	if m.KeyID == "" || strings.ContainsAny(m.KeyID, "/\\ \t\r\n") || m.KeyID == "." || m.KeyID == ".." {
+		return fmt.Errorf("%w: invalid signing key_id %q", domain.ErrInvalidModule, m.KeyID)
+	}
+	wantFP, err := domain.ParseFingerprint(m.KeyFingerprint)
+	if err != nil {
+		return fmt.Errorf("%w: invalid key fingerprint: %v", domain.ErrKeyMismatch, err)
+	}
+	rawPub, err := base64.StdEncoding.DecodeString(m.PublicKey)
+	if err != nil || len(rawPub) != ed25519.PublicKeySize {
+		return fmt.Errorf("%w: invalid cluster signing public key", domain.ErrInvalidModule)
+	}
+	gotFP, err := domain.NewFingerprint(rawPub)
+	if err != nil || !gotFP.Equal(wantFP) {
+		return fmt.Errorf("%w: public key fingerprint %s does not match %s", domain.ErrKeyMismatch, gotFP, wantFP)
+	}
+	for arch, asset := range m.Assets {
+		if arch == "" || asset.Name == "" || strings.ContainsAny(asset.Name, "/\\") {
+			return fmt.Errorf("%w: invalid asset entry for %q", domain.ErrInvalidModule, arch)
+		}
+		u, err := url.Parse(asset.URL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("%w: asset URL for %q must be https", domain.ErrInvalidModule, arch)
+		}
+		if !domain.IsHexSHA256(asset.SHA256) {
+			return fmt.Errorf("%w: asset sha256 for %q must be 64 lowercase hex digits", domain.ErrInvalidModule, arch)
+		}
+		if asset.Size <= 0 {
+			return fmt.Errorf("%w: asset size for %q must be positive", domain.ErrInvalidModule, arch)
+		}
+	}
+	return nil
+}
+
+// InstallRuntimeGitHub records a signed GitHub-released runtime module for
+// cluster-wide synchronization. Refuses while older nodes (0.4.5 or earlier)
+// are still present in the cluster.
+func (s *Service) InstallRuntimeGitHub(ctx context.Context, m domain.ModuleSpec, upgrade bool) (domain.ModuleSpec, error) {
+	if m.Kind == "" {
+		m.Kind = domain.ModuleKindRuntime
+	}
+	if err := validateRuntimeGitHubSpec(m); err != nil {
+		return domain.ModuleSpec{}, err
+	}
+	if err := s.requireProtocol(ctx, domain.ProtocolRuntimeModuleCluster,
+		fmt.Sprintf("cannot install or upgrade external runtime module %q cluster-wide while nodes on an older version (0.4.5 or earlier) are present", m.Engine())); err != nil {
+		return domain.ModuleSpec{}, err
+	}
+	list, err := s.Store.ListModules(ctx)
+	if err != nil {
+		return domain.ModuleSpec{}, err
+	}
+	var existing *domain.ModuleSpec
+	for i := range list {
+		if list[i].Name == m.Name {
+			existing = &list[i]
+			break
+		}
+	}
+	if existing != nil && !existing.IsClusterSyncedRuntime() {
+		return domain.ModuleSpec{}, fmt.Errorf("%w: runtime module %q uses source %q; remove and forget it before switching to GitHub", domain.ErrConflict, m.Engine(), existing.Source)
+	}
+	if existing != nil && existing.IsClusterSyncedRuntime() {
+		if existing.Repo != "" && !strings.EqualFold(existing.Repo, m.Repo) {
+			return domain.ModuleSpec{}, fmt.Errorf("%w: installed module %q came from %s, refusing change to %s", domain.ErrConflict, m.Engine(), existing.Repo, m.Repo)
+		}
+		if existing.KeyID != "" && existing.KeyID != m.KeyID {
+			return domain.ModuleSpec{}, fmt.Errorf("%w: installed module %q is pinned to signing key %q, refusing %q", domain.ErrKeyMismatch, m.Engine(), existing.KeyID, m.KeyID)
+		}
+		if existing.KeyFingerprint != "" && existing.KeyFingerprint != m.KeyFingerprint {
+			return domain.ModuleSpec{}, fmt.Errorf("%w: installed module %q is pinned to key fingerprint %s, refusing %s", domain.ErrKeyMismatch, m.Engine(), existing.KeyFingerprint, m.KeyFingerprint)
+		}
+	}
+	if existing != nil && existing.Wanted {
+		if !upgrade {
+			return domain.ModuleSpec{}, fmt.Errorf("%w: runtime module %q (%s) is already installed; pass --upgrade to update", domain.ErrAlreadyInstalled, m.Engine(), existing.Version)
+		}
+		if err := domain.CheckModuleUpgrade(existing.Version, m.Version); err != nil {
+			return domain.ModuleSpec{}, err
+		}
+	} else if upgrade {
+		return domain.ModuleSpec{}, fmt.Errorf("%w: runtime module %q is not installed in the cluster", domain.ErrNotFound, m.Engine())
+	}
+	m.Kind = domain.ModuleKindRuntime
+	m.Source = domain.SourceGitHub
+	m.Wanted = true
+	return m, s.Store.PutModule(ctx, m)
+}
+
 // Remove records that no node should have name.
 func (s *Service) Remove(ctx context.Context, name string) error {
 	list, err := s.Store.ListModules(ctx)
@@ -124,11 +260,38 @@ func (s *Service) Remove(ctx context.Context, name string) error {
 	}
 	for _, m := range list {
 		if m.Name == name && m.Wanted {
+			if m.IsClusterSyncedRuntime() {
+				if err := s.requireProtocol(ctx, domain.ProtocolRuntimeModuleCluster,
+					fmt.Sprintf("cannot remove external runtime module %q cluster-wide while nodes on an older version (0.4.5 or earlier) are present", m.Engine())); err != nil {
+					return err
+				}
+			}
+			if m.IsRuntime() && s.Usage != nil {
+				bases, branches, err := s.Usage.InUse(ctx, domain.Engine(m.Engine()))
+				if err != nil {
+					return err
+				}
+				if len(bases) > 0 || len(branches) > 0 {
+					return formatInUseError(m.Engine(), bases, branches)
+				}
+			}
 			m.Wanted = false
 			return s.Store.PutModule(ctx, m)
 		}
 	}
 	return fmt.Errorf("module %s: %w", name, domain.ErrNotFound)
+}
+
+func formatInUseError(engine string, bases, branches []string) error {
+	var parts []string
+	if len(bases) > 0 {
+		parts = append(parts, fmt.Sprintf("%d base(s) (%s)", len(bases), strings.Join(bases, ", ")))
+	}
+	if len(branches) > 0 {
+		parts = append(parts, fmt.Sprintf("%d branch(es) (%s)", len(branches), strings.Join(branches, ", ")))
+	}
+	return fmt.Errorf("%w: cannot remove runtime module %q: engine is in use by %s; delete them first",
+		domain.ErrInUse, engine, strings.Join(parts, " and "))
 }
 
 // Forget deletes the cluster's record of a removed module (Wanted == false)
@@ -141,8 +304,10 @@ func (s *Service) Remove(ctx context.Context, name string) error {
 // installed on another node, that node will adopt it again as a manually
 // installed module.
 func (s *Service) Forget(ctx context.Context, name string) error {
+	var nodes []domain.Node
 	if s.Nodes != nil {
-		nodes, err := s.Nodes(ctx)
+		var err error
+		nodes, err = s.Nodes(ctx)
 		if err != nil {
 			return err
 		}
@@ -170,6 +335,23 @@ func (s *Service) Forget(ctx context.Context, name string) error {
 	}
 	if spec.Wanted {
 		return fmt.Errorf("%w: module %s is still enabled; remove it first", domain.ErrConflict, name)
+	}
+	if spec.IsRuntime() && spec.Source == domain.SourceGitHub {
+		if s.RuntimeSync != nil {
+			_, ok, err := s.RuntimeSync.InstalledVersion(spec.Engine())
+			if err != nil {
+				return err
+			}
+			if ok {
+				return fmt.Errorf("%w: runtime module %s is still installed on this node; wait for removal to finish before forgetting", domain.ErrConflict, spec.Engine())
+			}
+		}
+		for _, n := range nodes {
+			if v := n.RuntimeModuleVersion(domain.Engine(spec.Engine())); v != "" {
+				return fmt.Errorf("%w: runtime module %s (%s) is still loaded on node %s; wait for removal to finish before forgetting", domain.ErrConflict, spec.Engine(), v, n.Name)
+			}
+		}
+		return s.Store.DeleteModule(ctx, name)
 	}
 	installed, err := s.Packages.Installed(ctx, prefix)
 	if err != nil {
@@ -261,10 +443,11 @@ type FailedModule struct {
 
 // SyncResult summarizes what a Sync pass changed, skipped as newer, or failed.
 type SyncResult struct {
-	Changed bool
-	Skipped bool
-	Ahead   []AheadModule
-	Failed  []FailedModule
+	Changed        bool
+	RuntimeChanged bool
+	Skipped        bool
+	Ahead          []AheadModule
+	Failed         []FailedModule
 }
 
 // Sync installs, upgrades and removes module packages on this node to match
@@ -299,7 +482,11 @@ func (s *Service) SyncReport(ctx context.Context) (SyncResult, error) {
 	var errs []error
 	for _, m := range list {
 		if m.Source == domain.SourceLocal {
-			continue // the operator installs these; APT has nothing to do with them
+			continue // the operator installs these; cluster sync has nothing to do with them
+		}
+		if m.IsRuntime() && m.Source == domain.SourceGitHub {
+			s.syncRuntimeGitHub(ctx, m, &res, &errs)
+			continue
 		}
 		pkg := m.Package()
 		have, ok := installed[pkg]
@@ -342,4 +529,58 @@ func (s *Service) SyncReport(ctx context.Context) (SyncResult, error) {
 		}
 	}
 	return res, errors.Join(errs...)
+}
+
+func (s *Service) syncRuntimeGitHub(ctx context.Context, m domain.ModuleSpec, res *SyncResult, errs *[]error) {
+	failSync := func(op string, err error) {
+		res.Failed = append(res.Failed, FailedModule{Name: m.Name, Package: m.Package(), Op: op, Err: err})
+		*errs = append(*errs, err)
+	}
+	if s.RuntimeSync == nil {
+		failSync("sync", errors.New("runtime module sync is not configured"))
+		return
+	}
+	engine := m.Engine()
+	curVer, installed, getErr := s.RuntimeSync.InstalledVersion(engine)
+	if !m.Wanted {
+		if installed || getErr != nil {
+			if err := s.RuntimeSync.Remove(ctx, engine); err != nil {
+				failSync("remove", err)
+				return
+			}
+			res.Changed, res.RuntimeChanged = true, true
+		}
+		return
+	}
+	if installed && getErr == nil {
+		switch cmp := domain.CompareVersions(curVer, m.Version); {
+		case cmp == 0:
+			return
+		case cmp > 0:
+			res.Ahead = append(res.Ahead, AheadModule{
+				Name: m.Name, Package: m.Package(), Installed: curVer, Recorded: m.Version,
+			})
+			return
+		}
+	}
+	arch := s.arch()
+	art, ok := domain.RuntimeModuleArtifact(m, arch)
+	if !ok {
+		failSync("install", fmt.Errorf("%w: no release asset for %s", domain.ErrUnsupportedArch, arch))
+		return
+	}
+	if s.Artifacts == nil {
+		failSync("install", errors.New("artifact cache is not configured"))
+		return
+	}
+	archivePath, err := s.Artifacts.Get(ctx, art)
+	if err != nil {
+		failSync("install", err)
+		return
+	}
+	if err := s.RuntimeSync.InstallFromArchive(ctx, m, archivePath, installed || getErr != nil); err != nil {
+		failSync("install", err)
+		return
+	}
+	res.Changed, res.RuntimeChanged = true, true
 }

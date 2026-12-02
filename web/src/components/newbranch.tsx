@@ -4,7 +4,8 @@ import { BasePicker } from "./basepicker";
 import { Job } from "./branchcard";
 import { ErrorLine } from "./ui";
 import { relative } from "../lib/format";
-import { arrange, Choice, initialBase, loadRecent, pushRecent, saveRecent } from "../lib/bases";
+import { arrange, Choice, engineOf, initialBase, loadRecent, pushRecent, saveRecent } from "../lib/bases";
+import { engineHasFeature, useCapabilities } from "../lib/caps";
 import { t } from "../lib/i18n";
 import { hours, ttlChoices } from "../lib/branches";
 import { fullName, MAX_NAME, nameProblem, suggestName } from "../lib/branchname";
@@ -66,8 +67,12 @@ export function NewBranch({
   const branchName = fullName(prefix, name);
   const problem = nameProblem(prefix, name);
   const chosen = choices.find((c) => c.name === base) ?? arrange(choices, recent)[0];
-  // Recording is MySQL's for now, needs a login and the licensed history module.
-  const showRecord = !!canRecord && signedIn && chosen.runtime.startsWith("mysql");
+  const caps = useCapabilities();
+  const chosenEngine = engineOf(chosen.runtime);
+  const recordCap = engineHasFeature(caps, chosenEngine, "history_record");
+  const supportsRecord = recordCap ?? chosenEngine === "mysql";
+  const showRecord = !!canRecord && signedIn && supportsRecord;
+  const showRecordUnsupported = !!canRecord && signedIn && recordCap === false;
 
   const suggest = (b: string) => {
     const s = suggestName(b, prefix);
@@ -197,6 +202,11 @@ export function NewBranch({
             <span>Record</span>
             <span className="muted small">{t("Keep every change so you can go back to any point, not only to checkpoints. Decided now: it cannot be turned on or off after the Branch is created.")}</span>
           </label>
+        )}
+        {showRecordUnsupported && (
+          <p className="muted small">
+            {t("Record")}: {t("Not supported for this engine")} — {t("Transaction history recording is not supported for this engine.")}
+          </p>
         )}
         {signedIn ? (
           access === "open" && <p className="muted small access-note">{t("Anyone, with the shared password.")}</p>

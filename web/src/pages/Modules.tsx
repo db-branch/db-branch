@@ -160,7 +160,14 @@ export function ModuleRow({
     <article className={`module ${on ? "" : "module-off"}`}>
       <header className="module-head">
         <span className="mono strong">{name}</span>
+        {state?.kind === "runtime" && <span className="badge">{t("Runtime")}</span>}
         {beta && <span className="beta-badge">{t("Beta")}</span>}
+        {state?.source === "github" && state.repo && (
+          <span className="mono muted small">
+            {state.repo}
+            {state.tag ? `@${state.tag}` : ""}
+          </span>
+        )}
         {(state?.requires_license || (licensed && !trial && !licenseAll)) && (
           <a
             href="/admin/modules#license"

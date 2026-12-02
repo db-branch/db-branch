@@ -61,4 +61,11 @@ describe("TestConnect_非標準スキームURLのパスワードが正しくマ�
       expect(s.env.copy).toContain("DB_PASSWORD=s3cret");
     }
   });
+
+  it("外部エンジンのコマンド例は mysql コマンドにフォールバックしない", () => {
+    const ch = connectionFrom("clickhouse://alice:pw123@192.0.2.12:40001/");
+    const s = snippets(ch, false);
+    expect(s.command.shown).toBe("clickhouse://alice:••••••@192.0.2.12:40001/");
+    expect(s.command.copy).toBe("clickhouse://alice:pw123@192.0.2.12:40001/");
+  });
 });

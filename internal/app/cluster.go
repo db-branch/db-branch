@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"github.com/hashicorp/raft"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/infrastructure/artifact"
 	"github.com/db-branch/db-branch/internal/infrastructure/authfile"
 	"github.com/db-branch/db-branch/internal/infrastructure/clusterpki"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
@@ -229,7 +231,12 @@ func startCluster(ctx context.Context, cfg config.Config, pool string, api http.
 		_ = store.Close()
 		return nil, fmt.Errorf("node API listen: %w", err)
 	}
-	c.server = &http.Server{Handler: (&nodeapi.Server{Store: store, Client: client, CA: ca, API: api, SendBase: send, Artifact: artifacts, ResolveArtifact: resolve, ExtensionArtifact: extArtifacts, ResolveExtension: resolveExt, ServiceIDs: c.clusterServiceIDs}).Handler(), TLSConfig: cert.ServerTLS(false), ReadHeaderTimeout: 10 * time.Second}
+	modArtCacheDir := filepath.Join(cfg.DataDir, "module-artifacts")
+	modArtClient := artifact.NewPublicOnlyClient()
+	modArtifacts := func(ctx context.Context, name, version, arch string) (io.ReadCloser, error) {
+		return openClusterModuleArtifact(ctx, store, modArtCacheDir, modArtClient, name, version, arch)
+	}
+	c.server = &http.Server{Handler: (&nodeapi.Server{Store: store, Client: client, CA: ca, API: api, SendBase: send, Artifact: artifacts, ModuleArtifact: modArtifacts, ResolveArtifact: resolve, ExtensionArtifact: extArtifacts, ResolveExtension: resolveExt, ServiceIDs: c.clusterServiceIDs}).Handler(), TLSConfig: cert.ServerTLS(false), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = c.server.ServeTLS(l, "", "") }()
 
 	if unconfigured && cc.Bootstrap {

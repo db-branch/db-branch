@@ -16,6 +16,10 @@ type fakeModules struct {
 	err       error
 	forgetErr error
 	availErr  error
+	rtErr     error
+	rtCalls   int
+	lastRT    domain.ModuleSpec
+	lastUpd   bool
 }
 
 func (f *fakeModules) ListedAvailable(context.Context) (map[string]string, error) {
@@ -63,6 +67,29 @@ func (f *fakeModules) Forget(_ context.Context, name string) error {
 		}
 	}
 	return domain.ErrNotFound
+}
+
+func (f *fakeModules) InstallRuntimeGitHub(_ context.Context, m domain.ModuleSpec, upgrade bool) (domain.ModuleSpec, error) {
+	f.rtCalls++
+	f.lastRT = m
+	f.lastUpd = upgrade
+	if f.rtErr != nil {
+		return domain.ModuleSpec{}, f.rtErr
+	}
+	if f.err != nil {
+		return domain.ModuleSpec{}, f.err
+	}
+	m.Kind = domain.ModuleKindRuntime
+	m.Source = domain.SourceGitHub
+	m.Wanted = true
+	for i := range f.specs {
+		if f.specs[i].Name == m.Name {
+			f.specs[i] = m
+			return m, nil
+		}
+	}
+	f.specs = append(f.specs, m)
+	return m, nil
 }
 
 func TestModules_有効化と一覧と無効化(t *testing.T) {
@@ -368,5 +395,130 @@ func TestActiveModules_動的コールバックがcapabilitiesとmodulesとmetri
 	nodeMods := cluster["nodes"].([]any)[0].(map[string]any)["modules"].([]any)
 	if len(nodeMods) != 2 || nodeMods[1] != "auth 0.1.4" {
 		t.Errorf("/v1/cluster node modules = %v", nodeMods)
+	}
+}
+
+func TestRuntimeModules_クラスター同期の一覧と導入と拒否(t *testing.T) {
+	f, c := remoteFixture(t)
+	chSpec := domain.ModuleSpec{
+		Name:           "rt-clickhouse",
+		Version:        "0.1.0",
+		Wanted:         true,
+		Kind:           domain.ModuleKindRuntime,
+		Source:         domain.SourceGitHub,
+		Repo:           "db-branch/db-branch-rt-clickhouse",
+		Tag:            "v0.1.0",
+		KeyID:          "k1",
+		KeyFingerprint: "SHA256:abc",
+		PublicKey:      "ssh-ed25519 AAAA k1",
+		Assets: map[string]domain.ModuleAssetSpec{
+			"amd64": {Name: "rt.tar.gz", URL: "https://example.invalid/rt.tar.gz", SHA256: "00", Size: 12},
+		},
+	}
+
+	// Without ModuleAdmin -> 503.
+	if resp, _ := f.do(t, "POST", "/v1/modules/runtime", map[string]any{"spec": chSpec}); resp.StatusCode != 503 {
+		t.Fatalf("POST without ModuleAdmin = %d, want 503", resp.StatusCode)
+	}
+
+	mods := &fakeModules{}
+	f.srv.ModuleAdmin = mods
+
+	// Install cluster-synced runtime module.
+	resp, body := f.do(t, "POST", "/v1/modules/runtime", map[string]any{"spec": chSpec})
+	if resp.StatusCode != 200 || mods.rtCalls != 1 || body["repo"] != chSpec.Repo || body["tag"] != "v0.1.0" {
+		t.Fatalf("POST /v1/modules/runtime = %d %v", resp.StatusCode, body)
+	}
+
+	// GET /v1/modules reports RuntimeModules per node and runtime metadata.
+	c.status = httpapi.ClusterStatus{
+		Mode: "cluster",
+		Nodes: []httpapi.NodeStatus{
+			{Name: "n1", RuntimeModules: []string{"rt-clickhouse 0.1.0"}},
+			{Name: "n2", ModuleProblems: map[string]string{"rt-clickhouse": "checksum mismatch"}},
+		},
+	}
+	resp, list := f.do(t, "GET", "/v1/modules", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /v1/modules = %d", resp.StatusCode)
+	}
+	item := list["items"].([]any)[0].(map[string]any)
+	if item["repo"] != chSpec.Repo || item["tag"] != "v0.1.0" || item["key_id"] != "k1" {
+		t.Errorf("module item metadata = %v", item)
+	}
+	nodes := item["nodes"].([]any)
+	n1, n2 := nodes[0].(map[string]any), nodes[1].(map[string]any)
+	if n1["loaded"] != "0.1.0" || n1["current"] != true {
+		t.Errorf("n1 = %v, want loaded 0.1.0 current", n1)
+	}
+	if n2["loaded"] != "" || n2["current"] != false || n2["problem"] != "checksum mismatch" {
+		t.Errorf("n2 = %v, want unloaded + problem", n2)
+	}
+
+	// Upgrade succeeds with upgrade=true.
+	chSpec.Version = "0.2.0"
+	chSpec.Tag = "v0.2.0"
+	resp, body = f.do(t, "POST", "/v1/modules/runtime", map[string]any{"spec": chSpec, "upgrade": true})
+	if resp.StatusCode != 200 || !mods.lastUpd || body["version"] != "0.2.0" {
+		t.Fatalf("upgrade = %d upd=%v %v", resp.StatusCode, mods.lastUpd, body)
+	}
+
+	// Mixed 0.4.5 cluster -> 503 cluster_upgrading.
+	mods.rtErr = domain.ErrClusterUpgrading
+	resp, body = f.do(t, "POST", "/v1/modules/runtime", map[string]any{"spec": chSpec, "upgrade": true})
+	if resp.StatusCode != 503 || errCode(body) != "cluster_upgrading" {
+		t.Errorf("mixed cluster = %d %v, want 503 cluster_upgrading", resp.StatusCode, body)
+	}
+
+	// Already installed -> 409 conflict.
+	mods.rtErr = domain.ErrAlreadyInstalled
+	resp, body = f.do(t, "POST", "/v1/modules/runtime", map[string]any{"spec": chSpec})
+	if resp.StatusCode != 409 || errCode(body) != "conflict" {
+		t.Errorf("already installed = %d %v, want 409 conflict", resp.StatusCode, body)
+	}
+	mods.rtErr = nil
+
+	// Remove refused when engine is in use -> 409 in_use.
+	mods.err = domain.ErrInUse
+	resp, body = f.do(t, "DELETE", "/v1/modules/rt-clickhouse", nil)
+	if resp.StatusCode != 409 || errCode(body) != "in_use" {
+		t.Errorf("delete in use = %d %v, want 409 in_use", resp.StatusCode, body)
+	}
+	mods.err = nil
+
+	// Remove succeeds -> re-enable via POST /v1/modules re-uses InstallRuntimeGitHub.
+	if resp, _ := f.do(t, "DELETE", "/v1/modules/rt-clickhouse", nil); resp.StatusCode != 204 {
+		t.Fatalf("DELETE = %d, want 204", resp.StatusCode)
+	}
+	// Non-empty conflicting version via POST /v1/modules on GitHub runtime must be rejected (not fall back to APT).
+	resp, _ = f.do(t, "POST", "/v1/modules", map[string]any{"name": "rt-clickhouse", "version": "9.9.9"})
+	if resp.StatusCode != 400 {
+		t.Errorf("POST /v1/modules with explicit version on SourceGitHub = %d, want 400", resp.StatusCode)
+	}
+
+	callsBefore := mods.rtCalls
+	resp, body = f.do(t, "POST", "/v1/modules", map[string]any{"name": "rt-clickhouse"})
+	if resp.StatusCode != 200 || mods.rtCalls != callsBefore+1 || body["wanted"] != true {
+		t.Errorf("re-enable via POST /v1/modules = %d calls=%d->%d body=%v", resp.StatusCode, callsBefore, mods.rtCalls, body)
+	}
+}
+
+func TestActiveRuntimeModules_単一ノードでclusterとmodulesに反映される(t *testing.T) {
+	f := newFixture(t)
+	rtMods := []string{"rt-clickhouse 0.1.0"}
+	f.srv.ActiveRuntimeModules = func() []string { return rtMods }
+	f.srv.ModuleAdmin = &fakeModules{specs: []domain.ModuleSpec{
+		{Name: "rt-clickhouse", Version: "0.1.0", Wanted: true, Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub},
+	}}
+
+	_, list := f.do(t, "GET", "/v1/modules", nil)
+	node := list["items"].([]any)[0].(map[string]any)["nodes"].([]any)[0].(map[string]any)
+	if node["loaded"] != "0.1.0" || node["current"] != true {
+		t.Errorf("single node runtime module = %v", node)
+	}
+	_, cluster := f.do(t, "GET", "/v1/cluster", nil)
+	gotRT := cluster["nodes"].([]any)[0].(map[string]any)["runtime_modules"].([]any)
+	if len(gotRT) != 1 || gotRT[0] != "rt-clickhouse 0.1.0" {
+		t.Errorf("/v1/cluster runtime_modules = %v", gotRT)
 	}
 }

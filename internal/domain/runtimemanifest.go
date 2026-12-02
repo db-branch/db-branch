@@ -108,7 +108,7 @@ func ParseManifestIn(root string, data []byte) (RuntimeManifest, error) {
 	if !enginePattern.MatchString(m.Engine) {
 		return bad("engine %q must match %s", m.Engine, enginePattern)
 	}
-	if e := Engine(m.Engine); e == MySQL || e == Postgres {
+	if e := Engine(m.Engine); IsBuiltinEngine(e) {
 		return bad("engine %q is built into the core and cannot be replaced by a module", m.Engine)
 	}
 	if m.DisplayName == "" || len(m.DisplayName) > 64 || hasControl(m.DisplayName) {

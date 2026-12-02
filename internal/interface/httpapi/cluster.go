@@ -38,6 +38,8 @@ type NodeStatus struct {
 	Protocol int `json:"protocol"`
 	// Modules are the modules the node runs ("name version").
 	Modules []string `json:"modules"`
+	// RuntimeModules are the external runtime modules loaded on the node ("rt-<engine> <version>").
+	RuntimeModules []string `json:"runtime_modules,omitempty"`
 	// Metrics is the node's latest performance sample.
 	Metrics *domain.Metrics `json:"metrics"`
 	// ArcMaxMB is the ZFS ARC cap in effect on the node (0: unknown) and

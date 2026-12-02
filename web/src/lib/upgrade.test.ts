@@ -45,6 +45,10 @@ describe("which runtimes a Branch may move to (the server's rules)", () => {
     expect(upgradeProblem("mariadb@11.4.14", "mysql@8.4.13")).toContain("one engine");
     expect(upgradeTargets("mariadb@10.11.20", ["mysql@8.4.13", "mariadb@10.11.20", "mariadb@12.3.4", "mariadb@11.4.14"])).toEqual(["mariadb@11.4.14", "mariadb@12.3.4"]);
   });
+  it("allows external engine upgrades without MySQL LTS restrictions and refuses downgrades", () => {
+    expect(upgradeProblem("clickhouse@24.8.1", "clickhouse@25.3.2")).toBe("");
+    expect(upgradeProblem("clickhouse@25.3.2", "clickhouse@24.8.1")).toContain("Downgrades");
+  });
   it("lists the installed targets, oldest first, leaving out the ones it cannot reach", () => {
     expect(upgradeTargets("mysql@8.0.46", ["postgres@18.6", "mysql@8.0.46", "mysql@9.4.0", "mysql@8.4.13", "mysql@8.2.0"])).toEqual(["mysql@8.2.0", "mysql@8.4.13"]);
     expect(upgradeTargets("mysql@8.4.13", ["mysql@8.4.13"])).toEqual([]);

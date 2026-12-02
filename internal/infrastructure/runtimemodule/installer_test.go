@@ -566,7 +566,7 @@ func TestExtractToStaging_破損アーカイブや契約違反マニフェスト
 	if _, err := ext.ExtractToStaging(context.Background(), badManifest, "clickhouse"); !errors.Is(err, domain.ErrInvalidManifest) {
 		t.Errorf("corrupt manifest = %v, want ErrInvalidManifest", err)
 	}
-	if _, err := ext.ExtractToStaging(context.Background(), validArchive, "mariadb"); !errors.Is(err, domain.ErrInvalidManifest) {
+	if _, err := ext.ExtractToStaging(context.Background(), validArchive, "mongodb"); !errors.Is(err, domain.ErrInvalidManifest) {
 		t.Errorf("engine mismatch = %v, want ErrInvalidManifest", err)
 	}
 

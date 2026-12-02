@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/spf13/cobra"
 )
 
@@ -15,11 +17,16 @@ type moduleView struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Wanted  bool   `json:"wanted"`
+	Kind    string `json:"kind,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Repo    string `json:"repo,omitempty"`
+	Tag     string `json:"tag,omitempty"`
 	Beta    bool   `json:"beta,omitempty"`
 	Nodes   []struct {
 		Node    string `json:"node"`
 		Loaded  string `json:"loaded"`
 		Current bool   `json:"current"`
+		Problem string `json:"problem,omitempty"`
 	} `json:"nodes"`
 }
 
@@ -68,12 +75,31 @@ func (a *App) moduleCommand() *cobra.Command {
 	)
 	remove := &cobra.Command{
 		Use:   "remove <name|engine>",
-		Short: "Remove a cluster APT module or a locally installed runtime module",
+		Short: "Remove a cluster module or a locally installed runtime module",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
+			if !removeRuntime {
+				c, target, ok, err := a.clusterModuleRemoveTarget(cmd.Context(), name)
+				if err != nil {
+					return err
+				}
+				if ok {
+					if removeNoRestart {
+						return exitError(exitCodeUsage, fmt.Errorf("--no-restart is only for local runtime modules"))
+					}
+					if err := deleteClusterModule(cmd.Context(), c, target); err != nil {
+						return err
+					}
+					if a.output == "json" {
+						return a.printJSON(map[string]any{"name": target, "wanted": false})
+					}
+					fmt.Fprintf(a.Stdout, "module %s: removed from cluster; every node uninstalls it and restarts its agent; see `db-branch module list`\n", target)
+					return nil
+				}
+			}
 			isLocal := removeRuntime
-			if !isLocal {
+			if !isLocal && !a.useRemoteTransport() {
 				var err error
 				isLocal, err = a.hasLocalRuntimeModule(name)
 				if err != nil {
@@ -90,7 +116,7 @@ func (a *App) moduleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return c.Do(cmd.Context(), "DELETE", "/v1/modules/"+name, nil, nil)
+			return deleteClusterModule(cmd.Context(), c, name)
 		},
 	}
 	remove.Flags().BoolVar(&removeRuntime, "runtime", false, "remove a locally installed runtime module")
@@ -208,6 +234,49 @@ func (a *App) moduleTrustCommand() *cobra.Command {
 	return trust
 }
 
+func deleteClusterModule(ctx context.Context, c Client, target string) error {
+	if err := c.Do(ctx, "DELETE", "/v1/modules/"+url.PathEscape(target), nil, nil); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+			return exitError(exitCodeConflict, err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (a *App) clusterModuleRemoveTarget(ctx context.Context, name string) (Client, string, bool, error) {
+	if a.Client == nil && !a.useRemoteTransport() {
+		return nil, "", false, nil
+	}
+	c, err := a.client()
+	if err != nil {
+		if a.useRemoteTransport() {
+			return nil, "", false, err
+		}
+		return nil, "", false, nil
+	}
+	var out struct {
+		Items []moduleView `json:"items"`
+	}
+	if err := c.Do(ctx, "GET", "/v1/modules", nil, &out); err != nil {
+		if a.useRemoteTransport() {
+			return nil, "", false, err
+		}
+		return nil, "", false, nil
+	}
+	rtName := domain.RuntimeModuleName(name)
+	for _, m := range out.Items {
+		if m.Name == name && (m.Kind != domain.ModuleKindRuntime || m.Source == domain.SourceGitHub || m.Source == domain.SourceAPT) {
+			return c, m.Name, true, nil
+		}
+		if m.Name == rtName && (m.Source == domain.SourceGitHub || m.Source == domain.SourceAPT) {
+			return c, m.Name, true, nil
+		}
+	}
+	return nil, "", false, nil
+}
+
 func (a *App) printClusterModulesTable(items []moduleView) error {
 	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "MODULE\tVERSION\tSTATE\tNODES")
@@ -225,6 +294,8 @@ func (a *App) printClusterModulesTable(items []moduleView) error {
 			mark := n.Node
 			if n.Current {
 				done++
+			} else if n.Problem != "" {
+				mark += "(error: " + n.Problem + ")"
 			} else if m.Wanted {
 				mark += "(pending)"
 			}

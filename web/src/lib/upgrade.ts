@@ -54,7 +54,7 @@ export function upgradeProblem(from: string, to: string): string {
   const c = cmp(a.v, b.v);
   if (c === 0) return "The branch already runs this version.";
   if (c > 0) return "Downgrades are not supported; restore a Checkpoint taken on the older version instead.";
-  if (b.engine === "postgres" || b.engine === "mariadb") return "";
+  if (b.engine !== "mysql") return "";
   if (a.v[0] < 5 || (a.v[0] === 5 && a.v[1] < 6)) return "Upgrades start from MySQL 5.6.";
   for (const l of MYSQL_LTS) if (cmp(series(a.v), l) < 0 && cmp(l, series(b.v)) < 0) return `This would skip the long-term-support series ${l[0]}.${l[1]}.`;
   return "";

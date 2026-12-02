@@ -1058,3 +1058,40 @@ func TestFSM_ランタイムのアーティファクトはプロトコル33を�
 		t.Fatalf("DeleteRuntimeArtifacts did not delete: %+v", f.State().RuntimeArtifacts)
 	}
 }
+
+func TestFSM_GitHub同期のランタイムモジュールはプロトコル35を要求しAssetsを共有しない(t *testing.T) {
+	if raftstore.Protocol < domain.ProtocolRuntimeModuleCluster || domain.ProtocolRuntimeModuleCluster != 35 {
+		t.Fatalf("raftstore.Protocol = %d, ProtocolRuntimeModuleCluster = %d", raftstore.Protocol, domain.ProtocolRuntimeModuleCluster)
+	}
+	if raftstore.Protocol < domain.ProtocolRuntimeExtensions || domain.ProtocolRuntimeExtensions != 34 {
+		t.Fatalf("ProtocolRuntimeExtensions = %d, below/not 34", domain.ProtocolRuntimeExtensions)
+	}
+	spec := domain.ModuleSpec{
+		Name: "rt-clickhouse", Version: "0.2.0", Wanted: true,
+		Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub,
+		Repo: "github.com/db-branch/db-branch-rt-clickhouse", Tag: "v0.2.0",
+		Assets: map[string]domain.ModuleAssetSpec{
+			"amd64": {Name: "a.tar.gz", URL: "https://example.com/a.tar.gz", SHA256: "abc", Size: 10},
+		},
+	}
+	cmd := raftstore.PutModule(spec)
+	if got := cmd.Needs(); got != domain.ProtocolRuntimeModuleCluster {
+		t.Fatalf("PutModule(github runtime).Needs() = %d, want %d", got, domain.ProtocolRuntimeModuleCluster)
+	}
+	localCmd := raftstore.PutModule(domain.ModuleSpec{Name: "rt-clickhouse", Version: "0.2.0", Wanted: true, Kind: domain.ModuleKindRuntime, Source: domain.SourceLocal})
+	if got := localCmd.Needs(); got != domain.ProtocolRuntimeModules {
+		t.Fatalf("PutModule(local runtime).Needs() = %d, want %d", got, domain.ProtocolRuntimeModules)
+	}
+
+	f := raftstore.NewFSM()
+	apply(t, f, cmd)
+	spec.Assets["amd64"] = domain.ModuleAssetSpec{Name: "mutated"}
+	if f.State().Modules["rt-clickhouse"].Assets["amd64"].Name != "a.tar.gz" {
+		t.Fatal("FSM shares Assets map with command")
+	}
+	st := f.State()
+	st.Modules["rt-clickhouse"].Assets["amd64"] = domain.ModuleAssetSpec{Name: "mutated-state"}
+	if f.State().Modules["rt-clickhouse"].Assets["amd64"].Name != "a.tar.gz" {
+		t.Fatal("State() shares Assets map with FSM")
+	}
+}

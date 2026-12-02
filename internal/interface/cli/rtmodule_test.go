@@ -26,6 +26,9 @@ const (
 type fakeRTModuleService struct {
 	prompter rtmodule.TrustPrompter
 
+	prepareFn  func(ctx context.Context, req rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error)
+	prepareReq rtmodule.InstallRequest
+	prepareArc []string
 	installReq rtmodule.InstallRequest
 	installFn  func(ctx context.Context, req rtmodule.InstallRequest, prompter rtmodule.TrustPrompter) (rtmodule.InstallResult, error)
 	listRes    []rtmodule.ModuleInfo
@@ -46,6 +49,15 @@ func (f *fakeRTModuleService) Install(ctx context.Context, req rtmodule.InstallR
 		return f.installFn(ctx, req, f.prompter)
 	}
 	return rtmodule.InstallResult{}, errors.New("install not stubbed")
+}
+
+func (f *fakeRTModuleService) PrepareClusterInstall(ctx context.Context, req rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error) {
+	f.prepareReq = req
+	f.prepareArc = append([]string(nil), arches...)
+	if f.prepareFn != nil {
+		return f.prepareFn(ctx, req, arches)
+	}
+	return domain.ModuleSpec{}, errors.New("prepare cluster install not stubbed")
 }
 
 func (f *fakeRTModuleService) List() []rtmodule.ModuleInfo {
@@ -835,6 +847,255 @@ func TestCLI_ランタイムモジュールの異常系とフラグ検証と既�
 		code := appDefUID.Run(context.Background(), []string{"--config", cfgPath, "module", "trust", "remove", "acme-2026"})
 		if os.Geteuid() != 0 && code != 1 {
 			t.Errorf("default euid non-root code = %d, want 1", code)
+		}
+	})
+}
+
+func TestCLI_クラスターモードでのruntimeモジュール導入と削除と混在拒否(t *testing.T) {
+	fp1, err := domain.ParseFingerprint(testFP1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clusterOK := map[string]any{
+		"mode": "cluster",
+		"nodes": []any{
+			map[string]any{"name": "n1", "protocol": 35, "system": map[string]any{"arch": "amd64"}},
+			map[string]any{"name": "n2", "protocol": 35, "system": map[string]any{"arch": "arm64"}},
+		},
+	}
+
+	t.Run("クラスターに混在ノード(protocol<35)がいればGitHub取得前に拒否する", func(t *testing.T) {
+		env := &rtTestEnv{api: newFakeAPI(), svc: &fakeRTModuleService{}, uid: 0}
+		env.api.answers["GET /v1/cluster"] = map[string]any{
+			"mode": "cluster",
+			"nodes": []any{
+				map[string]any{"name": "n1", "protocol": 35, "system": map[string]any{"arch": "amd64"}},
+				map[string]any{"name": "n2", "protocol": 34, "system": map[string]any{"arch": "amd64"}},
+			},
+		}
+		prepared := false
+		env.svc.prepareFn = func(context.Context, rtmodule.InstallRequest, []string) (domain.ModuleSpec, error) {
+			prepared = true
+			return domain.ModuleSpec{}, nil
+		}
+
+		code, _, errOut := env.run(t, "module", "install", "github.com/acme/rt-ch@v0.1.0")
+		if code != 4 || !strings.Contains(errOut, "protocol") {
+			t.Errorf("mixed cluster: code=%d stderr=%q, want code 4 with protocol message", code, errOut)
+		}
+		if prepared {
+			t.Error("PrepareClusterInstall must not run when a node is < protocol 35")
+		}
+	})
+
+	t.Run("クラスターで全ノードprotocol>=35ならPrepareClusterInstallしPOST /v1/modules/runtimeを呼ぶ", func(t *testing.T) {
+		env := &rtTestEnv{api: newFakeAPI(), svc: &fakeRTModuleService{}, uid: 1000}
+		env.api.answers["GET /v1/cluster"] = clusterOK
+		spec := domain.ModuleSpec{
+			Name:           "rt-clickhouse",
+			Version:        "0.2.0",
+			Wanted:         true,
+			Kind:           domain.ModuleKindRuntime,
+			Source:         domain.SourceGitHub,
+			Repo:           "acme/rt-ch",
+			Tag:            "v0.2.0",
+			KeyID:          "acme-2026",
+			KeyFingerprint: fp1.String(),
+			PublicKey:      "ssh-ed25519 AAAA",
+			Assets: map[string]domain.ModuleAssetSpec{
+				"amd64": {Name: "a.tar.gz", URL: "https://example/a.tar.gz", SHA256: "00", Size: 1},
+				"arm64": {Name: "b.tar.gz", URL: "https://example/b.tar.gz", SHA256: "11", Size: 2},
+			},
+		}
+		env.svc.prepareFn = func(_ context.Context, req rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error) {
+			return spec, nil
+		}
+		env.api.answers["POST /v1/modules/runtime"] = spec
+
+		code, out, errOut := env.run(t, "module", "install", "github.com/acme/rt-ch@v0.2.0", "--upgrade", "--trust-key", testFP1)
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, errOut)
+		}
+		if len(env.svc.prepareArc) != 2 || env.svc.prepareArc[0] != "amd64" || env.svc.prepareArc[1] != "arm64" {
+			t.Errorf("arches = %v, want [amd64 arm64]", env.svc.prepareArc)
+		}
+		if !env.svc.prepareReq.Upgrade {
+			t.Errorf("Upgrade should propagate to PrepareClusterInstall")
+		}
+		if _, ok := env.api.bodies["POST /v1/modules/runtime"]; !ok {
+			t.Errorf("expected POST /v1/modules/runtime, got %v", env.api.requests)
+		}
+		if !strings.Contains(out, "rt-clickhouse") || !strings.Contains(out, "0.2.0") {
+			t.Errorf("stdout = %q", out)
+		}
+	})
+
+	t.Run("クラスターで--no-restartはusageエラー(2)になる", func(t *testing.T) {
+		env := &rtTestEnv{api: newFakeAPI(), svc: &fakeRTModuleService{}, uid: 0}
+		env.api.answers["GET /v1/cluster"] = clusterOK
+		code, _, _ := env.run(t, "module", "install", "github.com/acme/rt-ch@v0.2.0", "--no-restart")
+		if code != 2 {
+			t.Errorf("--no-restart in cluster code = %d, want 2", code)
+		}
+	})
+
+	t.Run("クラスター同期済みruntimeモジュールはremoveでローカルでなくDELETE /v1/modules/rt-<engine>を呼び使用中は終了コード4", func(t *testing.T) {
+		env := &rtTestEnv{api: newFakeAPI(), svc: &fakeRTModuleService{}, uid: 1000}
+		env.svc.listRes = []rtmodule.ModuleInfo{{Engine: "clickhouse", Version: "0.2.0", Status: "ok"}}
+		env.api.answers["GET /v1/modules"] = map[string]any{
+			"items": []any{
+				map[string]any{"name": "rt-clickhouse", "version": "0.2.0", "wanted": true, "kind": "runtime", "source": "github"},
+			},
+		}
+		env.api.answers["DELETE /v1/modules/rt-clickhouse"] = nil
+
+		code, out, errOut := env.run(t, "module", "remove", "clickhouse")
+		if code != 0 {
+			t.Fatalf("remove code=%d stderr=%q", code, errOut)
+		}
+		if env.svc.removeArgs.called {
+			t.Error("should remove via cluster API instead of local svc.Remove when synced in cluster")
+		}
+		if !strings.Contains(out, "rt-clickhouse") {
+			t.Errorf("stdout = %q", out)
+		}
+
+		// 409 in_use -> exit code 4
+		env.api.errors["DELETE /v1/modules/rt-clickhouse"] = &cli.APIError{Status: 409, Code: "in_use", Message: "engine in use"}
+		if code, _, _ := env.run(t, "module", "remove", "clickhouse"); code != 4 {
+			t.Errorf("in_use code = %d, want 4", code)
+		}
+		// cluster remove with --no-restart -> usage error (2)
+		if code, _, _ := env.run(t, "module", "remove", "rt-clickhouse", "--no-restart"); code != 2 {
+			t.Errorf("cluster remove --no-restart code = %d, want 2", code)
+		}
+		// apt module remove returning 409 -> exit code 4
+		env.api.answers["GET /v1/modules"] = map[string]any{"items": []any{}}
+		env.svc.listRes = nil
+		env.api.errors["DELETE /v1/modules/proxysql"] = &cli.APIError{Status: 409, Code: "conflict", Message: "busy"}
+		if code, _, _ := env.run(t, "module", "remove", "proxysql"); code != 4 {
+			t.Errorf("direct 409 delete code = %d, want 4", code)
+		}
+	})
+
+	t.Run("クラスター導入の最新タグ・不明アーキテクチャ・JSON出力・競合エラー・一覧エラー表示", func(t *testing.T) {
+		env := &rtTestEnv{api: newFakeAPI(), svc: &fakeRTModuleService{}, uid: 0}
+		env.api.answers["GET /v1/cluster"] = map[string]any{
+			"mode": "cluster",
+			"nodes": []any{
+				map[string]any{"name": "n1", "protocol": 35, "system": map[string]any{"arch": "unknown"}},
+			},
+		}
+		spec := domain.ModuleSpec{Name: "rt-clickhouse", Version: "0.2.0", Tag: "v0.2.0", Wanted: true, Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub}
+		env.svc.prepareFn = func(_ context.Context, _ rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error) {
+			if len(arches) != 1 || arches[0] == "" {
+				t.Errorf("fallback arches = %v", arches)
+			}
+			return spec, nil
+		}
+		env.api.answers["POST /v1/modules/runtime"] = spec
+
+		code, out, errOut := env.run(t, "-o", "json", "module", "install", "github.com/acme/rt-ch")
+		if code != 0 || !strings.Contains(out, `"rt-clickhouse"`) {
+			t.Fatalf("json cluster install: code=%d out=%q stderr=%q", code, out, errOut)
+		}
+
+		// POST 409 conflict -> code 4
+		env.api.errors["POST /v1/modules/runtime"] = &cli.APIError{Status: 409, Code: "conflict", Message: "already installed"}
+		if code, _, _ := env.run(t, "module", "install", "github.com/acme/rt-ch"); code != 4 {
+			t.Errorf("409 runtime install code = %d, want 4", code)
+		}
+
+		// PrepareClusterInstall error -> mapped
+		env.svc.prepareFn = func(context.Context, rtmodule.InstallRequest, []string) (domain.ModuleSpec, error) {
+			return domain.ModuleSpec{}, domain.ErrAlreadyInstalled
+		}
+		if code, _, _ := env.run(t, "module", "install", "github.com/acme/rt-ch"); code != 4 {
+			t.Errorf("prepare ErrAlreadyInstalled code = %d, want 4", code)
+		}
+
+		// module list with node problem and pending node
+		env.api.answers["GET /v1/modules"] = map[string]any{"items": []any{
+			map[string]any{
+				"name": "rt-clickhouse", "version": "0.2.0", "wanted": true, "kind": "runtime", "source": "github",
+				"nodes": []any{
+					map[string]any{"node": "n1", "loaded": "0.2.0", "current": true},
+					map[string]any{"node": "n2", "loaded": "", "current": false, "problem": "bad sig"},
+					map[string]any{"node": "n3", "loaded": "", "current": false},
+				},
+			},
+		}}
+		code, out, errOut = env.run(t, "module", "list")
+		if code != 0 || !strings.Contains(out, "n2(error: bad sig)") || !strings.Contains(out, "n3(pending)") {
+			t.Errorf("module list problem/pending: code=%d out=%q err=%q", code, out, errOut)
+		}
+	})
+
+	t.Run("--server 指定で App.Client が nil のときもクラスター導入・削除ができる", func(t *testing.T) {
+		api := newFakeAPI()
+		api.answers["GET /v1/cluster"] = map[string]any{
+			"mode": "cluster",
+			"nodes": []any{
+				map[string]any{"name": "n1", "protocol": 35, "system": map[string]any{"arch": "amd64"}},
+			},
+		}
+		spec := domain.ModuleSpec{
+			Name: "rt-clickhouse", Version: "0.2.0", Tag: "v0.2.0", Wanted: true,
+			Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub,
+		}
+		api.answers["POST /v1/modules/runtime"] = spec
+		api.answers["GET /v1/modules"] = map[string]any{"items": []any{spec}}
+		api.answers["DELETE /v1/modules/rt-clickhouse"] = map[string]any{}
+
+		svc := &fakeRTModuleService{
+			prepareFn: func(_ context.Context, _ rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error) {
+				return spec, nil
+			},
+		}
+		var out, errOut bytes.Buffer
+		app := cli.App{
+			Version:      "test",
+			Stdout:       &out,
+			Stderr:       &errOut,
+			Stdin:        strings.NewReader(""),
+			Getenv:       func(k string) string { if k == "DB_BRANCH_TOKEN" { return "tok" }; return "" },
+			EffectiveUID: func() int { return 0 },
+			RemoteClient: func(cli.RemoteOptions) (cli.Client, error) {
+				return api, nil
+			},
+			RuntimeModules: func(config.Config, rtmodule.TrustPrompter) cli.RuntimeModuleService { return svc },
+		}
+		if code := app.Run(context.Background(), []string{"--server", "https://cluster.example.com:7080", "module", "install", "github.com/acme/rt-ch@v0.2.0"}); code != 0 {
+			t.Fatalf("remote cluster install code=%d out=%q err=%q", code, out.String(), errOut.String())
+		}
+		if code := app.Run(context.Background(), []string{"--server", "https://cluster.example.com:7080", "module", "remove", "clickhouse"}); code != 0 {
+			t.Fatalf("remote cluster remove code=%d out=%q err=%q", code, out.String(), errOut.String())
+		}
+		if len(api.requests) == 0 || api.requests[len(api.requests)-1] != "DELETE /v1/modules/rt-clickhouse" {
+			t.Fatalf("requests = %v, want last DELETE /v1/modules/rt-clickhouse", api.requests)
+		}
+		// JSON output on cluster remove.
+		out.Reset()
+		errOut.Reset()
+		if code := app.Run(context.Background(), []string{"--server", "https://cluster.example.com:7080", "-o", "json", "module", "remove", "clickhouse"}); code != 0 {
+			t.Fatalf("remote cluster remove -o json code=%d out=%q err=%q", code, out.String(), errOut.String())
+		}
+		var rmOut map[string]any
+		if err := json.Unmarshal(out.Bytes(), &rmOut); err != nil || rmOut["name"] != "rt-clickhouse" || rmOut["wanted"] != false {
+			t.Fatalf("remove -o json = %q (err=%v)", out.String(), err)
+		}
+		// Remote transport must surface API errors rather than falling back to local install/remove.
+		api.errors["GET /v1/cluster"] = errors.New("connection refused")
+		errOut.Reset()
+		app.EffectiveUID = func() int { return 1000 } // if it fell back locally, requireRoot would fire instead
+		if code := app.Run(context.Background(), []string{"--server", "https://cluster.example.com:7080", "module", "install", "github.com/acme/rt-ch@v0.2.0"}); code == 0 || !strings.Contains(errOut.String(), "connection refused") {
+			t.Fatalf("remote cluster error should propagate without local fallback: code=%d err=%q", code, errOut.String())
+		}
+		api.errors["GET /v1/modules"] = errors.New("modules unreachable")
+		errOut.Reset()
+		if code := app.Run(context.Background(), []string{"--server", "https://cluster.example.com:7080", "module", "remove", "clickhouse"}); code == 0 || !strings.Contains(errOut.String(), "modules unreachable") {
+			t.Fatalf("remote module remove error should propagate: code=%d err=%q", code, errOut.String())
 		}
 	})
 }

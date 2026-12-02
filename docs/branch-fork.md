@@ -15,7 +15,7 @@
 | リソース上限・空き容量ガード（W-15、§4.1, §5） | メモリ予算（`Placement`）とポートのみ | `branch.max_ttl`（`checkTTL`）・`branch.max_per_user`（`checkBranchCount` → `429 quota_exceeded`）・プール残量 10% / 1GiB ガード（`checkPoolRoom` → `507 no_space`）・`refquota`（`applyQuota`）・エンジン別 ZFS プロパティ（`applyEngineProps`）・`Placement`（メモリ予算・`IDProblem`）をすべて適用 | GA 修正（W-15）に揃え、Fork が既存の容量・クォータ保護を迂回しないようにする |
 | 起動停止・復旧（W-13 / W-14、§4.5） | 単純な `ensureRunning` のみ | `Recover` の `BranchForking` 復旧で `startServerIfDown` → `releaseFreeze` → `putLoginRight`（失敗時は `stopBranchImmediate`、`ErrRecordRequired` 時は `markFailed`）を実行。`ForkBranch` 完了時の `saveBranch` 失敗時も `stopBranchImmediate` | GA 修正（W-13, W-14）の安全停止・権限維持・記録必須ブランチ保護に合わせる |
 | MySQL `CreateUser` とバイナリログ（§4.2, §4.6） | `createUser` に `ALTER USER` を追加する前提 | `mysql/server.go` の `createUser` は GA 修正で `ALTER USER`（8.4 非 LegacyAuth / 9.x は `caching_sha2_password`）対応済み。`child.Record == true` のフォーク時は `CloneHistoryResetter`（MySQL 8.4+ は `RESET BINARY LOGS AND GTIDS`、それ未満は `RESET MASTER`）で親由来の binlog / GTID をリセットする | 親の履歴が子の history モジュールへ混入するのを防ぐ |
-| 外部ランタイムと LiveFreeze（DECISIONS 8-b、§4.1, §5） | 組み込みエンジンのみ想定 | API 入口で `requireFeature(engine, "checkpoints")` を検査（非対応エンジンは `409 feature_not_supported`）。無停止ライブフォークは `withLiveFreeze` で囲み、`LiveFreeze` 宣言エンジンの静止点を保つ | 外部ランタイムモジュール（単一ノード Experimental）との整合性を保つ |
+| 外部ランタイムと LiveFreeze（DECISIONS 8-b、§4.1, §5） | 組み込みエンジンのみ想定 | API 入口で `requireFeature(engine, "checkpoints")` を検査（非対応エンジンは `409 feature_not_supported`）。無停止ライブフォークは `withLiveFreeze` で囲み、`LiveFreeze` 宣言エンジンの静止点を保つ | 外部ランタイムモジュールとの整合性を保つ |
 
 ## 1. 既存機能との区別と前提
 

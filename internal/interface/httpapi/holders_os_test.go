@@ -122,3 +122,27 @@ func TestMetrics_複製の遅れに別OSのノードと対象外のノードを�
 		t.Errorf("MySQL counts every node:\n%s", out)
 	}
 }
+
+func TestHolders_外部エンジンモジュール未ロードノードはskippedになりメトリクスにも数えない(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.status = httpapi.ClusterStatus{
+		Mode:   "cluster",
+		Leader: "n1",
+		Nodes: []httpapi.NodeStatus{
+			{Name: "n1", RuntimeModules: []string{"rt-clickhouse 0.2.0"}},
+			{Name: "n2", RuntimeModules: []string{"rt-clickhouse 0.2.0"}},
+			{Name: "n3"}, // does not have clickhouse
+		},
+	}
+	f.branches.bases["far"] = domain.Base{
+		Name: name("far"), Node: "n2", Runtime: domain.RuntimeRef{Engine: "clickhouse", Version: "24.8"},
+		Status: domain.BaseReady, Snapshots: []domain.BaseSnapshot{{Name: "s1"}},
+	}
+	got := holderStates(t, f)
+	if !strings.Contains(got, "n1=pulling") || !strings.Contains(got, "n2=held") || !strings.Contains(got, "n3=skipped") {
+		t.Errorf("holders = %s", got)
+	}
+	if _, out := scrape(t, f); !strings.Contains(out, `dbbranch_base_replicas_missing{base="far"} 1`) {
+		t.Errorf("only n1 should be missing replica:\n%s", out)
+	}
+}

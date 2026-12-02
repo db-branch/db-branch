@@ -71,3 +71,18 @@ func TestProtocolRuntimeArtifacts_プロトコル33が予約されている(t *t
 		t.Fatalf("ProtocolRuntimeArtifacts = %d, want 33", domain.ProtocolRuntimeArtifacts)
 	}
 }
+
+func TestRuntimeRef_UnmarshalTextは未登録エンジンでも構文が正しければデコードでき不正構文は拒否する(t *testing.T) {
+	var ref domain.RuntimeRef
+	if err := ref.UnmarshalText([]byte("unloadedengine@25.3.1")); err != nil {
+		t.Fatalf("UnmarshalText(unloadedengine@25.3.1) = %v, want nil", err)
+	}
+	if ref.Engine != "unloadedengine" || ref.Version != "25.3.1" {
+		t.Fatalf("decoded = %+v", ref)
+	}
+	for _, bad := range []string{"bad", "Bad@1.0", "unloaded@latest", "unloaded@1.0/../x"} {
+		if err := ref.UnmarshalText([]byte(bad)); !errors.Is(err, domain.ErrInvalidRuntime) {
+			t.Errorf("UnmarshalText(%q) = %v, want ErrInvalidRuntime", bad, err)
+		}
+	}
+}

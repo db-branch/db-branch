@@ -53,8 +53,10 @@ type clusterRuntime struct {
 	// checkpoints is whether this node's storage supports checkpoints, for the heartbeat.
 	checkpoints bool
 	// modules are the modules this agent runs, for the heartbeat.
-	modules   []string
-	modulesFn func() []string
+	modules          []string
+	modulesFn        func() []string
+	runtimeModules   []string
+	runtimeModulesFn func() []string
 	// moduleChanged is called when the recorded modules change. Optional.
 	moduleChanged func()
 	// problems returns this node's module problems for the heartbeat. Optional.
@@ -92,6 +94,19 @@ func (c *clusterRuntime) fetchArtifact(ctx context.Context, a domain.Artifact) (
 		return c.client.OpenExtensionArtifact(ctx, addr, a.Ref, a.Extension, a.Arch, a.Part)
 	}
 	return c.client.OpenArtifact(ctx, addr, a.Ref, a.Arch, a.Part)
+}
+
+// fetchModuleArtifact downloads a cluster-synced runtime module archive from
+// the leader so followers do not need outbound GitHub access.
+func (c *clusterRuntime) fetchModuleArtifact(ctx context.Context, name, version, arch string) (io.ReadCloser, error) {
+	if c.store.IsLeader() {
+		return nil, artifact.ErrUseURL
+	}
+	addr, err := c.leaderAddr()
+	if err != nil {
+		return nil, fmt.Errorf("fetch module %s %s from the leader: %w", name, version, err)
+	}
+	return c.client.OpenModuleArtifact(ctx, addr, name, version, arch)
 }
 
 func (c *clusterRuntime) resolveArtifact(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
@@ -246,7 +261,7 @@ func (c *clusterRuntime) Status(ctx context.Context) (httpapi.ClusterStatus, err
 	for _, n := range nodes {
 		st.Nodes = append(st.Nodes, httpapi.NodeStatus{
 			Name: n.Name, Host: n.Host, Address: n.Address, Version: n.Version, Leader: n.Name == leader, Voter: voters[n.Name],
-			Down: n.Down(now, NodeDownAfter), LastSeen: n.LastSeen, PoolSize: n.PoolSize, PoolFree: n.PoolFree, Runtimes: n.Runtimes, Extensions: n.Extensions, Modules: n.Modules, Metrics: n.Metrics, ModuleProblems: n.ModuleProblems, ArcMaxMB: n.ArcMaxMB, ArcProblem: n.ArcProblem, System: n.System, ServiceIDs: n.ServiceIDs, IDProblem: n.IDProblem,
+			Down: n.Down(now, NodeDownAfter), LastSeen: n.LastSeen, PoolSize: n.PoolSize, PoolFree: n.PoolFree, Runtimes: n.Runtimes, Extensions: n.Extensions, Modules: n.Modules, RuntimeModules: n.RuntimeModules, Metrics: n.Metrics, ModuleProblems: n.ModuleProblems, ArcMaxMB: n.ArcMaxMB, ArcProblem: n.ArcProblem, System: n.System, ServiceIDs: n.ServiceIDs, IDProblem: n.IDProblem,
 			Protocol: max(n.Protocol, 1),
 		})
 	}

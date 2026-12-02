@@ -75,7 +75,7 @@ func (s *Service) placeRecreate(ctx context.Context, name domain.Name, want stri
 	if err != nil {
 		return "", err
 	}
-	p := domain.Placement{Want: want, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
+	p := domain.Placement{Want: want, Engine: base.Runtime.Engine, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
 	if p.Nodes, err = s.nodes(ctx); err != nil {
 		return "", err
 	}
@@ -143,12 +143,16 @@ func (s *Service) claimLost(ctx context.Context, name domain.Name) (domain.Branc
 	if _, err := s.placeRecreate(ctx, name, s.Node); err != nil {
 		return br, err
 	}
+	// The branch is built again from its base snapshot, so it runs the base's runtime.
+	rt, legacy := s.runtimeOf(ctx, br, ""), false
+	if _, err := s.server(rt); err != nil {
+		return br, err
+	}
 	port, err := s.allocatePort(ctx)
 	if err != nil {
 		return br, err
 	}
-	// The branch is built again from its base snapshot, so it runs the base's runtime.
-	br.Runtime, br.LegacyAuth = s.runtimeOf(ctx, br, ""), false
+	br.Runtime, br.LegacyAuth = rt, legacy
 	br.Node, br.Port, br.Status, br.Error, br.ResetAt, br.LostFrom = s.Node, port, domain.BranchProvisioning, "", nil, ""
 	return br, s.Store.PutBranch(ctx, br)
 }

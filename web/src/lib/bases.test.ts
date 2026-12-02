@@ -67,4 +67,18 @@ describe("skippedReasons", () => {
     ).toEqual({ c: "other OS: ubuntu-26.04", d: "" });
     expect(skippedReasons(undefined)).toEqual({});
   });
+
+  it("外部エンジンも名前・display_name・エンジン絞り込みに一致する", () => {
+    const ch = c("analytics", "clickhouse@24.8.1", "OLAP warehouse");
+    const caps = {
+      version: "0.4.6",
+      node: "n1",
+      modules: [],
+      pages: [],
+      engines: { clickhouse: { display_name: "ClickHouse", features: { query: true } } },
+    };
+    expect(matches(ch, "clickhouse", "all", caps)).toBe(true);
+    expect(matches(ch, "24.8", "clickhouse", caps)).toBe(true);
+    expect(matches(ch, "", "mysql", caps)).toBe(false);
+  });
 });

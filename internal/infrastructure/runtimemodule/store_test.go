@@ -313,12 +313,12 @@ func TestModuleStore_GetとListとRemoveで導入済みモジュールを操作�
 	}
 
 	// Remove refuses invalid names, dot names, built-in engines, missing engines, and symlinks.
-	for _, bad := range []string{"", ".staging-tmp", ".lock", "../evil", "mysql", "postgres"} {
+	for _, bad := range []string{"", ".staging-tmp", ".lock", "../evil", "mysql", "mariadb", "postgres"} {
 		if err := env.store.Remove(bad); !errors.Is(err, domain.ErrInvalidModule) {
 			t.Errorf("Remove(%q) = %v, want ErrInvalidModule", bad, err)
 		}
 	}
-	if err := env.store.Remove("mariadb"); !errors.Is(err, domain.ErrNotFound) {
+	if err := env.store.Remove("mongodb"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Remove(missing) = %v, want ErrNotFound", err)
 	}
 	if err := os.Symlink(filepath.Join(env.root, "clickhouse"), filepath.Join(env.root, "duckdb")); err != nil {
@@ -383,16 +383,16 @@ func TestModuleStore_フォールバック失敗時のロールバックと各�
 	}
 
 	// Fresh Commit race where Rename returns os.ErrExist maps to ErrAlreadyInstalled.
-	mod3 := env.stageVersion(t, "mariadb", "0.1.0")
+	mod3 := env.stageVersion(t, "mongodb", "0.1.0")
 	defer mod3.Cleanup()
 	stRace := env.store
 	stRace.Rename = func(a, b string) error { return os.ErrExist }
-	if err := stRace.Commit(mod3.StageDir, "mariadb", false); !errors.Is(err, domain.ErrAlreadyInstalled) {
+	if err := stRace.Commit(mod3.StageDir, "mongodb", false); !errors.Is(err, domain.ErrAlreadyInstalled) {
 		t.Errorf("Commit rename ErrExist = %v, want ErrAlreadyInstalled", err)
 	}
 	stOtherRenameErr := env.store
 	stOtherRenameErr.Rename = func(a, b string) error { return errors.New("io error") }
-	if err := stOtherRenameErr.Commit(mod3.StageDir, "mariadb", false); err == nil {
+	if err := stOtherRenameErr.Commit(mod3.StageDir, "mongodb", false); err == nil {
 		t.Errorf("Commit rename io error succeeded")
 	}
 
@@ -400,7 +400,7 @@ func TestModuleStore_フォールバック失敗時のロールバックと各�
 	if err := os.Chmod(mod3.StageDir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.store.Commit(mod3.StageDir, "mariadb", false); !errors.Is(err, runtimemodule.ErrUntrusted) {
+	if err := env.store.Commit(mod3.StageDir, "mongodb", false); !errors.Is(err, runtimemodule.ErrUntrusted) {
 		t.Errorf("Commit 0777 stage = %v, want ErrUntrusted", err)
 	}
 
@@ -428,7 +428,7 @@ func TestModuleStore_フォールバック失敗時のロールバックと各�
 	if _, err := env.store.Lock(context.Background()); !errors.Is(err, runtimemodule.ErrUntrusted) {
 		t.Errorf("Lock 0777 root = %v, want ErrUntrusted", err)
 	}
-	if err := env.store.Commit(mod3.StageDir, "mariadb", false); !errors.Is(err, runtimemodule.ErrUntrusted) {
+	if err := env.store.Commit(mod3.StageDir, "mongodb", false); !errors.Is(err, runtimemodule.ErrUntrusted) {
 		t.Errorf("Commit 0777 root = %v, want ErrUntrusted", err)
 	}
 	if err := env.store.Remove("clickhouse"); !errors.Is(err, runtimemodule.ErrUntrusted) {

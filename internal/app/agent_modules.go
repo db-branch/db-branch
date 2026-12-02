@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/infrastructure/apt"
+	"github.com/db-branch/db-branch/internal/infrastructure/artifact"
 	"github.com/db-branch/db-branch/internal/infrastructure/backupdir"
 	"github.com/db-branch/db-branch/internal/infrastructure/clusterpki"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
@@ -114,8 +117,9 @@ func positiveDuration(v string) error {
 // this node in line with them. It returns a function to call when the
 // recorded modules change.
 func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranch.Service, srv *httpapi.Server,
-	mods []*plugin.Loaded, moduleSettings map[string][]ext.Setting, loadedNames, loadedRuntimes []string, nodes func() int,
-	problems *moduleProblems, arc *arcNode, rolled func(context.Context) map[string]string, rolling func(context.Context) bool, leading func() bool, log *slog.Logger) func() {
+	mods []*plugin.Loaded, moduleSettings map[string][]ext.Setting, loadedNames []string, loadedRuntimes map[string]string, nodes func() int,
+	problems *moduleProblems, arc *arcNode, rolled func(context.Context) map[string]string, rolling func(context.Context) bool, leading func() bool, log *slog.Logger,
+	fetchModuleArt func(context.Context, string, string, string) (io.ReadCloser, error)) func() {
 	checkNotifyURL := func(v string) error {
 		return notifier.ValidateURL(v, cfg.Notify.AllowPrivateIPs)
 	}
@@ -329,11 +333,23 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if !ok {
 		return func() {}
 	}
+	modCache := artifact.Cache{
+		Dir:    filepath.Join(cfg.DataDir, "module-artifacts"),
+		Client: artifact.NewPublicOnlyClient(),
+	}
+	if fetchModuleArt != nil {
+		modCache.Fetch = func(ctx context.Context, a domain.Artifact) (io.ReadCloser, error) {
+			return fetchModuleArt(ctx, domain.RuntimeModuleName(string(a.Ref.Engine)), a.Ref.Version, a.Arch)
+		}
+	}
 	mgr := &module.Service{
-		Store:    store,
-		Packages: apt.Packages{Run: execx.Runner{}},
-		Rolled:   rolled,
-		Busy:     rolling,
+		Store:       store,
+		Packages:    apt.Packages{Run: execx.Runner{}},
+		RuntimeSync: newClusterRuntimeModuleSync(cfg, storeUsageChecker{store: svc.Store}),
+		Artifacts:   modCache,
+		Usage:       storeUsageChecker{store: svc.Store},
+		Rolled:      rolled,
+		Busy:        rolling,
 		Listed: func(ctx context.Context) string {
 			if v, err := set.Values(ctx, settings.CoreScope); err == nil {
 				return v[domain.ModulesListedSetting]
@@ -378,15 +394,18 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			}
 		}
 		pending := domain.PendingModules(specs, active)
-		for _, engine := range domain.PendingRuntimeModules(specs, loadedRuntimes) {
+		for _, engine := range domain.PendingRuntimeModulesVersioned(specs, loadedRuntimes) {
 			pending = append(pending, domain.RuntimeModuleName(engine))
 		}
 		return pending
 	}
 	kick := make(chan struct{}, 1)
 	syncer := &moduleSyncer{
-		adopt:         mgr.Adopt,
-		sync:          mgr.SyncReport,
+		adopt: mgr.Adopt,
+		sync:  mgr.SyncReport,
+		restartAgent: func(ctx context.Context) error {
+			return exec.CommandContext(ctx, "systemctl", "restart", "--no-block", "db-branch.service").Run()
+		},
 		problems:      problems,
 		node:          srv.Node,
 		bus:           srv.Bus,
@@ -416,6 +435,7 @@ const (
 type moduleSyncer struct {
 	adopt         func(context.Context) error
 	sync          func(context.Context) (module.SyncResult, error)
+	restartAgent  func(context.Context) error
 	problems      *moduleProblems
 	node          string
 	bus           *operation.Bus
@@ -428,6 +448,7 @@ type moduleSyncer struct {
 	after         func(time.Duration) <-chan time.Time
 
 	adopted         bool
+	pendingRestart  bool
 	backoffFailures int
 	moduleFailures  map[string]int
 	aheadWarned     map[string]string
@@ -512,7 +533,21 @@ func (r *moduleSyncer) step(ctx context.Context) time.Duration {
 		}
 	}
 
-	if err == nil {
+	if res.RuntimeChanged {
+		r.pendingRestart = true
+	}
+	var restartErr error
+	if r.pendingRestart && r.restartAgent != nil {
+		r.log.Info("runtime modules changed; scheduling agent restart to load them")
+		if rErr := r.restartAgent(ctx); rErr != nil {
+			restartErr = rErr
+			r.log.Warn("scheduling agent restart after runtime module sync", "err", rErr)
+		} else {
+			r.pendingRestart = false
+		}
+	}
+
+	if err == nil && restartErr == nil {
 		if r.backoffFailures > 0 || len(r.moduleFailures) > 0 {
 			r.log.Info("module sync recovered", "after_failures", r.backoffFailures)
 		}
@@ -520,10 +555,13 @@ func (r *moduleSyncer) step(ctx context.Context) time.Duration {
 		r.moduleFailures = nil
 		r.failReported = nil
 		r.problems.clearSyncExcept(keepProblems)
-		if res.Changed {
+		if res.Changed && !res.RuntimeChanged {
 			r.log.Info("modules changed; the agent restarts to load them")
 		}
 		return r.baseDelay
+	}
+	if err == nil {
+		err = fmt.Errorf("restart agent after runtime module sync: %w", restartErr)
 	}
 
 	r.backoffFailures++

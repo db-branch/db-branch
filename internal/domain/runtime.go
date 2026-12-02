@@ -135,13 +135,15 @@ func (r RuntimeRef) MarshalText() ([]byte, error) {
 	return []byte(r.String()), nil
 }
 
-// UnmarshalText validates the reference while decoding. An empty string is the unset RuntimeRef.
+// UnmarshalText validates the reference syntax while decoding so stored state
+// can be decoded even on nodes where an external runtime module is not loaded
+// yet. If the engine is already registered, its custom VersionPattern is checked.
 func (r *RuntimeRef) UnmarshalText(b []byte) error {
 	if len(b) == 0 {
 		*r = RuntimeRef{}
 		return nil
 	}
-	parsed, err := ParseRuntimeRef(string(b))
+	parsed, err := DefaultRuntimes.ParseStored(string(b))
 	if err != nil {
 		return err
 	}

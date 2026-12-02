@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/tabwriter"
 
@@ -27,6 +28,7 @@ const (
 // *rtmodule.Service satisfies this interface.
 type RuntimeModuleService interface {
 	Install(ctx context.Context, req rtmodule.InstallRequest) (rtmodule.InstallResult, error)
+	PrepareClusterInstall(ctx context.Context, req rtmodule.InstallRequest, arches []string) (domain.ModuleSpec, error)
 	List() []rtmodule.ModuleInfo
 	Remove(ctx context.Context, engine string, noRestart bool) (rtmodule.RemoveResult, error)
 	TrustAdd(keyID string, pubRaw []byte, expected domain.Fingerprint) (rtmodule.TrustKey, error)
@@ -155,6 +157,104 @@ type rtInstallJSON struct {
 	Warnings        []string `json:"warnings,omitempty"`
 }
 
+type clusterRuntimeNode struct {
+	Name     string `json:"name"`
+	Protocol int    `json:"protocol"`
+	System   struct {
+		Arch string `json:"arch"`
+	} `json:"system"`
+}
+
+func (a *App) clusterRuntimeNodes(ctx context.Context) ([]clusterRuntimeNode, bool, Client, error) {
+	if a.Client == nil && !a.useRemoteTransport() {
+		return nil, false, nil, nil
+	}
+	c, err := a.client()
+	if err != nil {
+		if a.useRemoteTransport() {
+			return nil, false, nil, err
+		}
+		return nil, false, nil, nil
+	}
+	var st struct {
+		Mode  string               `json:"mode"`
+		Nodes []clusterRuntimeNode `json:"nodes"`
+	}
+	if err := c.Do(ctx, "GET", "/v1/cluster", nil, &st); err != nil {
+		if a.useRemoteTransport() {
+			return nil, false, nil, err
+		}
+		return nil, false, nil, nil
+	}
+	if st.Mode != "cluster" {
+		if a.useRemoteTransport() {
+			return nil, false, nil, exitError(exitCodeUsage, fmt.Errorf("remote server is in %s mode; runtime module cluster sync requires cluster mode", st.Mode))
+		}
+		return nil, false, nil, nil
+	}
+	return st.Nodes, true, c, nil
+}
+
+func collectNodeArches(nodes []clusterRuntimeNode) []string {
+	seen := map[string]bool{}
+	var arches []string
+	for _, n := range nodes {
+		if n.System.Arch == "" || n.System.Arch == "unknown" || seen[n.System.Arch] {
+			continue
+		}
+		seen[n.System.Arch] = true
+		arches = append(arches, n.System.Arch)
+	}
+	if len(arches) == 0 {
+		arches = []string{runtime.GOARCH}
+	}
+	return arches
+}
+
+func (a *App) runClusterRuntimeModuleInstall(ctx context.Context, c Client, nodes []clusterRuntimeNode, ref domain.GitHubRef, trustKey domain.Fingerprint, upgrade bool) error {
+	for _, n := range nodes {
+		if n.Protocol < domain.ProtocolRuntimeModuleCluster {
+			return exitError(exitCodeConflict, fmt.Errorf(
+				"cannot install external runtime module cluster-wide: node %s speaks protocol %d (need %d); upgrade every cluster node first",
+				n.Name, n.Protocol, domain.ProtocolRuntimeModuleCluster,
+			))
+		}
+	}
+	svc, err := a.rtService(cliTrustPrompter{app: a})
+	if err != nil {
+		return err
+	}
+	if a.output != "json" {
+		if ref.Tag != "" {
+			fmt.Fprintf(a.Stdout, "Fetching release %s from github.com/%s/%s for cluster sync ...\n", ref.Tag, ref.Owner, ref.Repo)
+		} else {
+			fmt.Fprintf(a.Stdout, "Fetching latest release from github.com/%s/%s for cluster sync ...\n", ref.Owner, ref.Repo)
+		}
+	}
+	spec, err := svc.PrepareClusterInstall(ctx, rtmodule.InstallRequest{
+		Ref:      ref,
+		Upgrade:  upgrade,
+		TrustKey: trustKey,
+	}, collectNodeArches(nodes))
+	if err != nil {
+		return mapRuntimeModuleError(err)
+	}
+	var saved domain.ModuleSpec
+	if err := c.Do(ctx, "POST", "/v1/modules/runtime", map[string]any{"spec": spec, "upgrade": upgrade}, &saved); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 409 {
+			return exitError(exitCodeConflict, err)
+		}
+		return err
+	}
+	if a.output == "json" {
+		return a.printJSON(saved)
+	}
+	fmt.Fprintf(a.Stdout, "module %s %s (%s): verified signature and scheduled cluster-wide install on %d nodes; see `db-branch module list`\n",
+		saved.Name, saved.Version, saved.Tag, len(nodes))
+	return nil
+}
+
 func (a *App) runRuntimeModuleInstall(ctx context.Context, target, trustKeyStr string, upgrade, noRestart bool) error {
 	ref, err := domain.ParseGitHubRef(target)
 	if err != nil {
@@ -166,6 +266,16 @@ func (a *App) runRuntimeModuleInstall(ctx context.Context, target, trustKeyStr s
 		if err != nil {
 			return exitError(exitCodeUsage, err)
 		}
+	}
+	nodes, isCluster, c, err := a.clusterRuntimeNodes(ctx)
+	if err != nil {
+		return err
+	}
+	if isCluster {
+		if noRestart {
+			return exitError(exitCodeUsage, errors.New("--no-restart is not supported for cluster-wide installs"))
+		}
+		return a.runClusterRuntimeModuleInstall(ctx, c, nodes, ref, trustKey, upgrade)
 	}
 	if err := a.requireRoot("module install"); err != nil {
 		return err
@@ -244,7 +354,7 @@ func (a *App) runRuntimeModuleInstall(ctx context.Context, target, trustKeyStr s
 	if res.KeyFingerprint.String() != "" {
 		cmdHint += " --trust-key " + res.KeyFingerprint.String()
 	}
-	fmt.Fprintf(a.Stdout, "\nNote: This %s the module on this node only.\nIn a cluster, run the same command with an explicit tag on every node:\n  %s\n", action, cmdHint)
+	fmt.Fprintf(a.Stdout, "\nNote: This %s the module on this standalone node.\nPinned command:\n  %s\n", action, cmdHint)
 	return nil
 }
 

@@ -120,7 +120,7 @@ db-branch runtime remove mysql@8.0.40        # 参照するベースがあれば
 | MySQL | 公式の Linux Generic tarball（glibc 版） | 公式の GPG 署名と MD5/SHA |
 | MariaDB | 公式の Linux systemd generic tarball（`downloads.mariadb.org` / `archive.mariadb.org`、`x86_64` のみ） | MariaDB Release Signing Key（`.asc` 分離署名）と SHA-256 |
 | PostgreSQL | PGDG の apt リポジトリ（`apt.postgresql.org`、旧マイナー版は `apt-archive.postgresql.org`）の .deb を取得し、システムには入れずに展開する | リポジトリの GPG 署名 |
-| 共通 | ミラー URL（エアギャップ環境向け）。外部 DB エンジン（Experimental・単一ノード限定）は `db-branch module install github.com/...`（[runtime-module-install.md](runtime-module-install.md)） | Ed25519 / GPG 署名または SHA-256 |
+| 共通 | ミラー URL（エアギャップ環境向け）。外部 DB エンジンは `db-branch module install github.com/...` でクラスター同期導入可能（[runtime-module-install.md](runtime-module-install.md)） | Ed25519 / GPG 署名または SHA-256 |
 
 PostgreSQL には公式の汎用バイナリ tarball がないため、PGDG の .deb を展開して使う。こうするとマイナーバージョンまで固定できる。
 
@@ -558,5 +558,5 @@ db-branch branch dsn <name>        # 接続文字列を表示
 - **ブランチ DB サーバー通信の TLS**: 1.0 ではプライベートネットワークまたはプロキシ経由の利用を前提とし、DB サーバー直結の TLS 対応は GA 後（1.1 以降）に実施予定
 - **バックアップの保存時暗号化**: 1.0 では `root` 限定ディレクトリ権限および保管先ストレージ側の暗号化を前提とし、暗号化機能は GA 後に実施予定
 - **PostgreSQL メジャーアップグレード（`pg_upgrade`）**: 1.0 では同一メジャー内のマイナー更新まで対応（メジャー移行は GA 後）
-- **外部ランタイムモジュール**: 1.0 では Experimental（単一ノード限定）として提供し、クラスタ公式対応および Web コンソール統合は GA 後
+- **外部ランタイムモジュール**: 単一ノード・クラスター双方（Raft Protocol `35`、リーダー配布、Capability 駆動 UI）に対応済み
 - **`base mask`**: マスカー分離に伴い 1.0 では公開 UI/API/CLI から一時非露出とし、マスカー導入時も含めベース作成前マスキングを推奨

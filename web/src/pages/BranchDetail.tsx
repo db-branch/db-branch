@@ -9,7 +9,7 @@ import { BranchHistory } from "../components/branchhistory";
 import { SqlRunner } from "../components/sqlrunner";
 import { engineLabel } from "../lib/format";
 import { hasHistoryModule } from "../lib/history";
-import { useCapabilities } from "../lib/caps";
+import { engineHasFeature, useCapabilities } from "../lib/caps";
 import { Empty, ErrorLine, Dialog } from "../components/ui";
 import { GoContext } from "../lib/gocontext";
 import { showCheckpoints } from "../lib/checkpoints";
@@ -73,18 +73,60 @@ export function BranchDetail({ name }: { name: string }) {
     );
   }
   const ready = b.status === "ready";
+  const engine = engineLabel(b.runtime).engine;
+  const cpFeature = engineHasFeature(caps, engine, "checkpoints");
+  const queryFeature = engineHasFeature(caps, engine, "query");
+  const upgradeFeature = engineHasFeature(caps, engine, "upgrade");
   const sections: BranchSection[] = [];
   if (ready && can("branch.connect")) sections.push({ id: "connect", title: t("Connect"), body: <ConnectPanel branch={b.name} proxy={b.proxy} /> });
-  if (["ready", "restoring"].includes(b.status) && showCheckpoints(b, can)) {
+  if (["ready", "restoring"].includes(b.status)) {
+    if (cpFeature === false && ["branch.checkpoint", "branch.restore", "branch.checkpoint.delete", "branch.checkpoint_delete"].some(can)) {
+      sections.push({
+        id: "checkpoints",
+        title: "Checkpoints",
+        body: (
+          <p className="muted small">
+            {t("Not supported for this engine")}: {t("Checkpoints are not supported for this engine.")}
+          </p>
+        ),
+      });
+    } else if (showCheckpoints(b, can)) {
+      sections.push({
+        id: "checkpoints",
+        title: "Checkpoints",
+        body: <CheckpointPanel branch={b} ready={ready} allow={can} hideTitle onFork={can("branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
+      });
+    }
+  }
+  if (ready && can("branch.query")) {
     sections.push({
-      id: "checkpoints",
-      title: "Checkpoints",
-      body: <CheckpointPanel branch={b} ready={ready} allow={can} hideTitle onFork={can("branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
+      id: "sql",
+      title: "SQL",
+      body:
+        queryFeature === false ? (
+          <p className="muted small">
+            {t("Not supported for this engine")}: {t("Interactive SQL queries are not supported for this engine.")}
+          </p>
+        ) : (
+          <SqlRunner name={b.name} engine={engine} />
+        ),
     });
   }
-  if (ready && can("branch.query")) sections.push({ id: "sql", title: "SQL", body: <SqlRunner name={b.name} engine={engineLabel(b.runtime).engine} /> });
   if (b.record && hasHistoryModule(caps) && can("ext.history.read")) sections.push({ id: "history", title: t("Transactions"), body: <BranchHistory name={b.name} /> });
-  if (ready && can("branch.upgrade")) sections.push({ id: "upgrade", title: t("Upgrade"), body: <UpgradePanel branch={b} ready={ready} allow={can} onChange={() => undefined} /> });
+  if (ready && can("branch.upgrade")) {
+    sections.push({
+      id: "upgrade",
+      title: t("Upgrade"),
+      body:
+        upgradeFeature === false ? (
+          <p className="muted small">
+            {t("Not supported for this engine")}: {t("In-place upgrades are not supported for this engine.")}
+          </p>
+        ) : (
+          <UpgradePanel branch={b} ready={ready} allow={can} onChange={() => undefined} />
+        ),
+    });
+  }
   const resetHandlers = createResetHandlers(b.name, setResetting, run);
   const max = Math.max(1, ...branches.map((x) => x.storage?.referenced ?? 0));
   return (

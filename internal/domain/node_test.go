@@ -29,3 +29,34 @@ func TestClusterProtocol_全ノードが話せる一番低い版(t *testing.T) {
 		t.Errorf("a node from before protocols: %d", got)
 	}
 }
+
+func TestNode_RuntimeModulesでロード済みランタイムエンジンとバージョンを判定できる(t *testing.T) {
+	n := domain.Node{
+		Name:           "n1",
+		RuntimeModules: []string{"rt-clickhouse 0.2.0", "rt-broken"},
+	}
+	if !n.HasRuntimeModule("clickhouse") {
+		t.Error("expected clickhouse runtime module to be reported as loaded")
+	}
+	if got := n.RuntimeModuleVersion("clickhouse"); got != "0.2.0" {
+		t.Errorf("RuntimeModuleVersion(clickhouse) = %q, want 0.2.0", got)
+	}
+	if n.HasRuntimeModule("mongodb") {
+		t.Error("mongodb is not loaded")
+	}
+	if !n.HasRuntimeModule(domain.MySQL) || !n.HasRuntimeModule(domain.MariaDB) || !n.HasRuntimeModule(domain.Postgres) {
+		t.Error("built-in engines must always be hosted by every node")
+	}
+	// Pre-protocol-35 (0.4.5 proto 33 / PG-EXT proto 34) nodes do not report RuntimeModules,
+	// so mixed-cluster APT/local runtime modules must still consider them eligible.
+	for _, proto := range []int{domain.ProtocolRuntimeArtifacts, domain.ProtocolRuntimeExtensions} {
+		old := domain.Node{Name: "old", Protocol: proto}
+		if !old.HasRuntimeModule("clickhouse") {
+			t.Errorf("protocol %d node should not be rejected for missing unreported RuntimeModules", proto)
+		}
+	}
+	newNoMod := domain.Node{Name: "new", Protocol: domain.ProtocolRuntimeModuleCluster}
+	if newNoMod.HasRuntimeModule("clickhouse") {
+		t.Error("protocol 35 node without runtime module loaded must return false")
+	}
+}

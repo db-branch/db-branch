@@ -77,6 +77,13 @@ func (s *Service) Replicate(ctx context.Context) error {
 		if !ok || !b.Wants(s.Node) {
 			continue
 		}
+		// External runtime modules are only usable on nodes that loaded them
+		// (their ZFSProps and providers live inside the loaded runtime module).
+		if !domain.IsBuiltinEngine(b.Runtime.Engine) {
+			if _, err := s.server(b.Runtime); err != nil {
+				continue
+			}
+		}
 		// A PostgreSQL copy is useless where branches may not run (and the
 		// stream would only cost bandwidth): see originDistro.
 		if !domain.SameDistro(s.originDistro(b, latest, nodes), s.Distro) {

@@ -126,6 +126,7 @@ def Endpoint.toString : Endpoint → String
   | .licenseRenew           => "license_renew"
   | .moduleRead             => "module_read"
   | .moduleInstall          => "module_install"
+  | .moduleRuntimeInstall   => "module_runtime_install"
   | .moduleRemove           => "module_remove"
   | .moduleForget           => "module_forget"
   | .updateRead             => "update_read"
@@ -189,7 +190,7 @@ def allEndpoints : List Endpoint :=
   , .accountTokenRead, .accountTokenCreate, .accountTokenDelete, .mcpUse
   , .settingRead, .settingWrite
   , .licenseRead, .licenseVerify, .licenseWrite, .licenseRenewalRead, .licenseRenew
-  , .moduleRead, .moduleInstall, .moduleRemove, .moduleForget
+  , .moduleRead, .moduleInstall, .moduleRuntimeInstall, .moduleRemove, .moduleForget
   , .updateRead, .updateCheck, .updateApply, .updateCancel
   , .runtimeRead, .runtimeAvailable, .runtimeInstall, .runtimeRemove
   , .runtimeExtAvailable, .runtimeExtRead, .runtimeExtInstall, .runtimeExtRemove

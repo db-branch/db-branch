@@ -1721,29 +1721,215 @@ func TestInstall_ポートや一時ファイルやデフォルト設定の異常
 	})
 }
 
-func TestInstall_クラスター構成のノードでは単一ノード限定の実験的機能である警告を返す(t *testing.T) {
-	for _, clustered := range []bool{true, false} {
-		h := newTestHarness(t)
-		kp := newTestKeyPair(t, "acme-2026")
-		if _, err := h.keys.Add(kp.keyID, kp.pub); err != nil {
-			t.Fatal(err)
-		}
-		h.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
-		h.svc.Clustered = func() bool { return clustered }
-		ref, _ := domain.ParseGitHubRef("github.com/acme/db-branch-rt-clickhouse@v0.2.0")
+func TestInstall_クラスターでも実験的単一ノード限定の警告を返さない(t *testing.T) {
+	h := newTestHarness(t)
+	kp := newTestKeyPair(t, "acme-2026")
+	if _, err := h.keys.Add(kp.keyID, kp.pub); err != nil {
+		t.Fatal(err)
+	}
+	h.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
+	ref, _ := domain.ParseGitHubRef("github.com/acme/db-branch-rt-clickhouse@v0.2.0")
 
-		res, err := h.svc.Install(context.Background(), rtmodule.InstallRequest{Ref: ref})
-		if err != nil {
-			t.Fatalf("Install failed: %v", err)
-		}
-		found := false
-		for _, w := range res.Warnings {
-			if strings.Contains(w, rtmodule.ClusterWarning) {
-				found = true
-			}
-		}
-		if found != clustered {
-			t.Errorf("clustered=%v: warning present=%v, warnings=%v", clustered, found, res.Warnings)
-		}
+	res, err := h.svc.Install(context.Background(), rtmodule.InstallRequest{Ref: ref})
+	if err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", res.Warnings)
+	}
+}
+
+type stagingKeyCheckVerifier struct {
+	rtmodule.Verifier
+	keys  rtmodule.KeyStore
+	keyID string
+	seen  *bool
+}
+
+func (v stagingKeyCheckVerifier) VerifyStaging(stageDir, engine string) (rtmodule.VerifiedModule, error) {
+	if _, err := v.keys.Get(v.keyID); err == nil {
+		*v.seen = true
+	}
+	return v.Verifier.VerifyStaging(stageDir, engine)
+}
+
+func TestPrepareClusterInstall_クラスターの全アーキテクチャ分の署名検証済みアセットと鍵情報を返す(t *testing.T) {
+	h := newTestHarness(t)
+	kp := newTestKeyPair(t, "acme-2026")
+	h.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, true)
+	ref, _ := domain.ParseGitHubRef("github.com/acme/db-branch-rt-clickhouse@v0.2.0")
+
+	spec, err := h.svc.PrepareClusterInstall(context.Background(), rtmodule.InstallRequest{
+		Ref:      ref,
+		TrustKey: kp.fp,
+	}, []string{"amd64", "arm64"})
+	if err != nil {
+		t.Fatalf("PrepareClusterInstall failed: %v", err)
+	}
+	if spec.Name != "rt-clickhouse" || spec.Version != "0.2.0" || spec.Source != domain.SourceGitHub || spec.KeyID != "acme-2026" || spec.KeyFingerprint != kp.fp.String() {
+		t.Fatalf("unexpected spec: %+v", spec)
+	}
+	if len(spec.Assets) != 2 || spec.Assets["amd64"].SHA256 == "" || spec.Assets["arm64"].SHA256 == "" {
+		t.Fatalf("expected amd64 and arm64 assets: %+v", spec.Assets)
+	}
+	if _, err := h.keys.Get(kp.keyID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("PrepareClusterInstall must clean up temporary key after returning, got %v", err)
+	}
+	// VerifyStaging must see the approved key in s.Keys during PrepareClusterInstall,
+	// mirroring real runtimemodule.Loader.VerifyDir reading trusted-keys on disk.
+	var keyPresentDuringVerify bool
+	origVerifier := h.verifier.verifyErr
+	h.svc.Verifier = stagingKeyCheckVerifier{Verifier: h.verifier, keys: h.keys, keyID: kp.keyID, seen: &keyPresentDuringVerify}
+	if _, err := h.svc.PrepareClusterInstall(context.Background(), rtmodule.InstallRequest{Ref: ref, TrustKey: kp.fp}, []string{"amd64"}); err != nil {
+		t.Fatalf("PrepareClusterInstall with key check failed: %v", err)
+	}
+	if !keyPresentDuringVerify {
+		t.Fatal("VerifyStaging ran without trusted key present on store")
+	}
+	h.svc.Verifier = h.verifier
+	h.verifier.verifyErr = origVerifier
+	// Missing architecture asset must be refused and must NOT leak trusted key to local store.
+	if _, err := h.svc.PrepareClusterInstall(context.Background(), rtmodule.InstallRequest{
+		Ref:      ref,
+		TrustKey: kp.fp,
+	}, []string{"amd64", "riscv64"}); !errors.Is(err, domain.ErrUnsupportedArch) {
+		t.Fatalf("missing arch err = %v, want ErrUnsupportedArch", err)
+	}
+	if _, err := h.keys.Get(kp.keyID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("PrepareClusterInstall leaked key to local store: err=%v", err)
+	}
+	h.store.lockErr = errors.New("lock err")
+	if _, err := h.svc.PrepareClusterInstall(context.Background(), rtmodule.InstallRequest{Ref: ref, TrustKey: kp.fp}, []string{"amd64"}); err == nil {
+		t.Fatal("expected lock error from PrepareClusterInstall")
+	}
+}
+
+func TestInstallFromArchive_クラスター同期されたアーカイブの署名と鍵指紋を検証して導入し鍵食い違いは拒否する(t *testing.T) {
+	h := newTestHarness(t)
+	kp := newTestKeyPair(t, "acme-2026")
+	h.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
+	archive := filepath.Join(t.TempDir(), "mod.tar.gz")
+	if err := os.WriteFile(archive, h.releases.payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := domain.ModuleSpec{
+		Name:           "rt-clickhouse",
+		Version:        "0.2.0",
+		Wanted:         true,
+		Kind:           domain.ModuleKindRuntime,
+		Source:         domain.SourceGitHub,
+		Repo:           "github.com/acme/db-branch-rt-clickhouse",
+		Tag:            "v0.2.0",
+		KeyID:          kp.keyID,
+		KeyFingerprint: kp.fp.String(),
+		PublicKey:      base64.StdEncoding.EncodeToString(kp.pub),
+	}
+	// First install on a node without pre-trusted key registers key matching fingerprint and commits.
+	if err := h.svc.InstallFromArchive(context.Background(), spec, archive, false); err != nil {
+		t.Fatalf("InstallFromArchive failed: %v", err)
+	}
+	if _, err := h.keys.Get(kp.keyID); err != nil {
+		t.Fatalf("trusted key not saved on node: %v", err)
+	}
+	if h.store.commitCalls != 1 {
+		t.Fatalf("commitCalls = %d, want 1", h.store.commitCalls)
+	}
+
+	// Mismatched fingerprint against existing local key must be rejected.
+	otherKP := newTestKeyPair(t, "acme-2026")
+	badSpec := spec
+	badSpec.KeyFingerprint = otherKP.fp.String()
+	badSpec.PublicKey = base64.StdEncoding.EncodeToString(otherKP.pub)
+	if err := h.svc.InstallFromArchive(context.Background(), badSpec, archive, true); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("mismatched fingerprint err = %v, want ErrKeyMismatch", err)
+	}
+
+	// Missing key without public_key on a fresh node must be rejected as untrusted.
+	h2 := newTestHarness(t)
+	h2.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
+	noPub := spec
+	noPub.PublicKey = ""
+	if err := h2.svc.InstallFromArchive(context.Background(), noPub, archive, false); !errors.Is(err, domain.ErrKeyUntrusted) {
+		t.Fatalf("missing public key err = %v, want ErrKeyUntrusted", err)
+	}
+	// Invalid signature or wrong key_id must fail with ErrBadSignature.
+	wrongKeyID := spec
+	wrongKeyID.KeyID = "other-2026"
+	if err := h2.svc.InstallFromArchive(context.Background(), wrongKeyID, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("wrong key_id err = %v, want ErrBadSignature", err)
+	}
+	// Tampered public key vs fingerprint must fail with ErrKeyMismatch.
+	badFP := spec
+	badFP.KeyFingerprint = otherKP.fp.String()
+	if err := h2.svc.InstallFromArchive(context.Background(), badFP, archive, false); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("bad fp vs pubkey err = %v, want ErrKeyMismatch", err)
+	}
+	// Invalid engine name or contract error must fail cleanly.
+	if err := h2.svc.InstallFromArchive(context.Background(), domain.ModuleSpec{Name: "mysql"}, archive, false); !errors.Is(err, domain.ErrInvalidModule) {
+		t.Fatalf("invalid engine err = %v, want ErrInvalidModule", err)
+	}
+	// Missing signature, malformed signature, invalid public_key, and invalid fingerprint format.
+	h3 := newTestHarness(t)
+	h3.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
+	h3.extractor.mod.SignatureRaw = nil
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("missing sig err = %v, want ErrBadSignature", err)
+	}
+	h3.setupValidRelease(t, "clickhouse", "0.2.0", "v0.2.0", kp, false)
+	h3.verifier.parseSigErr = errors.New("corrupt sig")
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("parse sig err = %v, want ErrBadSignature", err)
+	}
+	h3.verifier.parseSigErr = nil
+	badPub := spec
+	badPub.PublicKey = "not-base64!!!"
+	if err := h3.svc.InstallFromArchive(context.Background(), badPub, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("bad pubkey err = %v, want ErrBadSignature", err)
+	}
+	badFPFmt := spec
+	badFPFmt.KeyFingerprint = "invalid-fp"
+	if err := h3.svc.InstallFromArchive(context.Background(), badFPFmt, archive, false); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("bad fp format err = %v, want ErrKeyMismatch", err)
+	}
+	// Verification error on VerifyWithKey using trusted key and using spec public key.
+	h3.verifier.verifyKeyErr = errors.New("sig verify failed")
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("verify with spec pub err = %v, want ErrBadSignature", err)
+	}
+	_, _ = h3.keys.Add(kp.keyID, kp.pub)
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); !errors.Is(err, rtmodule.ErrBadSignature) {
+		t.Fatalf("verify with stored key err = %v, want ErrBadSignature", err)
+	}
+	// Staging, contract, user, and WriteSource errors in InstallFromArchive
+	// must roll back any key added during the same call.
+	h3.verifier.verifyKeyErr = nil
+	h3.keys = newFakeKeyStore()
+	h3.svc.Keys = h3.keys
+	h3.verifier.verifyErr = errors.New("bad staging")
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); err == nil {
+		t.Fatal("expected staging error")
+	}
+	if _, err := h3.keys.Get(kp.keyID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("key should be rolled back on staging failure, got %v", err)
+	}
+	h3.verifier.verifyErr = nil
+	h3.extractor.writeSrcErr = errors.New("write source fail")
+	if err := h3.svc.InstallFromArchive(context.Background(), spec, archive, false); err == nil {
+		t.Fatal("expected WriteSource error")
+	}
+	if _, err := h3.keys.Get(kp.keyID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("key should be rolled back on WriteSource failure, got %v", err)
+	}
+	// Missing KeyID or KeyFingerprint in cluster spec must be rejected even when
+	// the key is already locally trusted.
+	noKeyID := spec
+	noKeyID.KeyID = ""
+	if err := h.svc.InstallFromArchive(context.Background(), noKeyID, archive, true); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("empty KeyID err = %v, want ErrKeyMismatch", err)
+	}
+	noFP := spec
+	noFP.KeyFingerprint = ""
+	if err := h.svc.InstallFromArchive(context.Background(), noFP, archive, true); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("empty KeyFingerprint err = %v, want ErrKeyMismatch", err)
 	}
 }

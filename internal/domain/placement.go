@@ -28,6 +28,9 @@ type Placement struct {
 	// engines whose data depends on the OS (see CollationBound): only nodes
 	// of the same distribution qualify. Empty: any node.
 	Distro string
+	// Engine is the database engine the branch runs. For non-built-in engines,
+	// only nodes with the corresponding runtime module loaded qualify.
+	Engine Engine
 }
 
 // CollationBound reports whether an engine's data files depend on the
@@ -61,6 +64,12 @@ func OriginDistro(base Base, snap BaseSnapshot, nodes []Node) string {
 		}
 	}
 	return ""
+}
+
+// ErrEngineNotLoaded explains why a branch of an external engine cannot be
+// placed on a node that has not loaded its runtime module. It is a conflict (HTTP 409).
+func ErrEngineNotLoaded(node string, engine Engine) error {
+	return fmt.Errorf("%w: node %s does not have runtime module %s loaded", ErrConflict, node, engine)
 }
 
 // ErrDistroMismatch explains why a PostgreSQL base cannot be used on a node
@@ -156,6 +165,18 @@ func (p Placement) Choose() (string, error) {
 			return "", ErrDistroMismatch(ok[0], nodes[ok[0]].System.Distro, p.Distro)
 		}
 		ok = same
+	}
+	if p.Engine != "" && !IsBuiltinEngine(p.Engine) {
+		var have []string
+		for _, c := range ok {
+			if nodes[c].HasRuntimeModule(p.Engine) {
+				have = append(have, c)
+			}
+		}
+		if len(have) == 0 && len(ok) > 0 {
+			return "", ErrEngineNotLoaded(ok[0], p.Engine)
+		}
+		ok = have
 	}
 	if len(ok) == 0 {
 		if p.Want != "" {

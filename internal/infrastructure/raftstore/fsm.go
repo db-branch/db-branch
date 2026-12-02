@@ -217,9 +217,19 @@ type BranchOwner struct {
 //
 // 33: Runtime artifacts: leader-resolved upstream artifacts are stored in
 // RuntimeArtifacts per runtime and platform so every node fetches identical
-// RuntimeExtensionArtifacts replicate installed PostgreSQL extensions and their
-// resolved package artifacts across nodes (domain.ProtocolRuntimeExtensions).
-const Protocol = domain.ProtocolRuntimeExtensions
+// verified archives (domain.ProtocolRuntimeArtifacts).
+//
+// 34: PostgreSQL runtime extensions: add_runtime_extension,
+// remove_runtime_extension, put_runtime_extension_artifacts, and
+// delete_runtime_extension_artifacts replicate installed PostgreSQL extensions
+// and their resolved package artifacts across nodes (domain.ProtocolRuntimeExtensions).
+//
+// 35: Cluster-synced external runtime modules: ModuleSpec carries GitHub
+// release metadata, signing key info, and per-arch assets; Node carries
+// RuntimeModules; mixed-cluster gating blocks external runtime module
+// cluster operations until every node speaks 35
+// (domain.ProtocolRuntimeModuleCluster).
+const Protocol = domain.ProtocolRuntimeModuleCluster
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -265,6 +275,9 @@ var opProtocol = map[string]int{
 // ProtocolBranchFork when they carry a forked branch or the forking status.
 func (c Command) Needs() int {
 	if c.Op == "put_module" && c.Module != nil && c.Module.IsRuntime() {
+		if c.Module.IsClusterSyncedRuntime() {
+			return domain.ProtocolRuntimeModuleCluster
+		}
 		return domain.ProtocolRuntimeModules
 	}
 	if (c.Op == "insert_branch" || c.Op == "put_branch") && c.Branch != nil {
@@ -772,7 +785,7 @@ func (f *FSM) apply(c Command) error {
 		if s.Modules == nil {
 			s.Modules = map[string]domain.ModuleSpec{}
 		}
-		s.Modules[c.Module.Name] = *c.Module
+		s.Modules[c.Module.Name] = c.Module.Clone()
 	case "delete_module":
 		delete(s.Modules, c.Name)
 	case "add_runtime":
@@ -1050,7 +1063,7 @@ func (f *FSM) State() State {
 		if out.Modules == nil {
 			out.Modules = map[string]domain.ModuleSpec{}
 		}
-		out.Modules[k] = v
+		out.Modules[k] = v.Clone()
 	}
 	for k, v := range f.state.RouteUsers {
 		if out.RouteUsers == nil {

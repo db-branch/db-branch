@@ -1,23 +1,33 @@
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { arrange, Choice, EngineFilter, matches, moveSelection } from "../lib/bases";
+import { arrange, Choice, EngineFilter, engineOf, matches, moveSelection } from "../lib/bases";
+import { engineDisplayName, useCapabilities } from "../lib/caps";
 import { relative } from "../lib/format";
 import { t } from "../lib/i18n";
 import { Engine } from "./marks";
 
-const engines: [EngineFilter, string][] = [
-  ["all", "All"],
-  ["mysql", "MySQL"],
-  ["mariadb", "MariaDB"],
-  ["postgres", "PostgreSQL"],
-];
+const CORE_ENGINE_ORDER = ["mysql", "mariadb", "postgres"];
 
 // BasePicker: search, engine chips and a keyboard-driven list of bases.
 // `/` focuses the search; arrows move; Enter picks and moves on (onPicked).
 export function BasePicker({ choices, recent, value, onChange, onPicked }: { choices: Choice[]; recent: string[]; value: string; onChange: (name: string) => void; onPicked: () => void }) {
   const [query, setQuery] = useState("");
   const [engine, setEngine] = useState<EngineFilter>("all");
+  const caps = useCapabilities();
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+
+  const engines = useMemo<[EngineFilter, string][]>(() => {
+    const present = new Set<string>([...CORE_ENGINE_ORDER, ...choices.map((c) => engineOf(c.runtime)), ...Object.keys(caps?.engines ?? {})].filter(Boolean));
+    const ordered = [...present].sort((a, b) => {
+      const ia = CORE_ENGINE_ORDER.indexOf(a);
+      const ib = CORE_ENGINE_ORDER.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
+    return [["all", t("All")], ...ordered.map((e): [EngineFilter, string] => [e, engineDisplayName(caps, e)])];
+  }, [choices, caps]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -31,7 +41,7 @@ export function BasePicker({ choices, recent, value, onChange, onPicked }: { cho
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const shown = useMemo(() => arrange(choices.filter((c) => matches(c, query, engine)), recent), [choices, query, engine, recent]);
+  const shown = useMemo(() => arrange(choices.filter((c) => matches(c, query, engine, caps)), recent), [choices, query, engine, recent, caps]);
   const names = shown.map((c) => c.name);
   // Bases used lately come first; a hairline marks where the rest begins.
   const recentCount = !query.trim() && engine === "all" ? shown.filter((c) => recent.includes(c.name)).length : 0;
