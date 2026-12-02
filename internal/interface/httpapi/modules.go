@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"net/http"
 	"slices"
@@ -20,6 +21,12 @@ type Modules interface {
 	// ListedAvailable lists modules offered by the APT repositories filtered by
 	// the modules.listed setting, with descriptions.
 	ListedAvailable(ctx context.Context) (map[string]string, error)
+}
+
+// RuntimeModuleInstaller is an optional extension of Modules for
+// cluster-synced GitHub runtime modules.
+type RuntimeModuleInstaller interface {
+	InstallRuntimeGitHub(ctx context.Context, m domain.ModuleSpec, upgrade bool) (domain.ModuleSpec, error)
 }
 
 // moduleExempt actions work while modules are pending, so a node can be
@@ -49,9 +56,12 @@ type moduleJSON struct {
 	Version string `json:"version"`
 	Wanted  bool   `json:"wanted"`
 	// Kind is "runtime" for a database engine (a plugin: left out); Source is
-	// "apt" or "local" for it.
+	// "apt", "local", or "github" for it.
 	Kind   string           `json:"kind,omitempty"`
 	Source string           `json:"source,omitempty"`
+	Repo   string           `json:"repo,omitempty"`
+	Tag    string           `json:"tag,omitempty"`
+	KeyID  string           `json:"key_id,omitempty"`
 	Nodes  []moduleNodeJSON `json:"nodes"`
 	// RequiresLicense: the module works only under a licence key.
 	RequiresLicense bool `json:"requires_license"`
@@ -64,15 +74,19 @@ type moduleJSON struct {
 func (s *Server) loadedModules(ctx context.Context) (map[string]map[string]string, map[string]map[string]string, error) {
 	out := map[string]map[string]string{}
 	problems := map[string]map[string]string{}
-	add := func(node string, mods []string) {
-		out[node] = map[string]string{}
-		for _, m := range mods {
-			name, version, _ := strings.Cut(m, " ")
-			out[node][name] = version
+	add := func(node string, lists ...[]string) {
+		if out[node] == nil {
+			out[node] = map[string]string{}
+		}
+		for _, mods := range lists {
+			for _, m := range mods {
+				name, version, _ := strings.Cut(m, " ")
+				out[node][name] = version
+			}
 		}
 	}
 	if s.Cluster == nil {
-		add(s.Node, s.activeModules())
+		add(s.Node, s.activeModules(), s.activeRuntimeModules())
 		if s.ModuleProblems != nil {
 			problems[s.Node] = s.ModuleProblems()
 		}
@@ -80,7 +94,7 @@ func (s *Server) loadedModules(ctx context.Context) (map[string]map[string]strin
 	}
 	st, err := s.Cluster.Status(ctx)
 	for _, n := range st.Nodes {
-		add(n.Name, n.Modules)
+		add(n.Name, n.Modules, n.RuntimeModules)
 		problems[n.Name] = n.ModuleProblems
 	}
 	return out, problems, err
@@ -120,6 +134,9 @@ func (s *Server) listModules(w http.ResponseWriter, r *http.Request) {
 			Wanted:          m.Wanted,
 			Kind:            m.Kind,
 			Source:          m.Source,
+			Repo:            m.Repo,
+			Tag:             m.Tag,
+			KeyID:           m.KeyID,
 			Nodes:           []moduleNodeJSON{},
 			RequiresLicense: slices.Contains(s.PaidModules, m.Name),
 			Beta:            domain.IsBetaModule(m.Name),
@@ -160,7 +177,52 @@ func (s *Server) installModule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if rm, ok := s.ModuleAdmin.(RuntimeModuleInstaller); ok {
+		if specs, err := s.ModuleAdmin.List(r.Context()); err == nil {
+			for _, spec := range specs {
+				if spec.Name == in.Name && spec.IsClusterSyncedRuntime() {
+					if in.Version != "" && in.Version != spec.Version {
+						fail(w, fmt.Errorf("%w: %s is a cluster-synced runtime module; upgrade it via POST /v1/modules/runtime", domain.ErrInvalidModule, in.Name))
+						return
+					}
+					m, err := rm.InstallRuntimeGitHub(r.Context(), spec, false)
+					if err != nil {
+						fail(w, err)
+						return
+					}
+					s.Bus.PublishTo(operation.Audience{Action: "module.read"}, "module.updated", m)
+					writeJSON(w, http.StatusOK, m)
+					return
+				}
+			}
+		}
+	}
 	m, err := s.ModuleAdmin.Install(r.Context(), in.Name, in.Version)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	s.Bus.PublishTo(operation.Audience{Action: "module.read"}, "module.updated", m)
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) installRuntimeModule(w http.ResponseWriter, r *http.Request) {
+	if !s.withModules(w) {
+		return
+	}
+	rm, ok := s.ModuleAdmin.(RuntimeModuleInstaller)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "not_initialized", "runtime module cluster installation is not available on this node")
+		return
+	}
+	var in struct {
+		Spec    domain.ModuleSpec `json:"spec"`
+		Upgrade bool              `json:"upgrade"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	m, err := rm.InstallRuntimeGitHub(r.Context(), in.Spec, in.Upgrade)
 	if err != nil {
 		fail(w, err)
 		return

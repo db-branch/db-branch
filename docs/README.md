@@ -18,7 +18,7 @@ The documents in this directory are written in **Japanese**. English user docume
 | [base-refresh.md](base-refresh.md) | Reloading a base from a source database on a schedule |
 | [masking.md](masking.md) | Data masking workflow and external masker modules (separate repositories; `base mask` is hidden in 1.0) |
 | [modules.md](modules.md) | Writing and deploying extension modules: ports, plugin protocol, settings, module APIs and pages, cluster-wide install |
-| [runtime-module-install.md](runtime-module-install.md) | Installing, verifying, trusting and removing external runtime modules from GitHub Releases (Experimental, single-node in 1.0) |
+| [runtime-module-install.md](runtime-module-install.md) | Installing, verifying, trusting and removing external runtime modules from GitHub Releases across a single node or cluster |
 | [runtime-modules-standard.md](runtime-modules-standard.md) | Standard specification for external third-party database engine runtime modules (`RuntimeProvider` / gRPC contract) |
 | [mcp.md](mcp.md) | The MCP server for LLM agents: endpoint, tokens and scopes, tools, connecting Claude Code |
 | [monitoring.md](monitoring.md) | Prometheus metrics and health endpoints |

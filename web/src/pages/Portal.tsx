@@ -16,7 +16,7 @@ import { Limits, NewBranch, NewBranchSkeleton } from "../components/newbranch";
 import { Choice } from "../lib/bases";
 import { chooseLanguage, language, remembered as rememberedLanguage, setLanguage, t } from "../lib/i18n";
 import { errorText, LocalizedError, serverError } from "../lib/errors";
-import { useCapabilities } from "../lib/caps";
+import { engineHasFeature, useCapabilities } from "../lib/caps";
 import { disconnect, useNow } from "../lib/live";
 import { sortBranches } from "../lib/branches";
 import { canStartUserTour, nextStepAfterEvent, seenTour, showsTour, tourSteps, UserTourOptions, userTourRoute } from "../lib/tour";
@@ -480,7 +480,19 @@ export function Portal() {
                     snapshot={bases.data?.snaps[b.base]?.[b.snapshot]}
                     fresh={b.name === fresh}
                     mode="page"
-                    sql={session && b.status === "ready" && allowed(session.can, "branch.query") ? <SqlRunner name={b.name} engine={engineLabel(b.runtime).engine} /> : undefined}
+                    sql={
+                      session && b.status === "ready" && allowed(session.can, "branch.query")
+                        ? engineHasFeature(caps, engineLabel(b.runtime).engine, "query") === false
+                          ? (
+                              <p className="muted small">
+                                {t("Not supported for this engine")}: {t("Interactive SQL queries are not supported for this engine.")}
+                              </p>
+                            )
+                          : (
+                              <SqlRunner name={b.name} engine={engineLabel(b.runtime).engine} />
+                            )
+                        : undefined
+                    }
                     onChange={mine.reload}
                     onDismiss={job ? () => setJobs((js) => js.filter((j) => j.name !== b.name)) : undefined}
                     prefix={session?.branch_prefix}

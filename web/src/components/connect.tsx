@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { ClientId, clientSpecsFor, connectionForProxy, generateClientOutput } from "../lib/clientfiles";
-import { Connection, connectionFrom, hostPort, proxyWays, snippets } from "../lib/connect";
+import { Connection, connectionFrom, hostPort, proxyWays, snippets, supportsProxy } from "../lib/connect";
 import { t } from "../lib/i18n";
 import { CopyButton } from "./marks";
 import { ErrorLine } from "./ui";
@@ -59,7 +59,7 @@ export function ClientFilePanel({
     return <p className="muted small">{t("No client configuration file is available for this engine.")}</p>;
   }
 
-  const showProxy = !!proxy && conn.engine !== "postgres" && conn.engine !== "mariadb";
+  const showProxy = !!proxy && supportsProxy(conn.engine);
   const viaProxy = showProxy && target === "proxy";
   const activeConn = viaProxy && proxy ? connectionForProxy(conn, proxy) : conn;
   const hasPlaintext =
@@ -182,7 +182,7 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-dsn-copied"));
   };
   const snip = (tab === "proxy" || tab === "values" || tab === "files" ? "url" : tab) as "url" | "command" | "env";
-  const showProxy = !!proxy && conn.engine !== "postgres" && conn.engine !== "mariadb";
+  const showProxy = !!proxy && supportsProxy(conn.engine);
   const px = showProxy ? proxyWays(proxy, branch, conn.engine) : null;
   const visibleTabs = showProxy ? [...tabs, proxyTab, filesTab] : [...tabs, filesTab];
 
@@ -250,7 +250,11 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
         <p className="muted small">
           {tab === "url" && t("Paste into a GUI tool (TablePlus, DBeaver, DataGrip: “from URL”) or anything that takes a database URL.")}
           {tab === "command" &&
-            (conn.engine === "postgres" ? t("Run in a terminal with psql installed.") : t("Run in a terminal with the mysql client; it asks for the password (Values tab)."))}
+            (conn.engine === "postgres"
+              ? t("Run in a terminal with psql installed.")
+              : supportsProxy(conn.engine)
+                ? t("Run in a terminal with the mysql client; it asks for the password (Values tab).")
+                : t("Connect with a client for this engine using the URL or credentials."))}
           {tab === "env" && t("For an app's .env: frameworks read DATABASE_URL; the DB_* lines suit the rest.")}
           {tab === "values" && t("For tools that ask for each field separately.")}
           {tab === "proxy" && t("Through ProxySQL, sign in with the user name above, or add the query comment to the first statement of a shared connection.")}{" "}

@@ -675,4 +675,16 @@ export const ja: Record<string, string> = {
   "Shown only once for {id}. Share it securely with the user.": "{id} 用のパスワードです（1 回のみ表示）。安全な方法で本人に共有してください。",
   "Random number generation is unavailable in this browser; cannot encrypt credentials.":
     "このブラウザでは乱数生成を利用できないため、認証情報を暗号化できません。",
+
+  // Engine capability notices
+  "Not supported for this engine": "このエンジンでは未対応",
+  "Checkpoints are not supported for this engine.": "チェックポイントはこのエンジンでは未対応です。",
+  "Interactive SQL queries are not supported for this engine.": "対話的 SQL クエリはこのエンジンでは未対応です。",
+  "In-place upgrades are not supported for this engine.": "インプレースアップグレードはこのエンジンでは未対応です。",
+  "Branch merging is not supported for this engine.": "ブランチのマージはこのエンジンでは未対応です。",
+  "Scheduled refresh from a source dump is not supported for this engine.": "ソースダンプからの定期リフレッシュはこのエンジンでは未対応です。",
+  "Transaction history recording is not supported for this engine.": "トランザクション履歴の記録はこのエンジンでは未対応です。",
+  "Connect with a client for this engine using the URL or credentials.": "このエンジン用のクライアントで上記の URL または接続情報を使って接続してください。",
+  "Some nodes cannot hold copies of this base and cannot run its branches (see each skipped node's reason).":
+    "一部のノードはこの Base の複製を保持できないため、Branch を起動できません（skipped の理由を参照してください）。",
 };

@@ -184,6 +184,11 @@ type Server struct {
 	// ActiveModules returns the currently started modules as "name version"
 	// dynamically when set; nil falls back to Modules.
 	ActiveModules func() []string
+	// RuntimeModules lists the loaded external runtime modules as "rt-<engine> <version>".
+	RuntimeModules []string
+	// ActiveRuntimeModules returns the currently loaded runtime modules
+	// dynamically when set; nil falls back to RuntimeModules.
+	ActiveRuntimeModules func() []string
 	// ExtHandlers are the loaded modules' own APIs by module name, and
 	// ExtPages their console pages.
 	ExtHandlers map[string]ext.Handler
@@ -428,6 +433,7 @@ func (s *Server) routes(mux router, local bool) {
 
 	r("GET /v1/modules", "module.read", s.listModules)
 	r("POST /v1/modules", "module.install", s.installModule)
+	r("POST /v1/modules/runtime", "module.install", s.installRuntimeModule)
 	r("DELETE /v1/modules/{name}", "module.remove", s.removeModule)
 	r("POST /v1/modules/{name}/forget", "module.forget", s.forgetModule)
 
@@ -682,6 +688,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, domain.ErrAlreadyExists), errors.Is(err, ext.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
+	case errors.Is(err, domain.ErrAlreadyInstalled), errors.Is(err, domain.ErrDowngradeRefused), errors.Is(err, domain.ErrKeyExists), errors.Is(err, domain.ErrKeyMismatch), errors.Is(err, domain.ErrKeyUntrusted):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrInUse):
 		writeError(w, http.StatusConflict, "in_use", err.Error())
 	case errors.Is(err, domain.ErrUncleanShutdown):
@@ -721,7 +729,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
-		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
+		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
@@ -800,6 +808,13 @@ func (s *Server) activeModules() []string {
 		return s.ActiveModules()
 	}
 	return append([]string{}, s.Modules...)
+}
+
+func (s *Server) activeRuntimeModules() []string {
+	if s.ActiveRuntimeModules != nil {
+		return s.ActiveRuntimeModules()
+	}
+	return append([]string{}, s.RuntimeModules...)
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {

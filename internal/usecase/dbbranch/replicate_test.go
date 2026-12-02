@@ -331,3 +331,126 @@ func TestReplicate_dbbranchのidがクラスタと違うノードはコピーを
 		t.Errorf("after the fix: %v", p.replica.j.entries)
 	}
 }
+
+func TestExternalEngine_配置とフェイルオーバーと複製とZFSPropsとレプリカ設定(t *testing.T) {
+	oldReg := domain.DefaultRuntimes
+	reg := domain.NewRuntimeRegistry()
+	if err := reg.Register(domain.EngineSpec{
+		Engine:   "clickhouse",
+		ZFSProps: map[string]string{"recordsize": "128K", "compression": "lz4"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	domain.DefaultRuntimes = reg
+	t.Cleanup(func() { domain.DefaultRuntimes = oldReg })
+
+	p := newPair(t)
+	rec := &setPropsRecorder{}
+	p.replica.svc.Lineage = rec
+
+	chRT := domain.RuntimeRef{Engine: "clickhouse", Version: "24.8"}
+	p.origin.svc.Servers["clickhouse"] = p.origin.server
+	p.origin.svc.Runtimes = fakeRuntimes{installed: map[domain.RuntimeRef]bool{chRT: true}}
+	p.replica.svc.Servers = map[domain.Engine]domain.DBServer{} // clickhouse NOT loaded yet on node2
+
+	setRTMods := func(nodeIdx int, mods ...string) {
+		p.origin.svc.Nodes.(*fakeNodes).nodes[nodeIdx].RuntimeModules = mods
+		p.replica.svc.Nodes.(*fakeNodes).nodes[nodeIdx].RuntimeModules = mods
+	}
+	setRTMods(0, "rt-clickhouse 0.2.0") // node1 only
+
+	if _, err := p.origin.svc.CreateBase(ctx, dbbranch.CreateBaseRequest{Name: name("chbase"), Runtime: chRT}, nil); err != nil {
+		t.Fatalf("CreateBase: %v", err)
+	}
+	b, _ := p.origin.store.GetBase(ctx, name("chbase"))
+	p.origin.svc.Streams.(*fakeStreams).snaps["tank/db-branch/bases/chbase"] = []string{b.Snapshots[0].Name}
+
+	// 1. SetReplicaNodes must refuse node2 while rt-clickhouse is not loaded on node2.
+	if _, err := p.origin.svc.SetReplicaNodes(ctx, name("chbase"), list("node2")); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("SetReplicaNodes without module = %v, want ErrConflict", err)
+	}
+
+	// 2. PlaceBranch must place on node1 and refuse explicit node2.
+	if got, err := p.origin.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("chbr"), Base: name("chbase")}); err != nil || got != "node1" {
+		t.Fatalf("PlaceBranch = %q, %v; want node1", got, err)
+	}
+	if _, err := p.origin.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("chbr"), Base: name("chbase"), Node: "node2"}); err == nil {
+		t.Fatal("PlaceBranch want=node2 without module should be refused")
+	}
+
+	// 3. Replicate on node2 skips external engine base when clickhouse server is not loaded there.
+	if err := p.replica.svc.Replicate(ctx); err != nil {
+		t.Fatalf("Replicate: %v", err)
+	}
+	if p.replica.j.has(fmt.Sprintf("recv tank/db-branch/replicas/chbase %s", b.Snapshots[0].Name)) {
+		t.Fatalf("node2 replicated clickhouse base without loaded engine: %v", p.replica.j.entries)
+	}
+
+	// 4. Create branch on node1, mark it lost, and check PlaceRecreate refuses when node2 lacks module.
+	// Also verify reserveBranch fails before inserting if origin suddenly lacks server.
+	delete(p.origin.svc.Servers, "clickhouse")
+	if _, err := p.origin.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{Name: name("chbr"), Base: name("chbase")}, nil); err == nil {
+		t.Fatal("CreateBranch without local DBServer should fail in reserveBranch")
+	}
+	p.origin.svc.Servers["clickhouse"] = p.origin.server
+	if _, err := p.origin.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{Name: name("chbr"), Base: name("chbase")}, nil); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	p.origin.svc.Nodes.(*fakeNodes).nodes[0].LastSeen = p.origin.now.Add(-60e9)
+	p.replica.svc.Nodes.(*fakeNodes).nodes[0].LastSeen = p.replica.now.Add(-60e9)
+	_, _ = p.replica.svc.MarkLost(ctx)
+	if _, err := p.replica.svc.PlaceRecreate(ctx, name("chbr")); err == nil {
+		t.Fatal("PlaceRecreate should fail while no healthy holder has clickhouse module")
+	}
+
+	// 5. Load clickhouse on node2 -> SetReplicaNodes, Replicate (+ ZFSProps), and PlaceRecreate all succeed!
+	setRTMods(1, "rt-clickhouse 0.2.0")
+	p.replica.svc.Servers["clickhouse"] = p.replica.server
+	p.replica.svc.Runtimes = fakeRuntimes{installed: map[domain.RuntimeRef]bool{chRT: true}}
+	if _, err := p.origin.svc.SetReplicaNodes(ctx, name("chbase"), list("node2")); err != nil {
+		t.Fatalf("SetReplicaNodes with module = %v", err)
+	}
+	if err := p.replica.svc.Replicate(ctx); err != nil {
+		t.Fatalf("Replicate with module: %v", err)
+	}
+	if !p.replica.j.has(fmt.Sprintf("recv tank/db-branch/replicas/chbase %s", b.Snapshots[0].Name)) {
+		t.Fatalf("expected replica receive on node2, journal=%v", p.replica.j.entries)
+	}
+	if got := rec.sets["tank/db-branch/replicas/chbase"]["recordsize"]; got != "128K" {
+		t.Errorf("replica recordsize = %q, want 128K", got)
+	}
+	if node, err := p.replica.svc.PlaceRecreate(ctx, name("chbr")); err != nil || node != "node2" {
+		t.Fatalf("PlaceRecreate with module = %q, %v; want node2", node, err)
+	}
+	// If node2 reports module in heartbeat but agent hasn't loaded DBServer, RecreateBranch refuses before claiming.
+	delete(p.replica.svc.Servers, "clickhouse")
+	if _, err := p.replica.svc.RecreateBranch(ctx, name("chbr"), nil); err == nil {
+		t.Fatal("RecreateBranch without local DBServer should fail")
+	}
+	p.replica.svc.Servers["clickhouse"] = p.replica.server
+	if _, err := p.replica.svc.RecreateBranch(ctx, name("chbr"), nil); err != nil {
+		t.Fatalf("RecreateBranch on node2: %v", err)
+	}
+}
+
+func TestSingleNodeExternalEngine_単一ノードでも外部エンジンのブランチを作成できる(t *testing.T) {
+	oldReg := domain.DefaultRuntimes
+	reg := domain.NewRuntimeRegistry()
+	if err := reg.Register(domain.EngineSpec{Engine: "clickhouse"}); err != nil {
+		t.Fatal(err)
+	}
+	domain.DefaultRuntimes = reg
+	t.Cleanup(func() { domain.DefaultRuntimes = oldReg })
+
+	e := newEnv(t)
+	chRT := domain.RuntimeRef{Engine: "clickhouse", Version: "24.8"}
+	e.svc.Servers["clickhouse"] = e.server
+	e.svc.Runtimes = fakeRuntimes{installed: map[domain.RuntimeRef]bool{chRT: true}}
+
+	if _, err := e.svc.CreateBase(ctx, dbbranch.CreateBaseRequest{Name: name("chbase"), Runtime: chRT}, nil); err != nil {
+		t.Fatalf("single-node CreateBase: %v", err)
+	}
+	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{Name: name("chbr"), Base: name("chbase")}, nil); err != nil {
+		t.Fatalf("single-node CreateBranch: %v", err)
+	}
+}

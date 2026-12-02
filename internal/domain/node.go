@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -41,6 +42,8 @@ type Node struct {
 	Extensions map[string][]InstalledExtension `json:"extensions,omitempty"`
 	// Modules are the modules the node's agent runs, as "name version".
 	Modules []string `json:"modules,omitempty"`
+	// RuntimeModules are the external runtime modules loaded on the node, as "rt-<engine> <version>".
+	RuntimeModules []string `json:"runtime_modules,omitempty"`
 	// Metrics is the node's latest performance sample.
 	Metrics *Metrics `json:"metrics,omitempty"`
 	// ModuleProblems are modules' last configuration errors (e.g. licence).
@@ -91,6 +94,33 @@ type Usage struct {
 // Down reports whether the node has not been heard from within timeout.
 func (n Node) Down(now time.Time, timeout time.Duration) bool {
 	return now.Sub(n.LastSeen) > timeout
+}
+
+// HasRuntimeModule reports whether n can host engine e (built-in engines are
+// always available; external engines require a loaded runtime module). Pre-protocol-35
+// nodes (0.4.5 and Protocol 34) never report RuntimeModules, so they are treated as
+// compatible like other unreported node facts.
+func (n Node) HasRuntimeModule(e Engine) bool {
+	if IsBuiltinEngine(e) {
+		return true
+	}
+	if n.RuntimeModuleVersion(e) != "" {
+		return true
+	}
+	return n.Protocol >= ProtocolRuntimeModules && n.Protocol < ProtocolRuntimeModuleCluster
+}
+
+// RuntimeModuleVersion returns the loaded version of external engine e on n,
+// or "" if not loaded.
+func (n Node) RuntimeModuleVersion(e Engine) string {
+	wantName := RuntimeModuleName(string(e))
+	for _, entry := range n.RuntimeModules {
+		name, ver, ok := strings.Cut(entry, " ")
+		if ok && name == wantName && ver != "" {
+			return ver
+		}
+	}
+	return ""
 }
 
 // NodeStore records cluster members.

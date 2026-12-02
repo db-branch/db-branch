@@ -998,6 +998,40 @@ func TestStore_古い版のノードがいる間はランタイムモジュー�
 	}
 }
 
+func TestStore_混在クラスターでは拡張機能34とGitHub同期ランタイムモジュール35のゲートが段階的に機能する(t *testing.T) {
+	l := newCluster(t, 1).leader(t)
+	_ = l.PutNode(ctx, domain.Node{Name: "new", Protocol: raftstore.Protocol})
+	_ = l.PutNode(ctx, domain.Node{Name: "peer", Protocol: domain.ProtocolRuntimeArtifacts}) // 0.4.5 = Protocol 33
+	pg18 := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"}
+	_ = l.AddRuntime(ctx, pg18)
+	ext := domain.InstalledExtension{Name: "pgvector", Version: "0.8.2", SQLNames: []string{"vector"}}
+	if err := l.AddRuntimeExtension(ctx, pg18, ext); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("extension at protocol 33: %v, want ErrClusterUpgrading", err)
+	}
+	rt := domain.ModuleSpec{
+		Name: "rt-clickhouse", Version: "0.2.0", Wanted: true,
+		Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub,
+		Repo: "github.com/db-branch/db-branch-rt-clickhouse", Tag: "v0.2.0",
+	}
+	if err := l.PutModule(ctx, rt); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("github runtime at protocol 33: %v, want ErrClusterUpgrading", err)
+	}
+	// Peer upgrades to Protocol 34 (PG-EXT): extensions are now allowed, while
+	// external GitHub runtime modules (Protocol 35) must still wait.
+	_ = l.PutNode(ctx, domain.Node{Name: "peer", Protocol: domain.ProtocolRuntimeExtensions})
+	if err := l.AddRuntimeExtension(ctx, pg18, ext); err != nil {
+		t.Fatalf("extension at protocol 34: %v", err)
+	}
+	if err := l.PutModule(ctx, rt); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("github runtime at protocol 34: %v, want ErrClusterUpgrading", err)
+	}
+	// Peer upgrades to Protocol 35 (RT-MODCLUSTER): GitHub runtime module succeeds.
+	_ = l.PutNode(ctx, domain.Node{Name: "peer", Protocol: domain.ProtocolRuntimeModuleCluster})
+	if err := l.PutModule(ctx, rt); err != nil {
+		t.Fatalf("after upgrade to protocol 35: %v", err)
+	}
+}
+
 func TestStore_delete_moduleは全ノードがプロトコル22になるまで書かれない(t *testing.T) {
 	if raftstore.Protocol < domain.ProtocolModuleForget {
 		t.Fatalf("Protocol = %d, below domain.ProtocolModuleForget (%d)", raftstore.Protocol, domain.ProtocolModuleForget)

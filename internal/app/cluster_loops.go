@@ -231,6 +231,11 @@ func (c *clusterRuntime) heartbeat(ctx context.Context, log *slog.Logger) {
 		} else if c.modules != nil {
 			n.Modules = c.modules
 		}
+		if c.runtimeModulesFn != nil {
+			n.RuntimeModules = c.runtimeModulesFn()
+		} else if c.runtimeModules != nil {
+			n.RuntimeModules = c.runtimeModules
+		}
 		if c.pool != "" {
 			n.Usage = branchUsage(ctx, c.pool)
 		}

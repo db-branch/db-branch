@@ -99,9 +99,9 @@ const (
 // pulling, unless its distribution rules the copy out: then it is skipped).
 func holdersOf(b domain.Base, origin string, nodes []domain.Node) []holderJSON {
 	latest, hasLatest := b.LatestSnapshot()
-	distros := map[string]string{}
+	byName := map[string]domain.Node{}
 	for _, n := range nodes {
-		distros[n.Name] = n.System.Distro
+		byName[n.Name] = n
 	}
 	b.Node = origin
 	want := domain.OriginDistro(b, latest, nodes)
@@ -123,6 +123,7 @@ func holdersOf(b domain.Base, origin string, nodes []domain.Node) []holderJSON {
 			continue
 		}
 		seen[n] = true
+		nodeObj, known := byName[n]
 		switch {
 		case !b.Wants(n):
 			if b.HoldsAny(n) {
@@ -130,8 +131,10 @@ func holdersOf(b domain.Base, origin string, nodes []domain.Node) []holderJSON {
 			}
 		case hasLatest && b.HasReplica(latest.Name, n):
 			out = append(out, holderJSON{Node: n, State: replicaHeld})
-		case hasLatest && !domain.SameDistro(want, distros[n]):
-			out = append(out, holderJSON{Node: n, State: replicaSkipped, Reason: "other OS: " + distros[n], Distro: distros[n]})
+		case hasLatest && !domain.SameDistro(want, nodeObj.System.Distro):
+			out = append(out, holderJSON{Node: n, State: replicaSkipped, Reason: "other OS: " + nodeObj.System.Distro, Distro: nodeObj.System.Distro})
+		case hasLatest && known && !domain.IsBuiltinEngine(b.Runtime.Engine) && !nodeObj.HasRuntimeModule(b.Runtime.Engine):
+			out = append(out, holderJSON{Node: n, State: replicaSkipped, Reason: fmt.Sprintf("runtime module %s not loaded", b.Runtime.Engine)})
 		case hasLatest:
 			out = append(out, holderJSON{Node: n, State: replicaPulling})
 		}
@@ -143,7 +146,7 @@ func holdersOf(b domain.Base, origin string, nodes []domain.Node) []holderJSON {
 // node alone when not clustered).
 func (s *Server) clusterNodes(ctx context.Context) []domain.Node {
 	if s.Cluster == nil {
-		n := domain.Node{Name: s.Node}
+		n := domain.Node{Name: s.Node, RuntimeModules: s.activeRuntimeModules()}
 		if s.System != nil {
 			n.System = s.System(ctx)
 		}
@@ -160,7 +163,7 @@ func (s *Server) clusterNodes(ctx context.Context) []domain.Node {
 func statusNodes(st ClusterStatus) []domain.Node {
 	out := make([]domain.Node, 0, len(st.Nodes))
 	for _, n := range st.Nodes {
-		out = append(out, domain.Node{Name: n.Name, System: n.System})
+		out = append(out, domain.Node{Name: n.Name, System: n.System, RuntimeModules: n.RuntimeModules})
 	}
 	return out
 }

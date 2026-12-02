@@ -3,8 +3,8 @@
 MySQL / PostgreSQL に続く新しいデータベースエンジン（ClickHouse 等）を、コアを変更せずに独立したモジュール（サードパーティ製を含む）として配布・実行できるようにするための標準契約、依存機能の標準化、配布・信頼モデル、および移行計画を定義する。
 
 > [!NOTE]
-> **1.0 (GA) 時点の実装状況と位置づけ（2026-11-24）**
-> 本仕様書の Phase 1〜4（`RuntimeRegistry`・`RuntimeProvider`・`pkg/ext/proto/runtime/v1` gRPC 契約・Ed25519 署名検証・`db-branch-rt@.service`・`db-branch-conformance`・`module install github.com/...`・外部ランタイムでの `upgrade` / `source_dump`）は `main` に実装済みです（Raft `ProtocolRuntimeModules = 21`）。1.0 では **Experimental（単一ノード限定、クラスタ構成時は警告・制限）** として提供し、Web コンソール側の Capability 駆動 UI の全面統合は GA 後としています。
+> **実装状況（クラスター同期・Capability 駆動 UI 対応済み）**
+> 本仕様書の Phase 1〜4（`RuntimeRegistry`・`RuntimeProvider`・`pkg/ext/proto/runtime/v1` gRPC 契約・Ed25519 署名検証・`db-branch-rt@.service`・`db-branch-conformance`・`module install github.com/...`・外部ランタイムでの `upgrade` / `source_dump`）に加え、**クラスター同期インストール（Raft Protocol `35`、リーダー配布 `/internal/v1/module-artifacts/{name}/{version}`、`Node.RuntimeModules` ハートビート、`modules_pending` バージョン一致検証）・エンジン有無に応じた配置/複製/フェイルオーバー制御・Capability 駆動 Web コンソール UI** まで実装済みです。Protocol `34` 以前（`0.4.5` 等）の混在クラスタではクラスター同期操作を安全にブロックします。
 >
 > **v0.2.7 時点の再照合（2026-11-19）**
 > `v0.2.6` / `v0.2.7` で導入されたセキュリティ強化（管理ソケット・設定の `db-branch-admin` グループ分離、`InaccessiblePaths`、DB ログインの非スーパーユーザー化、`init_sql` の `ExecAs` 実行）および内部セキュリティレビュー（SEC-22）の指摘を踏まえ、現行コードベースと再照合した。主な変更点は以下の通り。
@@ -478,14 +478,8 @@ ZFS のスナップショット・クローン・ロールバック・`zfs send/
 
 ### 7.4 決定事項・未決事項
 
-#### 決定済み
-1. **既存 MySQL / PostgreSQL の扱い**: コアに **built-in** として残し（`apt install db-branch` 単体で即利用可能な利便性を維持）、設計上は他エンジンと同じ `RuntimeProvider` インターフェースを実装する。その他の DB エンジン（ClickHouse 等）は外部モジュールとして差し込む。
-
-#### 未決事項（人間に確認したい点）
-1. **サードパーティモジュールの署名検証のオプトイン UI**:
-   - 未署名バイナリを開発・検証環境で許可する場合、`config.toml` の設定キー（`allow_unsigned_runtimes = true`）と CLI フラグのどちら（または両方）を採用するか？
-3. **ClickHouse における Proxy（Router）の扱い**:
-   - ClickHouse は `proxy_routing: false`（ダイレクトポート接続のみ）とする方針でよいか？MySQL 互換ポート（`9004`）経由の実験的 ProxySQL ルーティングを視野に入れるか？
+1. **外部ランタイムモジュール**: クラスター全ノードでの同期インストール・アップグレード・削除、配置・ZFS 複製・フェイルオーバー、Capability 駆動 Web コンソール UI まで公式サポート済み。ClickHouse モジュール（[db-branch-rt-clickhouse](https://github.com/db-branch/db-branch-rt-clickhouse)）も同様にクラスター利用可能。
+2. **Proxy（Router）の扱い**: ProxySQL は現在 MySQL 互換ブランチ向けのため、非対応エンジンでは API・Web コンソールともに自動抑止（直接 DSN / 各エンジン用クライアント案内）とする。
 4. **Live Checkpoint 時の `PreFreeze` ロック時間許容値**:
    - タイムアウト上限（例: 5 秒）を超過した場合、「フックを諦めてクラッシュコンシステントで撮る」か「チェックポイント自体を失敗させる」か？
 

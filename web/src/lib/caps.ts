@@ -40,3 +40,23 @@ export function useCapabilities(key?: unknown, enabled = true): Capabilities | u
   }, [key, enabled]);
   return caps;
 }
+
+/** engineDisplayName returns the human label from /v1/capabilities when present, falling back to well-known or raw names. */
+export function engineDisplayName(caps: Capabilities | undefined, engine: string): string {
+  const name = caps?.engines?.[engine]?.display_name;
+  if (name) return name;
+  if (engine === "mysql") return "MySQL";
+  if (engine === "mariadb") return "MariaDB";
+  if (engine === "postgres") return "PostgreSQL";
+  return engine;
+}
+
+/**
+ * engineHasFeature checks whether engine declares feature in /v1/capabilities.
+ * Returns undefined when capabilities (or the engine entry) have not loaded yet.
+ */
+export function engineHasFeature(caps: Capabilities | undefined, engine: string, feature: string): boolean | undefined {
+  const features = caps?.engines?.[engine]?.features;
+  if (!features) return undefined;
+  return Boolean(features[feature]);
+}

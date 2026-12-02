@@ -381,6 +381,35 @@ func TestArtifact_リーダーがランタイムの書庫を配る(t *testing.T)
 	}
 }
 
+func TestModuleArtifact_クラスター同期用ランタイムモジュールをリーダーから配信できる(t *testing.T) {
+	ca, err := clusterpki.InitCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(_ context.Context, name, version, arch string) (io.ReadCloser, error) {
+		if name == "rt-clickhouse" && version == "0.2.0" && arch == "amd64" {
+			return io.NopCloser(strings.NewReader("module-tarball-bytes")), nil
+		}
+		return nil, domain.ErrNotFound
+	}
+	a := startFull(t, ca, "node-a", &nodeapi.Server{ModuleArtifact: open})
+	n, _ := ca.IssueNode(t.TempDir(), "node-b", nil)
+	c := nodeapi.NewClient(n.ClientTLS())
+
+	rc, err := c.OpenModuleArtifact(ctx, a.api, "rt-clickhouse", "0.2.0", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "module-tarball-bytes" {
+		t.Errorf("body = %q", b)
+	}
+	if _, err := c.OpenModuleArtifact(ctx, a.api, "rt-clickhouse", "0.2.0", "arm64"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("missing arch = %v, want ErrNotFound", err)
+	}
+}
+
 func TestForward_走っているロールアウトがあればErrRolloutRunningを返す(t *testing.T) {
 	ca, _ := clusterpki.InitCA(t.TempDir())
 	a := start(t, ca, "node-a")

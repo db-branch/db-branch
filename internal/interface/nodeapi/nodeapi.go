@@ -55,7 +55,9 @@ type Server struct {
 	API http.Handler
 	// Artifact opens a runtime archive for another node (the leader serves
 	// them so only it downloads from upstream). Optional.
-	Artifact          func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+	Artifact func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+	// ModuleArtifact opens a cluster-synced runtime module archive for another node. Optional.
+	ModuleArtifact    func(ctx context.Context, name, version, arch string) (io.ReadCloser, error)
 	ResolveArtifact   func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
 	ExtensionArtifact func(ctx context.Context, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error)
 	ResolveExtension  func(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error)
@@ -87,6 +89,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /internal/v1/moduledata", member(s.moduleDataOp))
 	if s.Artifact != nil {
 		mux.HandleFunc("GET /internal/v1/artifacts/{engine}/{version}", member(s.artifact))
+	}
+	if s.ModuleArtifact != nil {
+		mux.HandleFunc("GET /internal/v1/module-artifacts/{name}/{version}", member(s.moduleArtifact))
 	}
 	if s.ResolveArtifact != nil {
 		mux.HandleFunc("GET /internal/v1/artifacts/{engine}/{version}/meta", member(s.artifactMeta))
@@ -419,6 +424,29 @@ func (s *Server) extensionArtifact(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) moduleArtifact(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	version := r.PathValue("version")
+	if name == "" || version == "" {
+		http.Error(w, "name and version are required", http.StatusBadRequest)
+		return
+	}
+	rc, err := s.ModuleArtifact(r.Context(), name, version, r.URL.Query().Get("arch"))
+	switch {
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrRuntimeNotFound):
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if _, err := io.Copy(w, rc); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 type artifactMetaError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -702,6 +730,12 @@ func (c *Client) OpenArtifact(ctx context.Context, apiAddr string, ref domain.Ru
 func (c *Client) OpenExtensionArtifact(ctx context.Context, apiAddr string, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error) {
 	q := url.Values{"arch": {arch}, "part": {strconv.Itoa(part)}}
 	return c.get(ctx, url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/extensions/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/" + url.PathEscape(extName), RawQuery: q.Encode()})
+}
+
+// OpenModuleArtifact fetches a cluster-synced runtime module archive from apiAddr.
+func (c *Client) OpenModuleArtifact(ctx context.Context, apiAddr, name, version, arch string) (io.ReadCloser, error) {
+	q := url.Values{"arch": {arch}}
+	return c.get(ctx, url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/module-artifacts/" + url.PathEscape(name) + "/" + url.PathEscape(version), RawQuery: q.Encode()})
 }
 
 // ResolveArtifact asks the cluster leader at apiAddr to resolve upstream

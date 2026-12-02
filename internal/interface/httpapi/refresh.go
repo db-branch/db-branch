@@ -74,6 +74,15 @@ func (s *Server) getRefresh(w http.ResponseWriter, r *http.Request, svc Branches
 // putRefresh schedules refreshes of the base from a source database. Without
 // a password the stored one stays.
 func (s *Server) putRefresh(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	base, err := svc.GetBase(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.requireFeature(r.Context(), base.Runtime.Engine, "source_dump"); err != nil {
+		fail(w, err)
+		return
+	}
 	var in struct {
 		Source struct {
 			Host      string   `json:"host"`
@@ -120,6 +129,13 @@ func (s *Server) runRefresh(w http.ResponseWriter, r *http.Request, svc Branches
 		return
 	}
 	if s.forwardBase(w, r, svc, n) {
+		return
+	}
+	if base, err := svc.GetBase(r.Context(), n); err != nil {
+		fail(w, err)
+		return
+	} else if err := s.requireFeature(r.Context(), base.Runtime.Engine, "source_dump"); err != nil {
+		fail(w, err)
 		return
 	}
 	s.accepted(w, r, "base.refresh", operation.Target{Resource: "base", Name: n.String()},

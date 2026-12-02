@@ -2,7 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"os"
+	"sort"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -20,14 +25,14 @@ import (
 // (owner, permissions, digests, signature), starts each one that passes as its
 // own OS user, accepts it only if its Describe() equals its signed manifest,
 // and makes it an engine of this node: registered, with its provider and its
-// DBServer. It returns the engines that are loaded, the warnings (a module
-// loaded without a signature, shown by GET /v1/capabilities), offer, which makes
-// the builds the modules list installable (call it once the runtime cache is
-// final: it wraps the cache), and a function that stops the modules.
+// DBServer. It returns engine -> version for loaded modules, load problems keyed
+// by "rt-<engine>", warnings (shown by GET /v1/capabilities), offer, and stop.
 //
 // A module that fails is logged and not counted as loaded: with the cluster
 // recording it as wanted, this node then refuses the API until it is fixed.
-func attachRuntimeModules(a *App, cfg config.Config, log *slog.Logger) (engines, warnings []string, offer, stop func()) {
+func attachRuntimeModules(a *App, cfg config.Config, log *slog.Logger) (loaded map[string]string, loadProblems map[string]string, warnings []string, offer, stop func()) {
+	loaded = map[string]string{}
+	loadProblems = map[string]string{}
 	var stops []func()
 	stop = func() {
 		for _, s := range stops {
@@ -37,26 +42,30 @@ func attachRuntimeModules(a *App, cfg config.Config, log *slog.Logger) (engines,
 	catalogs := map[domain.Engine]modcatalog.Source{}
 	offer = func() { offerModuleRuntimes(a, catalogs) }
 	loader := runtimemodule.Loader{AllowUnsigned: cfg.AllowUnsignedRuntimes}
-	clustered := isClustered(cfg)
 	for _, r := range loader.LoadAll() {
+		modName := domain.RuntimeModuleName(r.Engine)
 		if r.Err != nil {
 			log.Error("runtime module not loaded", "engine", r.Engine, "err", r.Err)
+			loadProblems[modName] = r.Err.Error()
 			continue
 		}
 		m := r.Loaded.Manifest
 		cmd, err := runtimegrpc.Command(m, runtimegrpc.SystemUser)
 		if err != nil {
 			log.Error("runtime module not loaded", "engine", r.Engine, "err", err)
+			loadProblems[modName] = err.Error()
 			continue
 		}
 		p, stopModule, err := runtimegrpc.Start(cmd, m)
 		if err != nil {
 			log.Error("runtime module not loaded", "engine", r.Engine, "err", err)
+			loadProblems[modName] = err.Error()
 			continue
 		}
 		if err := attachEngine(a, cfg, m, p); err != nil {
 			stopModule()
 			log.Error("runtime module not loaded", "engine", r.Engine, "err", err)
+			loadProblems[modName] = err.Error()
 			continue
 		}
 		stops = append(stops, stopModule)
@@ -65,13 +74,123 @@ func attachRuntimeModules(a *App, cfg config.Config, log *slog.Logger) (engines,
 			log.Warn(r.Loaded.Warning, "engine", r.Engine)
 			warnings = append(warnings, r.Loaded.Warning)
 		}
-		engines = append(engines, r.Engine)
+		loaded[r.Engine] = m.ModuleVersion
 	}
-	if clustered && len(engines) > 0 {
-		log.Warn(rtmodule.ClusterWarning, "engines", engines)
-		warnings = append(warnings, rtmodule.ClusterWarning)
+	return loaded, loadProblems, warnings, offer, stop
+}
+
+func runtimeModuleEntries(loaded map[string]string) []string {
+	if len(loaded) == 0 {
+		return nil
 	}
-	return engines, warnings, offer, stop
+	engines := make([]string, 0, len(loaded))
+	for e := range loaded {
+		engines = append(engines, e)
+	}
+	sort.Strings(engines)
+	out := make([]string, 0, len(engines))
+	for _, e := range engines {
+		entry := domain.RuntimeModuleName(e)
+		if v := loaded[e]; v != "" {
+			entry += " " + v
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// clusterRuntimeModuleSync adapts *rtmodule.Service to module.RuntimeSync so
+// cluster sync installs, upgrades, and removes external runtime modules without
+// restarting mid-batch (moduleSyncer triggers the async restart afterwards).
+type clusterRuntimeModuleSync struct {
+	svc *rtmodule.Service
+}
+
+func newClusterRuntimeModuleSync(cfg config.Config, usage rtmodule.UsageChecker) clusterRuntimeModuleSync {
+	return clusterRuntimeModuleSync{
+		svc: newRuntimeModuleService(runtimeModuleWiring{
+			allowUnsigned: cfg.AllowUnsignedRuntimes,
+			usage:         usage,
+		}),
+	}
+}
+
+func (c clusterRuntimeModuleSync) InstalledVersion(engine string) (string, bool, error) {
+	for _, info := range c.svc.List() {
+		if info.Engine == engine {
+			return info.Version, true, info.Err
+		}
+	}
+	return "", false, nil
+}
+
+func (c clusterRuntimeModuleSync) InstallFromArchive(ctx context.Context, spec domain.ModuleSpec, archivePath string, upgrade bool) error {
+	return c.svc.InstallFromArchive(ctx, spec, archivePath, upgrade)
+}
+
+func (c clusterRuntimeModuleSync) Remove(ctx context.Context, engine string) error {
+	_, err := c.svc.Remove(ctx, engine, true)
+	return err
+}
+
+type usageStore interface {
+	ListBases(ctx context.Context) ([]domain.Base, error)
+	ListBranches(ctx context.Context) ([]domain.Branch, error)
+}
+
+// storeUsageChecker queries the cluster/file store directly inside the agent
+// to see if any base or branch references an external engine.
+type storeUsageChecker struct {
+	store usageStore
+}
+
+func (u storeUsageChecker) InUse(ctx context.Context, engine domain.Engine) ([]string, []string, error) {
+	bases, err := u.store.ListBases(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	branches, err := u.store.ListBranches(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var baseNames, branchNames []string
+	for _, b := range bases {
+		if b.Runtime.Engine == engine {
+			baseNames = append(baseNames, b.Name.String())
+		}
+	}
+	for _, b := range branches {
+		if b.Runtime.Engine == engine {
+			branchNames = append(branchNames, b.Name.String())
+		}
+	}
+	return baseNames, branchNames, nil
+}
+
+// openClusterModuleArtifact resolves a wanted GitHub-synced runtime module asset
+// from the store, caches its SHA-256-verified archive under cacheDir, and opens
+// it for streaming to another cluster node.
+func openClusterModuleArtifact(ctx context.Context, store domain.ModuleStore, cacheDir string, client *http.Client, name, version, arch string) (io.ReadCloser, error) {
+	specs, err := store.ListModules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range specs {
+		if m.Name != name || m.Version != version || !m.IsClusterSyncedRuntime() || !m.Wanted {
+			continue
+		}
+		art, ok := domain.RuntimeModuleArtifact(m, arch)
+		if !ok {
+			return nil, fmt.Errorf("%w: no release asset %s/%s for %s", domain.ErrNotFound, name, version, arch)
+		}
+		cache := artifact.Cache{Dir: cacheDir, Client: client}
+		path, err := cache.Get(ctx, art)
+		if err != nil {
+			return nil, err
+		}
+		return os.Open(path)
+	}
+	return nil, fmt.Errorf("%w: module artifact %s %s (%s)", domain.ErrNotFound, name, version, arch)
 }
 
 // attachEngine registers the engine m declares and gives it a provider and a

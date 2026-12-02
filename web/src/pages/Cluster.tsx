@@ -4,6 +4,7 @@ import { api, AvailableExtension, can, ClusterNode, CompatIssue, NodeSystem, Ope
 import { Engine, Icon, Status } from "../components/marks";
 import { Sparkline } from "../components/sparkline";
 import { Dialog, Drawer, ErrorLine, ErrorText, Info } from "../components/ui";
+import { engineDisplayName, useCapabilities } from "../lib/caps";
 import { bytes, relative } from "../lib/format";
 import { serverError } from "../lib/errors";
 import { useLive, useNow } from "../lib/live";
@@ -476,6 +477,7 @@ export function AddEngine({
   onClose: () => void;
   onInstall: (rt: string) => void;
 }) {
+  const caps = useCapabilities();
   const [query, setQuery] = useState("");
   const [engineFilter, setEngineFilter] = useState("all");
   const [seriesFilter, setSeriesFilter] = useState("");
@@ -519,7 +521,7 @@ export function AddEngine({
             </button>
             {engines.map((e) => (
               <button type="button" key={e} className={engineFilter === e ? "active" : ""} onClick={() => { setEngineFilter(e); setSeriesFilter(""); }}>
-                {e === "mysql" ? t("MySQL") : e === "mariadb" ? "MariaDB" : e === "postgres" ? t("PostgreSQL") : e}
+                {engineDisplayName(caps, e)}
               </button>
             ))}
           </div>
@@ -542,7 +544,7 @@ export function AddEngine({
       ) : (
         visibleEngines.map((e) => (
           <div key={e} className="engine-group">
-            <h3>{e === "mysql" ? t("MySQL") : e === "mariadb" ? "MariaDB" : e === "postgres" ? t("PostgreSQL") : e}</h3>
+            <h3>{engineDisplayName(caps, e)}</h3>
             <ul className="plain-list">
               {filtered
                 .filter((r) => r.engine === e)

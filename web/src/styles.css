@@ -20,6 +20,7 @@
   --mysql: #2d6a87;
   --mariadb: #a35c2a;
   --postgres: #4d5a95;
+  --ext-engine: #2b7a78;
   --hover: #eeeeea;
   --radius: 3px;
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -47,6 +48,7 @@
     --mysql: #6fb0cf;
     --mariadb: #df9a62;
     --postgres: #8f9ce0;
+    --ext-engine: #5cc2be;
     --hover: #1f2226;
     color-scheme: dark;
   }
@@ -188,6 +190,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; margin: 0
 .engine-mark {
   display: inline-grid; place-items: center; width: 22px; height: 16px;
   font: 500 10px var(--mono); border: 1px solid currentColor; border-radius: 2px;
+  color: var(--ext-engine);
 }
 .engine-mysql .engine-mark { color: var(--mysql); }
 .engine-mariadb .engine-mark { color: var(--mariadb); }

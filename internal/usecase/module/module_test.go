@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -281,7 +282,7 @@ func TestInstallRuntime_エンジン用のランタイムモジュールを記�
 
 	m, err := s.InstallRuntime(ctx, "clickhouse", "", "")
 	want := domain.ModuleSpec{Name: "rt-clickhouse", Version: "0.3.0", Wanted: true, Kind: domain.ModuleKindRuntime, Source: domain.SourceAPT}
-	if err != nil || m != want {
+	if err != nil || !reflect.DeepEqual(m, want) {
 		t.Fatalf("InstallRuntime = %+v, %v; want %+v", m, err, want)
 	}
 	changed, err := s.Sync(ctx)
@@ -523,5 +524,303 @@ func TestSyncReport_失敗したモジュールをFailedに記録し他モジュ
 	}
 	if len(res.Failed) != 1 || res.Failed[0].Name != "proxysql" || res.Failed[0].Op != "install" || res.Failed[0].Err == nil {
 		t.Errorf("Failed = %+v", res.Failed)
+	}
+}
+
+type fakeRuntimeSync struct {
+	installed map[string]string
+	getErr    error
+	installFn func(ctx context.Context, m domain.ModuleSpec, archivePath string, upgrade bool) error
+	removeErr error
+	ran       []string
+}
+
+func (f *fakeRuntimeSync) InstalledVersion(engine string) (string, bool, error) {
+	if f.getErr != nil {
+		return "", false, f.getErr
+	}
+	v, ok := f.installed[engine]
+	return v, ok, nil
+}
+
+func (f *fakeRuntimeSync) InstallFromArchive(ctx context.Context, m domain.ModuleSpec, archivePath string, upgrade bool) error {
+	f.ran = append(f.ran, "install "+m.Engine()+"="+m.Version+" from "+archivePath)
+	if f.installFn != nil {
+		if err := f.installFn(ctx, m, archivePath, upgrade); err != nil {
+			return err
+		}
+	}
+	if f.installed == nil {
+		f.installed = map[string]string{}
+	}
+	f.installed[m.Engine()] = m.Version
+	return nil
+}
+
+func (f *fakeRuntimeSync) Remove(_ context.Context, engine string) error {
+	f.ran = append(f.ran, "remove "+engine)
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	delete(f.installed, engine)
+	return nil
+}
+
+type fakeArtifactCache struct {
+	paths map[string]string
+	err   error
+	got   []domain.Artifact
+}
+
+func (f *fakeArtifactCache) Get(_ context.Context, a domain.Artifact) (string, error) {
+	f.got = append(f.got, a)
+	if f.err != nil {
+		return "", f.err
+	}
+	if p, ok := f.paths[a.SHA256]; ok {
+		return p, nil
+	}
+	return "/cache/" + a.SHA256, nil
+}
+
+type fakeUsage struct {
+	bases    []string
+	branches []string
+	err      error
+}
+
+func (f *fakeUsage) InUse(_ context.Context, _ domain.Engine) ([]string, []string, error) {
+	return f.bases, f.branches, f.err
+}
+
+func sampleGitHubModule(ver string) domain.ModuleSpec {
+	validFP := "sha256:66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925" // sha256(32 zero bytes)
+	validSHA := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	return domain.ModuleSpec{
+		Name:           "rt-clickhouse",
+		Version:        ver,
+		Wanted:         true,
+		Kind:           domain.ModuleKindRuntime,
+		Source:         domain.SourceGitHub,
+		Repo:           "github.com/db-branch/db-branch-rt-clickhouse",
+		Tag:            "v" + ver,
+		KeyID:          "dbbranch-2026",
+		KeyFingerprint: validFP,
+		PublicKey:      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		Assets: map[string]domain.ModuleAssetSpec{
+			"amd64": {Name: "rt.tar.gz", URL: "https://example.com/rt-" + ver + ".tar.gz", SHA256: validSHA, Size: 100},
+		},
+	}
+}
+
+func TestInstallRuntimeGitHub_045混在中は拒否し全ノード34以上で記録してSyncとRemoveとForgetが動く(t *testing.T) {
+	s, apt := newService(t)
+	rtSync := &fakeRuntimeSync{installed: map[string]string{}}
+	cache := &fakeArtifactCache{}
+	usage := &fakeUsage{}
+	s.RuntimeSync = rtSync
+	s.Artifacts = cache
+	s.Arch = "amd64"
+	s.Usage = usage
+
+	nodes := []domain.Node{
+		{Name: "n1", Protocol: domain.ProtocolRuntimeModuleCluster},
+		{Name: "n2", Protocol: domain.ProtocolRuntimeArtifacts}, // 0.4.5 = 33
+	}
+	s.Nodes = func(context.Context) ([]domain.Node, error) { return nodes, nil }
+
+	m010 := sampleGitHubModule("0.1.0")
+	if _, err := s.InstallRuntimeGitHub(ctx, m010, false); !errors.Is(err, domain.ErrClusterUpgrading) || !strings.Contains(err.Error(), "33") {
+		t.Fatalf("with 0.4.5 node: %v, want ErrClusterUpgrading mentioning protocol", err)
+	}
+	// Protocol 34 (PG-EXT) is still below ProtocolRuntimeModuleCluster (35).
+	nodes[1].Protocol = domain.ProtocolRuntimeExtensions
+	if _, err := s.InstallRuntimeGitHub(ctx, m010, false); !errors.Is(err, domain.ErrClusterUpgrading) || !strings.Contains(err.Error(), "34") {
+		t.Fatalf("with protocol 34 node: %v, want ErrClusterUpgrading mentioning protocol 34", err)
+	}
+
+	nodes[1].Protocol = domain.ProtocolRuntimeModuleCluster
+	got, err := s.InstallRuntimeGitHub(ctx, m010, false)
+	if err != nil || !got.Wanted || got.Source != domain.SourceGitHub || got.Version != "0.1.0" {
+		t.Fatalf("InstallRuntimeGitHub = %+v, %v", got, err)
+	}
+	// Duplicate non-upgrade is refused.
+	if _, err := s.InstallRuntimeGitHub(ctx, m010, false); !errors.Is(err, domain.ErrAlreadyInstalled) {
+		t.Fatalf("duplicate install = %v, want ErrAlreadyInstalled", err)
+	}
+
+	// Sync installs via ArtifactCache without touching APT.
+	res, err := s.SyncReport(ctx)
+	if err != nil || !res.Changed || !res.RuntimeChanged || len(apt.ran) != 0 {
+		t.Fatalf("sync install: res=%+v err=%v apt=%v", res, err, apt.ran)
+	}
+	if len(cache.got) != 1 || cache.got[0].SHA256 != m010.Assets["amd64"].SHA256 || rtSync.installed["clickhouse"] != "0.1.0" {
+		t.Fatalf("cache=%+v installed=%+v", cache.got, rtSync.installed)
+	}
+	// Second sync is a no-op.
+	res, err = s.SyncReport(ctx)
+	if err != nil || res.Changed || res.RuntimeChanged {
+		t.Fatalf("second sync = %+v, %v", res, err)
+	}
+
+	// Upgrade to 0.2.0 and sync.
+	m020 := sampleGitHubModule("0.2.0")
+	if _, err := s.InstallRuntimeGitHub(ctx, m020, true); err != nil {
+		t.Fatalf("upgrade record = %v", err)
+	}
+	res, err = s.SyncReport(ctx)
+	if err != nil || !res.Changed || !res.RuntimeChanged || rtSync.installed["clickhouse"] != "0.2.0" {
+		t.Fatalf("sync upgrade: res=%+v err=%v installed=%+v", res, err, rtSync.installed)
+	}
+	// Downgrade is refused.
+	if _, err := s.InstallRuntimeGitHub(ctx, m010, true); !errors.Is(err, domain.ErrDowngradeRefused) {
+		t.Fatalf("downgrade = %v, want ErrDowngradeRefused", err)
+	}
+
+	// Remove is refused while in use.
+	usage.bases = []string{"ch-base"}
+	usage.branches = []string{"ch-dev"}
+	if err := s.Remove(ctx, "rt-clickhouse"); !errors.Is(err, domain.ErrInUse) || !strings.Contains(err.Error(), "ch-base") || !strings.Contains(err.Error(), "ch-dev") {
+		t.Fatalf("remove while in use = %v, want ErrInUse naming base/branch", err)
+	}
+
+	// Once unused, Remove records Wanted=false and Sync deletes from disk.
+	usage.bases, usage.branches = nil, nil
+	if err := s.Remove(ctx, "rt-clickhouse"); err != nil {
+		t.Fatalf("remove = %v", err)
+	}
+	// Forget refuses while still on disk.
+	if err := s.Forget(ctx, "rt-clickhouse"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("forget before sync removal = %v, want ErrConflict", err)
+	}
+	res, err = s.SyncReport(ctx)
+	if err != nil || !res.Changed || !res.RuntimeChanged || rtSync.installed["clickhouse"] != "" {
+		t.Fatalf("sync remove: res=%+v err=%v installed=%+v", res, err, rtSync.installed)
+	}
+	// Forget must still refuse if another cluster node still reports the runtime module loaded.
+	s.Nodes = func(context.Context) ([]domain.Node, error) {
+		return []domain.Node{
+			{Name: "n1", Protocol: domain.ProtocolRuntimeModuleCluster},
+			{Name: "n2", Protocol: domain.ProtocolRuntimeModuleCluster, RuntimeModules: []string{"rt-clickhouse 0.2.0"}},
+		}, nil
+	}
+	if err := s.Forget(ctx, "rt-clickhouse"); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "n2") {
+		t.Fatalf("forget while peer holds module = %v, want ErrConflict naming n2", err)
+	}
+	s.Nodes = nil
+	if err := s.Forget(ctx, "rt-clickhouse"); err != nil {
+		t.Fatalf("forget after removal = %v", err)
+	}
+}
+
+func TestInstallRuntimeGitHub_異常系とダウングレード防止と混在削除拒否(t *testing.T) {
+	s, _ := newService(t)
+	rtSync := &fakeRuntimeSync{installed: map[string]string{}}
+	cache := &fakeArtifactCache{}
+	usage := &fakeUsage{}
+	s.RuntimeSync = rtSync
+	s.Artifacts = cache
+	s.Usage = usage
+
+	// Invalid engine, missing metadata, upgrade when absent, source mismatch.
+	if _, err := s.InstallRuntimeGitHub(ctx, domain.ModuleSpec{Name: "mysql"}, false); !errors.Is(err, domain.ErrInvalidModule) {
+		t.Fatalf("mysql: %v", err)
+	}
+	noPrefix := sampleGitHubModule("0.1.0")
+	noPrefix.Name = "clickhouse"
+	if _, err := s.InstallRuntimeGitHub(ctx, noPrefix, false); !errors.Is(err, domain.ErrInvalidModule) {
+		t.Fatalf("missing rt- prefix: %v, want ErrInvalidModule", err)
+	}
+	// Refuse overwriting a non-GitHub (APT/local) runtime module even with upgrade=true.
+	sAPT, _ := newService(t)
+	_ = sAPT.Store.PutModule(ctx, domain.ModuleSpec{
+		Name: "rt-clickhouse", Version: "0.1.0", Wanted: true,
+		Kind: domain.ModuleKindRuntime, Source: domain.SourceAPT,
+	})
+	if _, err := sAPT.InstallRuntimeGitHub(ctx, sampleGitHubModule("0.2.0"), true); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("overwrite APT module = %v, want ErrConflict", err)
+	}
+	if _, err := s.InstallRuntimeGitHub(ctx, domain.ModuleSpec{Name: "rt-clickhouse"}, false); !errors.Is(err, domain.ErrInvalidModule) {
+		t.Fatalf("empty meta: %v", err)
+	}
+	if _, err := s.InstallRuntimeGitHub(ctx, sampleGitHubModule("0.1.0"), true); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("upgrade absent: %v", err)
+	}
+	m := sampleGitHubModule("0.1.0")
+	if _, err := s.InstallRuntimeGitHub(ctx, m, false); err != nil {
+		t.Fatal(err)
+	}
+	otherRepo := sampleGitHubModule("0.2.0")
+	otherRepo.Repo = "github.com/other/repo"
+	if _, err := s.InstallRuntimeGitHub(ctx, otherRepo, true); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("repo mismatch: %v", err)
+	}
+
+	// Pin KeyID & KeyFingerprint on upgrade; reject malformed URL/SHA256/size/key.
+	swappedKey := sampleGitHubModule("0.2.0")
+	swappedKey.KeyID = "evil-key"
+	if _, err := s.InstallRuntimeGitHub(ctx, swappedKey, true); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("key_id swap: %v, want ErrKeyMismatch", err)
+	}
+	badURL := sampleGitHubModule("0.2.0")
+	badURL.Assets["amd64"] = domain.ModuleAssetSpec{Name: "rt.tar.gz", URL: "http://127.0.0.1/rt.tar.gz", SHA256: badURL.Assets["amd64"].SHA256, Size: 10}
+	if _, err := s.InstallRuntimeGitHub(ctx, badURL, true); !errors.Is(err, domain.ErrInvalidModule) {
+		t.Fatalf("http asset url: %v, want ErrInvalidModule", err)
+	}
+	badPub := sampleGitHubModule("0.2.0")
+	badPub.KeyFingerprint = "sha256:" + strings.Repeat("f", 64)
+	if _, err := s.InstallRuntimeGitHub(ctx, badPub, true); !errors.Is(err, domain.ErrKeyMismatch) {
+		t.Fatalf("fingerprint mismatch: %v, want ErrKeyMismatch", err)
+	}
+
+	// Remove checks protocol 34 and UsageChecker error.
+	nodes := []domain.Node{{Name: "n1", Protocol: 33}}
+	s.Nodes = func(context.Context) ([]domain.Node, error) { return nodes, nil }
+	if err := s.Remove(ctx, "rt-clickhouse"); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("remove mixed 0.4.5: %v", err)
+	}
+	nodes[0].Protocol = domain.ProtocolRuntimeModuleCluster
+	usage.err = errors.New("usage check failed")
+	if err := s.Remove(ctx, "rt-clickhouse"); err == nil {
+		t.Fatal("expected usage check error")
+	}
+	usage.err = nil
+
+	// SyncReport: ahead version does not downgrade; missing arch / cache / install errors record Failed.
+	rtSync.installed["clickhouse"] = "0.9.0"
+	res, err := s.SyncReport(ctx)
+	if err != nil || len(res.Ahead) != 1 || res.Changed {
+		t.Fatalf("ahead runtime: res=%+v err=%v", res, err)
+	}
+	delete(rtSync.installed, "clickhouse")
+	s.Arch = "riscv64"
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("missing arch sync: res=%+v err=%v", res, err)
+	}
+	s.Arch = "amd64"
+	cache.err = errors.New("download failed")
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("cache err sync: res=%+v err=%v", res, err)
+	}
+	cache.err = nil
+	rtSync.installFn = func(context.Context, domain.ModuleSpec, string, bool) error { return errors.New("verify failed") }
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("install err sync: res=%+v err=%v", res, err)
+	}
+	rtSync.installFn = nil
+	s.Artifacts = nil
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("nil artifacts sync: res=%+v err=%v", res, err)
+	}
+	s.Artifacts = cache
+	_ = s.Remove(ctx, "rt-clickhouse")
+	rtSync.installed["clickhouse"] = "0.1.0"
+	rtSync.removeErr = errors.New("remove fail")
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("remove err sync: res=%+v err=%v", res, err)
+	}
+	s.RuntimeSync = nil
+	if res, err := s.SyncReport(ctx); err == nil || len(res.Failed) != 1 {
+		t.Fatalf("nil RuntimeSync sync: res=%+v err=%v", res, err)
 	}
 }

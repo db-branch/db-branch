@@ -22,13 +22,17 @@ export type Snippet = { shown: string; copy: string };
 
 // snippets returns each form twice: as shown (password masked unless
 // reveal) and as copied (always the real password).
+export const supportsProxy = (engine: string): boolean => engine === "mysql";
+
 export function snippets(c: Connection, reveal: boolean): { url: Snippet; command: Snippet; env: Snippet } {
   const withPw = (pw: string) => c.url.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:@/]*:)[^/?#]*@/, `$1${pw}@`);
   const shownUrl = reveal ? c.url : withPw(MASK);
   const command: Snippet =
     c.engine === "postgres"
       ? { shown: `psql "${shownUrl}"`, copy: `psql "${c.url}"` }
-      : { shown: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p`, copy: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p` };
+      : supportsProxy(c.engine)
+        ? { shown: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p`, copy: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p` }
+        : { shown: shownUrl, copy: c.url };
   const env = (url: string, pw: string) =>
     [`DATABASE_URL=${url}`, `DB_HOST=${c.host}`, `DB_PORT=${c.port}`, `DB_USER=${c.user}`, `DB_PASSWORD=${pw}`, ...(c.database ? [`DB_NAME=${c.database}`] : [])].join("\n");
   return {

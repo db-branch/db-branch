@@ -1,7 +1,7 @@
 // Choosing a base among many: search, engine filter, order, and the
 // bases this person used last. Pure so it can be tested without a browser.
 
-import type { Holder } from "../api";
+import type { Capabilities, Holder } from "../api";
 
 export type Choice = {
   name: string;
@@ -13,7 +13,7 @@ export type Choice = {
   masked: boolean;
 };
 
-export type EngineFilter = "all" | "mysql" | "mariadb" | "postgres";
+export type EngineFilter = string;
 
 export function engineOf(runtime: string): string {
   return runtime.split("@")[0];
@@ -23,10 +23,11 @@ const ALIASES: Record<string, string> = { postgres: "postgres postgresql pg", my
 
 // matches: every word of the query must appear (in any order) in the name,
 // description, engine or version; the engine filter narrows further.
-export function matches(c: Choice, query: string, engine: EngineFilter): boolean {
+export function matches(c: Choice, query: string, engine: EngineFilter, caps?: Capabilities): boolean {
   const e = engineOf(c.runtime);
   if (engine !== "all" && e !== engine) return false;
-  const hay = `${c.name} ${c.description} ${c.runtime.replace("@", " ")} ${ALIASES[e] ?? e}`.toLowerCase();
+  const label = caps?.engines?.[e]?.display_name ?? "";
+  const hay = `${c.name} ${c.description} ${c.runtime.replace("@", " ")} ${ALIASES[e] ?? e} ${label}`.toLowerCase();
   return query
     .toLowerCase()
     .split(/\s+/)

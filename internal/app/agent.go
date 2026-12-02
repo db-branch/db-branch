@@ -105,7 +105,8 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	}
 	// The runtime modules come first: the cluster's state names their engines, and a
 	// state that names an engine nobody registered cannot be read.
-	loadedRuntimes, runtimeWarnings, offerRuntimes, stopRuntimes := attachRuntimeModules(a, cfg, log)
+	loadedRuntimes, rtLoadProblems, runtimeWarnings, offerRuntimes, stopRuntimes := attachRuntimeModules(a, cfg, log)
+	rtModuleList := runtimeModuleEntries(loadedRuntimes)
 	defer stopRuntimes()
 	if opts.Version != "" {
 		version = opts.Version
@@ -273,6 +274,9 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		srv.Runtimes = a.Runtimes
 	}
 	problems := &moduleProblems{m: map[string]string{}}
+	for name, msg := range rtLoadProblems {
+		problems.set(name, msg)
+	}
 	if cl != nil {
 		problems.onChange = cl.beatNow
 	}
@@ -360,8 +364,10 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	starter := startModules(runCtx, a, cfg, node, mods, srv.BranchHost(), srv.ModuleAPI, newUserHost(srv.Auth, tokens, log), reg, problems, onStarted, log)
 	go starter.retryLoop(runCtx)
 	srv.Modules = reg.list()
+	srv.RuntimeModules = rtModuleList
 	if cl != nil {
 		cl.modulesFn = reg.list
+		cl.runtimeModules = rtModuleList
 		cl.checkpoints = svcCheckpoints(a)
 		cl.beatNow()
 	}
@@ -396,7 +402,11 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 			leading = cl.store.IsLeader
 		}
 		srv.RuntimeWarnings = runtimeWarnings
-		mgr := wireModulesAndSettings(runCtx, cfg, svc, srv, mods, moduleSettings, loadedNames, loadedRuntimes, nodes, problems, arc, rolled, rolling, leading, log)
+		var fetchModuleArt func(context.Context, string, string, string) (io.ReadCloser, error)
+		if cl != nil {
+			fetchModuleArt = cl.fetchModuleArtifact
+		}
+		mgr := wireModulesAndSettings(runCtx, cfg, svc, srv, mods, moduleSettings, loadedNames, loadedRuntimes, nodes, problems, arc, rolled, rolling, leading, log, fetchModuleArt)
 		if cl != nil {
 			cl.moduleChanged = mgr
 		} else if srv.Bus != nil {

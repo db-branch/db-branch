@@ -257,3 +257,33 @@ func TestPlacement_NodeFitsは指定ノードにもう1台入るかを返す(t *
 		t.Error("unknown node cannot take a branch")
 	}
 }
+
+func withRTModule(n domain.Node, mod string) domain.Node {
+	n.RuntimeModules = append(n.RuntimeModules, mod)
+	return n
+}
+
+func TestPlacement_外付けエンジンを持つノードだけを候補にし持たないノード指定は理由付きで拒否する(t *testing.T) {
+	n1 := withRTModule(up("a", 8192), "rt-clickhouse 0.2.0")
+	n2 := up("b", 8192) // clickhouse module missing
+	n3 := withRTModule(up("c", 8192), "rt-clickhouse 0.2.0")
+	p := domain.Placement{
+		Nodes:      []domain.Node{n1, n2, n3},
+		Branches:   on("a", 2),
+		Candidates: []string{"a", "b", "c"},
+		Engine:     "clickhouse",
+		BranchMB:   384, Now: now, DownAfter: 30 * time.Second,
+	}
+	if got := place(t, p); got != "c" {
+		t.Errorf("chose %s, want c (b lacks module, a is busier)", got)
+	}
+	p.Want = "b"
+	if _, err := p.Choose(); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "clickhouse") {
+		t.Errorf("explicit node without module: err = %v, want ErrConflict naming clickhouse", err)
+	}
+	p.Want = ""
+	p.Candidates = []string{"b"}
+	if _, err := p.Choose(); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "clickhouse") {
+		t.Errorf("all candidates lack module: err = %v, want ErrConflict naming clickhouse", err)
+	}
+}

@@ -338,6 +338,8 @@ export type ClusterNode = {
   arc_problem?: string;
   runtimes: string[];
   extensions?: Record<string, InstalledExtension[]>;
+  modules?: string[];
+  runtime_modules?: string[];
   protocol: number;
   metrics: Metrics | null;
   /** OS facts of the node; "unknown" for what an older node does not report. */
@@ -403,7 +405,19 @@ export type LicenseReport = {
   offline?: boolean;
   enabled: string[];
 };
-export type ModuleState = { requires_license?: boolean; beta?: boolean; name: string; version: string; wanted: boolean; nodes: { node: string; loaded: string; current: boolean; problem?: string }[] };
+export type ModuleState = {
+  requires_license?: boolean;
+  beta?: boolean;
+  kind?: string;
+  source?: string;
+  repo?: string;
+  tag?: string;
+  key_id?: string;
+  name: string;
+  version: string;
+  wanted: boolean;
+  nodes: { node: string; loaded: string; current: boolean; problem?: string }[];
+};
 
 export type APIToken = { id: string; name: string; scope: string; created_at: string; expires_at: string | null; token?: string };
 
@@ -419,7 +433,21 @@ export type CoreUser = {
 };
 
 export type ModulePage = { module: string; path: string; title: string };
-export type Capabilities = { version: string; node: string; modules: string[]; pages: ModulePage[]; record?: boolean };
+export type EngineCap = {
+  display_name: string;
+  collation_bound?: boolean;
+  protocols?: { name: string; primary?: boolean }[];
+  features: Record<string, boolean>;
+};
+export type Capabilities = {
+  version: string;
+  node: string;
+  modules: string[];
+  pages: ModulePage[];
+  record?: boolean;
+  engines?: Record<string, EngineCap>;
+  warnings?: string[];
+};
 
 let csrf = "";
 

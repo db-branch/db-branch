@@ -150,3 +150,29 @@ func TestBases_ベースごとの権限canを一覧と個別の応答に載せ�
 		t.Errorf("single = %v", one["can"])
 	}
 }
+
+func TestRefresh_source_dump未対応エンジンは409feature_not_supportedを返す(t *testing.T) {
+	old := domain.DefaultRuntimes
+	reg := domain.NewRuntimeRegistry()
+	_ = reg.Register(domain.EngineSpec{
+		Engine:       "nodump",
+		Capabilities: domain.RuntimeCaps{Query: true, SourceDump: false},
+	})
+	domain.DefaultRuntimes = reg
+	t.Cleanup(func() { domain.DefaultRuntimes = old })
+
+	f := newFixture(t)
+	f.branches.bases["ext"] = domain.Base{
+		Name: name("ext"), Runtime: domain.RuntimeRef{Engine: "nodump", Version: "1.0"}, Status: domain.BaseReady,
+	}
+	resp, body := f.do(t, "PUT", "/v1/bases/ext/refresh", refreshBody())
+	if resp.StatusCode != 409 || errCode(body) != "feature_not_supported" {
+		t.Fatalf("PUT refresh on unsupported engine = %d %v, want 409 feature_not_supported", resp.StatusCode, body)
+	}
+
+	f.branches.refreshes = map[string]domain.BaseRefresh{"ext": {Base: name("ext"), Every: time.Hour}}
+	resp, body = f.do(t, "POST", "/v1/bases/ext/refresh/run", nil)
+	if resp.StatusCode != 409 || errCode(body) != "feature_not_supported" {
+		t.Fatalf("POST refresh/run on unsupported engine = %d %v, want 409 feature_not_supported", resp.StatusCode, body)
+	}
+}

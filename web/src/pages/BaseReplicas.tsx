@@ -24,7 +24,12 @@ export function ReplicasCard({ base }: { base: Base }) {
   const others = (cluster?.nodes ?? []).map((n) => n.name).filter((n) => n !== base.node);
   if (!cluster || cluster.nodes.length < 2) return null;
   const draining = (base.holders ?? []).filter((h) => h.state === "draining");
-  const skipped = (base.holders ?? []).some((h) => h.state === "skipped");
+  const skippedHolders = (base.holders ?? []).filter((h) => h.state === "skipped");
+  const skipped = skippedHolders.length > 0;
+  const skippedOSOnly =
+    skipped &&
+    base.runtime.split("@")[0] === "postgres" &&
+    skippedHolders.every((h) => (h.reason ?? "").startsWith("other OS:"));
   const dirty = all !== (current === null) || (!all && [...chosen].sort().join(",") !== [...(current ?? [])].sort().join(","));
   const toggle = (n: string) => setChosen((c) => (c.includes(n) ? c.filter((x) => x !== n) : [...c, n]));
   const save = async () => {
@@ -54,7 +59,13 @@ export function ReplicasCard({ base }: { base: Base }) {
         ))}
       </dl>
       {draining.length > 0 && <p className="muted">{t("These nodes give up their copy once no branch on them uses the base.")}</p>}
-      {skipped && <p className="muted">{t("PostgreSQL data depends on the operating system, so these nodes get no copy and cannot run branches of this base.")}</p>}
+      {skipped && (
+        <p className="muted">
+          {skippedOSOnly
+            ? t("PostgreSQL data depends on the operating system, so these nodes get no copy and cannot run branches of this base.")
+            : t("Some nodes cannot hold copies of this base and cannot run its branches (see each skipped node's reason).")}
+        </p>
+      )}
       {manage && (
         <>
           <div className="form">

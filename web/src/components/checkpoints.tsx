@@ -1,8 +1,8 @@
 import { FormEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { api, Branch, HistoryRestorePreview, HistoryTx } from "../api";
-import { useCapabilities } from "../lib/caps";
+import { engineHasFeature, useCapabilities } from "../lib/caps";
 import { checkpointNameProblem, MAX_CHECKPOINT_NAME, newestFirst, notes, spaceWarning } from "../lib/checkpoints";
-import { bytes, formatDateTime, formatTime, relative } from "../lib/format";
+import { bytes, engineLabel, formatDateTime, formatTime, relative } from "../lib/format";
 import { hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, txNumber } from "../lib/history";
 import { GNode, mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
@@ -65,7 +65,15 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const restoreWhy = why("branch.restore");
   const deleteWhy = !allow("branch.checkpoint.delete") && !allow("branch.checkpoint_delete") ? noRole : !ready ? t("Available once it is ready.") : undefined;
   const forkWhy = !allow("branch.fork") ? noRole : b.status !== "ready" && b.status !== "paused" ? t("Available once it is ready.") : undefined;
-  const mergeWhy = !allow("branch.merge") ? noRole : b.status !== "ready" && b.status !== "paused" ? t("Available once it is ready.") : undefined;
+  const bEngine = engineLabel(b.runtime).engine;
+  const mergeWhy =
+    engineHasFeature(caps, bEngine, "branch_merge") === false
+      ? `${t("Not supported for this engine")}: ${t("Branch merging is not supported for this engine.")}`
+      : !allow("branch.merge")
+        ? noRole
+        : b.status !== "ready" && b.status !== "paused"
+          ? t("Available once it is ready.")
+          : undefined;
 
   const shape = useMemo(() => JSON.stringify([graph?.lines, graph?.items.map((c) => c.name)]), [graph]);
   useEffect(() => {

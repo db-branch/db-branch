@@ -41,7 +41,7 @@ func (s *Service) PlaceBranch(ctx context.Context, req CreateBranchRequest) (str
 	if err != nil {
 		return "", err
 	}
-	p := domain.Placement{Want: req.Node, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
+	p := domain.Placement{Want: req.Node, Engine: base.Runtime.Engine, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
 	if p.Nodes, err = s.nodes(ctx); err != nil {
 		return "", err
 	}
@@ -71,6 +71,11 @@ func (s *Service) nodes(ctx context.Context) ([]domain.Node, error) {
 		n := domain.Node{Name: s.Node, LastSeen: s.Clock(), System: domain.NodeSystem{Distro: s.Distro}}
 		if s.HostMemory != nil {
 			n.MemoryMB, n.ArcMaxMB = s.HostMemory()
+		}
+		for eng := range s.Servers {
+			if !domain.IsBuiltinEngine(eng) {
+				n.RuntimeModules = append(n.RuntimeModules, domain.RuntimeModuleName(string(eng))+" local")
+			}
 		}
 		return []domain.Node{n}, nil
 	}
@@ -157,6 +162,9 @@ func (s *Service) reserveBranch(ctx context.Context, req CreateBranchRequest) (d
 	}
 	base, snap, err := s.branchSource(ctx, req)
 	if err != nil {
+		return domain.Branch{}, err
+	}
+	if _, err := s.server(base.Runtime); err != nil {
 		return domain.Branch{}, err
 	}
 	if s.deletingBases[base.Name] {

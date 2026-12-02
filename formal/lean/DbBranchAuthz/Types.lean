@@ -130,6 +130,7 @@ inductive Endpoint where
   | licenseRenew
   | moduleRead
   | moduleInstall
+  | moduleRuntimeInstall
   | moduleRemove
   | moduleForget
   | updateRead

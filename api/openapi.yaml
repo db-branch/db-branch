@@ -3288,6 +3288,50 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+  /v1/modules/runtime:
+    post:
+      tags: [modules]
+      operationId: installRuntimeModule
+      summary: Install or upgrade a cluster-synced runtime module
+      x-dbb-action: module.install
+      x-dbb-token-scopes: [full]
+      description: |-
+        Records a signed GitHub-released runtime module in the cluster so every node installs the verified release archive and loads the engine. Refuses while older cluster nodes (0.4.5 or earlier) are still present.
+
+        **Action:** `module.install`. Needs a console session of an admin, the local socket, or a `full` token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstallRuntimeModule'}
+      responses:
+        '200':
+          description: The recorded runtime module specification.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModuleSpec'}
+        '400':
+          description: 'invalid_request: invalid module specification or reference.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: 'not_found: upgrade requested for an uninstalled runtime module.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'conflict: already installed without upgrade, downgrade refused, key mismatch, or repo mismatch.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: 'not_initialized or cluster_upgrading.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/modules/{name}:
     delete:
       tags: [modules]
@@ -5193,6 +5237,10 @@ components:
           type: array
           items: {type: string}
           description: Modules the node runs, as `name version`.
+        runtime_modules:
+          type: array
+          items: {type: string}
+          description: External runtime modules loaded on the node, as `rt-<engine> <version>`.
         metrics:
           oneOf:
             - {$ref: '#/components/schemas/NodeMetrics'}
@@ -5660,12 +5708,34 @@ components:
       additionalProperties: false
       example:
         values: {branch.default_ttl: 72h, backup.interval: 12h}
+    ModuleAssetSpec:
+      type: object
+      properties:
+        name: {type: string}
+        url: {type: string, format: uri}
+        sha256: {type: string}
+        size: {type: integer, format: int64}
+      required: [name, url, sha256, size]
     ModuleSpec:
       type: object
       properties:
         name: {type: string}
         version: {type: string}
         wanted: {type: boolean}
+        kind:
+          type: string
+          enum: [runtime]
+        source:
+          type: string
+          enum: [apt, local, github]
+        repo: {type: string}
+        tag: {type: string}
+        key_id: {type: string}
+        key_fingerprint: {type: string}
+        public_key: {type: string}
+        assets:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/ModuleAssetSpec'}
       required: [name, version, wanted]
       example: {name: history, version: 0.2.0, wanted: true}
     Module:
@@ -5680,8 +5750,17 @@ components:
           description: '`runtime` for a database engine (named `rt-<engine>`); absent for a plugin of the agent.'
         source:
           type: string
-          enum: [apt, local]
-          description: For a runtime module, whether the cluster installs its package (`apt`) or the operator puts it on each node (`local`).
+          enum: [apt, local, github]
+          description: For a runtime module, whether the cluster installs its package (`apt`), the operator puts it on each node (`local`), or the cluster distributes a signed GitHub release (`github`).
+        repo:
+          type: string
+          description: GitHub repository (`owner/repo`) for a cluster-synced runtime module.
+        tag:
+          type: string
+          description: Release tag for a cluster-synced runtime module.
+        key_id:
+          type: string
+          description: Trusted signing key ID for a cluster-synced runtime module.
         requires_license: {type: boolean, description: The module works only under a license key (after the trial).}
         beta: {type: boolean, description: 'True when the module is outside the default listed set (`audit`, `auth`, `history`, `proxysql`). Omitted otherwise.'}
         nodes:
@@ -5721,6 +5800,13 @@ components:
       required: [name]
       additionalProperties: false
       example: {name: history, version: ''}
+    InstallRuntimeModule:
+      type: object
+      properties:
+        spec: {$ref: '#/components/schemas/ModuleSpec'}
+        upgrade: {type: boolean, description: Allow upgrading an already-installed cluster runtime module.}
+      required: [spec]
+      additionalProperties: false
     License:
       type: object
       description: What a license key says. The key itself is never returned.

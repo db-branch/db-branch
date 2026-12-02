@@ -637,6 +637,8 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodGet, "/v1/modules", nil
 	case "module_install":
 		return http.MethodPost, "/v1/modules", map[string]any{}
+	case "module_runtime_install":
+		return http.MethodPost, "/v1/modules/runtime", map[string]any{}
 	case "module_remove":
 		return http.MethodDelete, "/v1/modules/audit", nil
 	case "module_forget":

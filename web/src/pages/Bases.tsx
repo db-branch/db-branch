@@ -5,6 +5,7 @@ import { Engine, Icon, Status } from "../components/marks";
 import { Dialog, Drawer, Empty, ErrorLine, ErrorText, Field, Info } from "../components/ui";
 import { skippedReasons } from "../lib/bases";
 import { FilterBar } from "../components/filterbar";
+import { engineDisplayName } from "../lib/caps";
 import { engineOf, filterBases, optionsOf } from "../lib/filter";
 import { useFilter } from "../lib/usefilter";
 import { GoContext } from "../lib/gocontext";
@@ -593,7 +594,7 @@ function CreateBase({ onClose }: { onClose: () => void }) {
           <select value={chosen} onChange={(e) => setRuntime(e.target.value)}>
             {runtimes?.map((r) => (
               <option key={r.runtime} value={r.runtime}>
-                {r.runtime}
+                {engineDisplayName(caps, engineOf(r.runtime))} ({r.runtime})
               </option>
             ))}
           </select>

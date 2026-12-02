@@ -181,6 +181,34 @@ func (r *RuntimeRegistry) Parse(s string) (RuntimeRef, error) {
 	return RuntimeRef{Engine: Engine(engine), Version: version}, nil
 }
 
+// ParseStored parses "engine@version" from persisted state. If engine is
+// registered in r, its VersionPattern is enforced; otherwise engine and version
+// syntax are validated safely so nodes without a loaded module can still read
+// cluster state without failing JSON decoding.
+func (r *RuntimeRegistry) ParseStored(s string) (RuntimeRef, error) {
+	engine, version, ok := strings.Cut(s, "@")
+	if !ok || !enginePattern.MatchString(engine) {
+		return RuntimeRef{}, fmt.Errorf("%w %q: want engine@version", ErrInvalidRuntime, s)
+	}
+	if spec, known := r.Spec(Engine(engine)); known {
+		if !spec.versionRE.MatchString(version) {
+			return RuntimeRef{}, fmt.Errorf("%w %q: want engine@version, e.g. mysql@8.4.13 or postgres@17.2", ErrInvalidRuntime, s)
+		}
+		return RuntimeRef{Engine: Engine(engine), Version: version}, nil
+	}
+	if !safeStoredVersion(version) {
+		return RuntimeRef{}, fmt.Errorf("%w %q: invalid version", ErrInvalidRuntime, s)
+	}
+	return RuntimeRef{Engine: Engine(engine), Version: version}, nil
+}
+
+func safeStoredVersion(v string) bool {
+	if !printableToken(v, 64) || strings.HasPrefix(v, "-") || strings.Contains(v, "..") || !strings.ContainsAny(v, "0123456789") {
+		return false
+	}
+	return !strings.ContainsAny(v, `/\;%$"'`)
+}
+
 // DSN is the URL a client uses to reach an instance of the engine.
 func (e EngineSpec) DSN(host string, port int, user, password string) string {
 	if e.FormatDSN != nil {

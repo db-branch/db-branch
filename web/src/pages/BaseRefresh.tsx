@@ -2,6 +2,8 @@ import { FormEvent, useState } from "react";
 import { api, Base, BaseRefresh, canBase } from "../api";
 import { Dialog, ErrorLine, ErrorText, Field } from "../components/ui";
 import { serverError } from "../lib/errors";
+import { engineHasFeature, useCapabilities } from "../lib/caps";
+import { engineOf } from "../lib/filter";
 import { formatDateTime, relative } from "../lib/format";
 import { useLive, useNow } from "../lib/live";
 import { t } from "../lib/i18n";
@@ -10,6 +12,7 @@ import { t } from "../lib/i18n";
 // the source (never its password), interval, last run and next run.
 export function RefreshCard({ base }: { base: Base }) {
   const { data: refresh, error: loadError, reload } = useLive(() => api.baseRefresh(base.name), ["base", "operation"]);
+  const caps = useCapabilities();
   const [editing, setEditing] = useState(false);
   const [confirmingOff, setConfirmingOff] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -19,6 +22,16 @@ export function RefreshCard({ base }: { base: Base }) {
   const refreshing = base.operation?.kind === "base.refresh";
   const idle = base.status === "ready" && !base.operation;
 
+  if (engineHasFeature(caps, engineOf(base.runtime), "source_dump") === false) {
+    return (
+      <section className="panel refresh-card" aria-label={t("Scheduled refresh")}>
+        <h2>{t("Scheduled refresh")}</h2>
+        <p className="muted small">
+          {t("Not supported for this engine")}: {t("Scheduled refresh from a source dump is not supported for this engine.")}
+        </p>
+      </section>
+    );
+  }
   if (refresh === undefined) return loadError ? <ErrorLine error={loadError} /> : null;
   if (refresh === null && !manage) return null;
   return (

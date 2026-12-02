@@ -49,7 +49,7 @@ func (s *Server) status(ctx context.Context) (ClusterStatus, error) {
 
 // single is the cluster of one node.
 func (s *Server) single(ctx context.Context) ClusterStatus {
-	n := NodeStatus{Name: s.Node, Host: s.Host, Version: s.Version, Leader: true, Voter: true, Modules: s.activeModules()}
+	n := NodeStatus{Name: s.Node, Host: s.Host, Version: s.Version, Leader: true, Voter: true, Modules: s.activeModules(), RuntimeModules: s.activeRuntimeModules()}
 	if s.System != nil {
 		n.System = s.System(ctx)
 	}
@@ -201,9 +201,13 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request, svc Branches) {
 		want := domain.OriginDistro(origin, latest, nodes)
 		missing := 0
 		for _, n := range nodes {
-			if up[n.Name] && !have[n.Name] && b.Wants(n.Name) && domain.SameDistro(want, n.System.Distro) {
-				missing++
+			if !up[n.Name] || have[n.Name] || !b.Wants(n.Name) || !domain.SameDistro(want, n.System.Distro) {
+				continue
 			}
+			if !domain.IsBuiltinEngine(b.Runtime.Engine) && !n.HasRuntimeModule(b.Runtime.Engine) {
+				continue
+			}
+			missing++
 		}
 		p.sample("dbbranch_base_replicas_missing", map[string]string{"base": b.Name.String()}, missing)
 	}
