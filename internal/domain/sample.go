@@ -16,6 +16,9 @@ const (
 	// DefaultSampleMySQLSeries is the default MySQL series for sample bases so
 	// created branches can immediately try upgrading to 8.4.
 	DefaultSampleMySQLSeries = "8.0"
+	// DefaultSampleMariaDBSeries is the default MariaDB series for sample bases
+	// so created branches can immediately try upgrading to 11.8 or 12.3.
+	DefaultSampleMariaDBSeries = "11.4"
 	// DefaultSamplePostgresSeries is the default PostgreSQL series for sample bases
 	// so created branches can immediately try upgrading to 19.
 	DefaultSamplePostgresSeries = "18"
@@ -23,6 +26,9 @@ const (
 
 //go:embed sample/mysql_shop.sql
 var sampleMySQL string
+
+//go:embed sample/mariadb_shop.sql
+var sampleMariaDB string
 
 //go:embed sample/postgres_shop.sql
 var samplePostgres string
@@ -32,6 +38,8 @@ func SampleSQL(engine Engine) (string, bool) {
 	switch engine {
 	case MySQL:
 		return sampleMySQL, true
+	case MariaDB:
+		return sampleMariaDB, true
 	case Postgres:
 		return samplePostgres, true
 	default:
@@ -44,7 +52,7 @@ func SampleRuntimeSuitable(ref RuntimeRef) bool {
 	switch ref.Engine {
 	case MySQL:
 		return !strings.HasPrefix(ref.Version, "5.")
-	case Postgres:
+	case MariaDB, Postgres:
 		return true
 	default:
 		return false
@@ -56,6 +64,8 @@ func SampleDefaultSeries(engine Engine) (string, bool) {
 	switch engine {
 	case MySQL:
 		return DefaultSampleMySQLSeries, true
+	case MariaDB:
+		return DefaultSampleMariaDBSeries, true
 	case Postgres:
 		return DefaultSamplePostgresSeries, true
 	default:
@@ -67,7 +77,7 @@ func SampleDefaultSeries(engine Engine) (string, bool) {
 // MySQL 8.0.46, "18" for PostgreSQL 18.7), or "" for unknown engines.
 func RuntimeSeries(ref RuntimeRef) string {
 	switch ref.Engine {
-	case MySQL:
+	case MySQL, MariaDB:
 		return MySQLSeries(ref.Version)
 	case Postgres:
 		m := pgMajor(parseVersion(ref.Version))

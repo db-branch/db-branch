@@ -110,7 +110,7 @@ export function statusShape(status: string): Shape {
 
 export function engineLabel(runtime: string): { engine: string; short: string; version: string } {
   const [engine, version] = runtime.split("@");
-  return { engine, short: engine === "postgres" ? "Pg" : "My", version };
+  return { engine, short: engine === "postgres" ? "Pg" : engine === "mariadb" ? "Ma" : "My", version };
 }
 
 export function storageShare(s: { used: number; referenced: number } | null, max: number): { total: number; own: number } {

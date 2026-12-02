@@ -327,6 +327,25 @@ func TestConnectFormat_F11互換クライアント接続ファイルを生成す
 	if c, out, _ := runConnectCLI(t, apiMaria, nil, "connect", "dev", "--format", "tableplus", "--include-password"); c != 0 || !strings.Contains(out, "mariadb://user%201:pw%202@") {
 		t.Errorf("tableplus percent encoding = (%d, %q)", c, out)
 	}
+	if c, _, eOut := runConnectCLI(t, apiMaria, func(bin string, _ []string, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
+		if bin != "mariadb" {
+			t.Errorf("bin = %q, want mariadb", bin)
+		}
+		return 0, nil
+	}, "connect", "dev", "--exec", "mariadb"); c != 0 {
+		t.Errorf("mariadb --exec mariadb failed: %s", eOut)
+	}
+	if c, _, eOut := runConnectCLI(t, apiMaria, func(bin string, _ []string, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
+		if bin != "mysql" {
+			t.Errorf("bin = %q, want mysql", bin)
+		}
+		return 0, nil
+	}, "connect", "dev", "--exec", "auto"); c != 0 {
+		t.Errorf("mariadb --exec auto failed: %s", eOut)
+	}
+	if c, _, _ := runConnectCLI(t, apiPG, nil, "connect", "dev", "--exec", "mariadb"); c == 0 {
+		t.Error("--exec mariadb on postgres should fail")
+	}
 	dangling := filepath.Join(dir, "dangling.xml")
 	if err := os.Symlink(filepath.Join(dir, "nonexistent-target.xml"), dangling); err == nil {
 		if c, _, _ := runConnectCLI(t, apiMaria, nil, "connect", "dev", "--format", "datagrip", "--out", dangling); c == 0 {

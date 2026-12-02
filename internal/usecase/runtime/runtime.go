@@ -113,7 +113,7 @@ func (s Service) AvailableReport(ctx context.Context, engine domain.Engine, seri
 	if cc, ok := s.Catalog.(domain.ContextualCatalog); ok {
 		return cc.AvailableReport(ctx, engine, series, platforms)
 	}
-	engines := []domain.Engine{domain.MySQL, domain.Postgres}
+	engines := []domain.Engine{domain.MySQL, domain.MariaDB, domain.Postgres}
 	if engine != "" {
 		engines = []domain.Engine{engine}
 	}

@@ -24,11 +24,16 @@ export type { SampleEngine };
 export function sampleEstimateText(engine: SampleEngine, installedRuntimes: string[], availableRuntimes: string[] = []): string {
   const ready = pickSampleRuntime(engine, installedRuntimes, availableRuntimes).installed;
   if (ready) {
-    return t("Uses the installed {engine} runtime (about 5 seconds).", { engine: engine === "mysql" ? "MySQL" : "PostgreSQL" });
+    const label = engine === "mysql" ? "MySQL" : engine === "mariadb" ? "MariaDB" : "PostgreSQL";
+    return t("Uses the installed {engine} runtime (about 5 seconds).", { engine: label });
   }
-  return engine === "mysql"
-    ? t("Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.")
-    : t("Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.");
+  if (engine === "mysql") {
+    return t("Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.");
+  }
+  if (engine === "mariadb") {
+    return t("Downloads MariaDB (~360 MB on x86_64) and takes about 15–45 seconds.");
+  }
+  return t("Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.");
 }
 
 export function sampleBuildSummary(engine: SampleEngine, installedRuntimes: string[], availableRuntimes: string[] = []): string {
@@ -65,6 +70,9 @@ export function SampleBaseCard({
         <div className="segmented small" role="radiogroup" aria-label={t("Engine")}>
           <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} disabled={busy} onClick={() => onEngineChange("mysql")}>
             MySQL
+          </button>
+          <button type="button" role="radio" aria-checked={engine === "mariadb"} className={engine === "mariadb" ? "on" : ""} disabled={busy} onClick={() => onEngineChange("mariadb")}>
+            MariaDB
           </button>
           <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} disabled={busy} onClick={() => onEngineChange("postgres")}>
             PostgreSQL
@@ -650,6 +658,9 @@ export function SampleBaseForm({
         <div className="segmented" role="radiogroup" aria-label={t("Engine")}>
           <button type="button" role="radio" aria-checked={engine === "mysql"} className={engine === "mysql" ? "on" : ""} onClick={() => onEngineChange("mysql")}>
             MySQL
+          </button>
+          <button type="button" role="radio" aria-checked={engine === "mariadb"} className={engine === "mariadb" ? "on" : ""} onClick={() => onEngineChange("mariadb")}>
+            MariaDB
           </button>
           <button type="button" role="radio" aria-checked={engine === "postgres"} className={engine === "postgres" ? "on" : ""} onClick={() => onEngineChange("postgres")}>
             PostgreSQL

@@ -7,6 +7,7 @@ import { Engine } from "./marks";
 const engines: [EngineFilter, string][] = [
   ["all", "All"],
   ["mysql", "MySQL"],
+  ["mariadb", "MariaDB"],
   ["postgres", "PostgreSQL"],
 ];
 

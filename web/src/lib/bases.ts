@@ -13,13 +13,13 @@ export type Choice = {
   masked: boolean;
 };
 
-export type EngineFilter = "all" | "mysql" | "postgres";
+export type EngineFilter = "all" | "mysql" | "mariadb" | "postgres";
 
 export function engineOf(runtime: string): string {
   return runtime.split("@")[0];
 }
 
-const ALIASES: Record<string, string> = { postgres: "postgres postgresql pg", mysql: "mysql" };
+const ALIASES: Record<string, string> = { postgres: "postgres postgresql pg", mysql: "mysql", mariadb: "mariadb" };
 
 // matches: every word of the query must appear (in any order) in the name,
 // description, engine or version; the engine filter narrows further.

@@ -165,8 +165,8 @@ export const ja: Record<string, string> = {
   "Let's create a Branch from an existing Base and copy its connection details.":
     "既存の Base から Branch を作成し、接続情報をコピーしてみましょう。",
   "Create a sample Base": "サンプルの Base を作成",
-  "Choose MySQL or PostgreSQL and press \"Create a sample Base\". If the engine is not installed yet, db-branch downloads it first.":
-    "MySQL または PostgreSQL を選んで「サンプルの Base を作成」を押してください。エンジンが未導入なら自動でダウンロードします。",
+  "Choose MySQL, MariaDB, or PostgreSQL and press \"Create a sample Base\". If the engine is not installed yet, db-branch downloads it first.":
+    "MySQL、MariaDB、または PostgreSQL を選んで「サンプルの Base を作成」を押してください。エンジンが未導入なら自動でダウンロードします。",
   "Wait for the sample Base": "サンプル Base の完了を待つ",
   "db-branch is preparing the sample Base and taking its first Snapshot. This step advances automatically once it is ready.":
     "サンプルの Base を準備し、最初の Snapshot を取得しています。完了すると自動で次の手順へ進みます。",
@@ -194,6 +194,8 @@ export const ja: Record<string, string> = {
     "導入済みの {engine} ランタイムを使って作成します（約 5 秒）。",
   "Downloads MySQL (~80 MB on x86_64, ~800 MB on arm64) and takes about 30–60 seconds.":
     "MySQL（x86_64 で約 80 MB、arm64 で約 800 MB）をダウンロードするため、約 30〜60 秒かかります。",
+  "Downloads MariaDB (~360 MB on x86_64) and takes about 15–45 seconds.":
+    "MariaDB（x86_64 で約 360 MB）をダウンロードするため、約 15〜45 秒かかります。",
   "Downloads PostgreSQL (~10 MB) and takes about 15–30 seconds.":
     "PostgreSQL（約 10 MB）をダウンロードするため、約 15〜30 秒かかります。",
   "Creating sample Base…": "サンプルの Base を作成中…",

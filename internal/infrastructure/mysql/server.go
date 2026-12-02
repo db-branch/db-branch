@@ -70,12 +70,88 @@ func (m *Server) errLog(s domain.Server) string       { return filepath.Join(m.l
 func (m *Server) socket(s domain.Server) string {
 	return filepath.Join(m.RunRoot, s.ID, "mysqld.sock")
 }
+func isMariaDB(s domain.Server) bool {
+	return s.Runtime.Engine == domain.MariaDB
+}
+
+var (
+	mysqlDataMarkers   = []string{"mysql.ibd", "#innodb_redo", "auto.cnf", filepath.Join("mysql", "user.MYD")}
+	mariadbDataMarkers = []string{"aria_log_control", "mariadb_upgrade_info", filepath.Join("mysql", "global_priv.frm"), filepath.Join("mysql", "global_priv.MAD")}
+)
+
+func firstExistingMarker(dir string, relPaths []string) (string, error) {
+	for _, rel := range relPaths {
+		_, err := os.Stat(filepath.Join(dir, rel))
+		if err == nil {
+			return rel, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+func checkDataDirEngine(s domain.Server) error {
+	if s.DataDir == "" {
+		return nil
+	}
+	opposingMarkers := mariadbDataMarkers
+	opposingEngine := "MariaDB"
+	if isMariaDB(s) {
+		opposingMarkers = mysqlDataMarkers
+		opposingEngine = "MySQL"
+	}
+	if m, err := firstExistingMarker(s.DataDir, opposingMarkers); err != nil {
+		return err
+	} else if m != "" {
+		return fmt.Errorf("refusing to run %s on %s data directory %s (found %s)", s.Runtime, opposingEngine, s.DataDir, m)
+	}
+	infoData, err := os.ReadFile(filepath.Join(s.DataDir, "mysql_upgrade_info"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	// MariaDB <= 10.11 writes "<ver>-MariaDB" into mysql_upgrade_info; non-MariaDB contents indicate MySQL.
+	info := strings.TrimSpace(string(infoData))
+	if info == "" {
+		return nil
+	}
+	if strings.Contains(info, "MariaDB") != isMariaDB(s) {
+		return fmt.Errorf("refusing to run %s on %s data directory %s (found mysql_upgrade_info)", s.Runtime, opposingEngine, s.DataDir)
+	}
+	return nil
+}
+
+func (m *Server) secureDir(s domain.Server) string {
+	return filepath.Join(m.dir(s), "secure")
+}
+
 func (m *Server) bin(s domain.Server, name string) string {
+	if isMariaDB(s) {
+		switch name {
+		case "mysqld":
+			name = "mariadbd"
+		case "mysql":
+			name = "mariadb"
+		case "mysqladmin":
+			name = "mariadb-admin"
+		case "mysqlcheck":
+			name = "mariadb-check"
+		case "mysql_upgrade":
+			name = "mariadb-upgrade"
+		}
+	}
 	return filepath.Join(m.RuntimeDir(s.Runtime), "bin", name)
 }
 func unit(s domain.Server) string { return "db-branch-mysqld@" + s.ID + ".service" }
 
 func (m *Server) writeConfig(s domain.Server) error {
+	if err := checkDataDirEngine(s); err != nil {
+		return err
+	}
 	// The service user must traverse StateRoot to reach its own instance directory.
 	if err := os.MkdirAll(m.StateRoot, 0o755); err != nil {
 		return err
@@ -90,6 +166,16 @@ func (m *Server) writeConfig(s domain.Server) error {
 	// below for links while root writes them.
 	if err := m.chownConfig(m.dir(s)); err != nil {
 		return err
+	}
+	if isMariaDB(s) {
+		// 0o750 owned by root:db-branch keeps secure_file_priv readable only to
+		// the service user and not writable by mariadbd.
+		if err := os.MkdirAll(m.secureDir(s), 0o750); err != nil {
+			return err
+		}
+		if err := m.chownConfig(m.secureDir(s)); err != nil {
+			return err
+		}
 	}
 	cnf, _ := m.config(s)
 	if err := fsutil.WriteFresh(m.cnf(s), []byte(cnf), 0o640); err != nil {
@@ -137,6 +223,11 @@ func (m *Server) chownConfig(paths ...string) error {
 // config renders the instance's my.cnf for the server's runtime. Options the
 // runtime no longer knows are dropped or renamed (notes says which).
 func (m *Server) config(s domain.Server) (cnf string, notes []string) {
+	securePriv := "secure_file_priv=NULL"
+	if isMariaDB(s) {
+		// MariaDB interprets "NULL" literally as a directory path and exits.
+		securePriv = "secure_file_priv=" + m.secureDir(s)
+	}
 	lines := []string{
 		"# Written by db-branch. Changes are overwritten.",
 		"[mysqld]",
@@ -149,7 +240,7 @@ func (m *Server) config(s domain.Server) (cnf string, notes []string) {
 		"log-error=" + m.errLog(s),
 		"skip-name-resolve",
 		// No file import or export through SQL, whatever a login may do.
-		"secure_file_priv=NULL",
+		securePriv,
 		"local_infile=OFF",
 		fmt.Sprintf("innodb_buffer_pool_size=%dM", s.MemoryMB),
 		// ZFS is copy-on-write: torn pages cannot happen, so doublewrite only costs writes.
@@ -161,19 +252,22 @@ func (m *Server) config(s domain.Server) (cnf string, notes []string) {
 		lines = append(lines, "skip-networking")
 	}
 	series := domain.MySQLSeries(s.Runtime.Version)
-	if seriesAtLeast(series, "8.0") {
-		// The X plugin exists from 8.0; 5.x does not know the option and refuses to start.
-		lines = append(lines, "mysqlx=OFF")
+	extra := s.Extra
+	if !isMariaDB(s) {
+		if seriesAtLeast(series, "8.0") {
+			// The X plugin exists from 8.0; 5.x does not know the option and refuses to start.
+			lines = append(lines, "mysqlx=OFF")
+		}
+		if partialRevokes(s.Runtime.Version) {
+			// Branch logins are kept out of the mysql schema (see CreateUser).
+			lines = append(lines, "partial_revokes=ON")
+		}
+		if s.LegacyAuth && series == "8.4" {
+			// 8.4 ships mysql_native_password disabled; 8.0 has it, 9.0 removed it.
+			lines = append(lines, "mysql_native_password=ON")
+		}
+		extra, notes = adaptOptions(series, s.Extra)
 	}
-	if partialRevokes(s.Runtime.Version) {
-		// Branch logins are kept out of the mysql schema (see CreateUser).
-		lines = append(lines, "partial_revokes=ON")
-	}
-	if s.LegacyAuth && series == "8.4" {
-		// 8.4 ships mysql_native_password disabled; 8.0 has it, 9.0 removed it.
-		lines = append(lines, "mysql_native_password=ON")
-	}
-	extra, notes := adaptOptions(series, s.Extra)
 	return strings.Join(append(lines, append(extra, "")...), "\n"), notes
 }
 
@@ -197,6 +291,14 @@ func (m *Server) Initialize(ctx context.Context, s domain.Server) error {
 	if err := m.chown(s.DataDir); err != nil {
 		return err
 	}
+	if isMariaDB(s) {
+		rt := m.RuntimeDir(s.Runtime)
+		_, err := m.Run.Run(ctx, filepath.Join(rt, "scripts", "mariadb-install-db"),
+			"--defaults-file="+m.cnf(s), "--basedir="+rt, "--datadir="+s.DataDir,
+			"--user=db-branch", "--skip-name-resolve", "--skip-test-db",
+			"--auth-root-authentication-method=normal")
+		return err
+	}
 	if !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "5.7") {
 		// 5.6 has no --initialize-insecure: its script builds the data directory. Without
 		// --skip-name-resolve it would also add accounts for the host name.
@@ -212,6 +314,9 @@ func (m *Server) Initialize(ctx context.Context, s domain.Server) error {
 // server UUID, and removes any stale error.log from a previous dataset so
 // verifyShutdown cannot mistake an older shutdown line for this dataset's state.
 func (m *Server) PrepareClone(_ context.Context, s domain.Server) error {
+	if err := checkDataDirEngine(s); err != nil {
+		return err
+	}
 	stale, _ := filepath.Glob(filepath.Join(s.DataDir, "*.pid"))
 	for _, p := range append(stale, filepath.Join(s.DataDir, "auto.cnf"), m.errLog(s), m.legacyErrLog(s)) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -403,7 +508,11 @@ func localHost(bind string) string {
 // Admin is root over the instance's socket.
 func (m *Server) Admin(s domain.Server) domain.AdminAccess {
 	rt := m.RuntimeDir(s.Runtime)
-	return domain.AdminAccess{Engine: domain.MySQL, Host: localHost(m.Bind), Socket: m.socket(s), Port: s.Port, User: "root",
+	engine := s.Runtime.Engine
+	if engine == "" {
+		engine = domain.MySQL
+	}
+	return domain.AdminAccess{Engine: engine, Host: localHost(m.Bind), Socket: m.socket(s), Port: s.Port, User: "root",
 		BinDir: filepath.Join(rt, "bin"), LibDir: filepath.Join(rt, "lib")}
 }
 
@@ -467,7 +576,7 @@ func (m *Server) CreateUser(ctx context.Context, s domain.Server, user, password
 	if err := m.createUser(ctx, s, user, password); err != nil {
 		return err
 	}
-	if !partialRevokes(s.Runtime.Version) {
+	if isMariaDB(s) || !partialRevokes(s.Runtime.Version) {
 		return nil
 	}
 	// INSERT on the mysql schema is enough to CREATE USER, and with UPDATE on it a login
@@ -500,7 +609,7 @@ func partialRevokes(version string) bool {
 func (m *Server) createUser(ctx context.Context, s domain.Server, user, password string) error {
 	u, pw := quoteMySQL(user), quoteMySQL(password)
 	series := domain.MySQLSeries(s.Runtime.Version)
-	if !seriesAtLeast(series, "5.7") {
+	if !isMariaDB(s) && !seriesAtLeast(series, "5.7") {
 		// 5.6: no CREATE USER IF NOT EXISTS (GRANT ... IDENTIFIED BY makes the account), and the
 		// install script left anonymous accounts and root for other hosts without a password.
 		return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
@@ -513,7 +622,7 @@ func (m *Server) createUser(ctx context.Context, s domain.Server, user, password
 	// plugin fails (Error 1524) if an existing account still uses the unloaded
 	// plugin; switching to caching_sha2_password avoids that.
 	alterAuth := "IDENTIFIED BY " + pw
-	if seriesAtLeast(series, "9.0") || (series == "8.4" && !s.LegacyAuth) {
+	if !isMariaDB(s) && (seriesAtLeast(series, "9.0") || (series == "8.4" && !s.LegacyAuth)) {
 		alterAuth = "IDENTIFIED WITH caching_sha2_password BY " + pw
 	}
 	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
@@ -535,8 +644,13 @@ func (m *Server) ExecAs(ctx context.Context, s domain.Server, user, password, sq
 	// --binary-mode disables \r\n -> \n normalization in the mysql client,
 	// which would leave a trailing \r inside DELIMITER directives.
 	normalized := strings.ReplaceAll(sql, "\r\n", "\n")
+	args := []string{"--socket=" + m.socket(s), "--binary-mode"}
+	if isMariaDB(s) {
+		args = append(args, "--sandbox")
+	}
+	args = append(args, "--batch", "--user="+user)
 	_, err := m.Run.RunInputEnv(ctx, []string{"MYSQL_PWD=" + password}, strings.NewReader(normalized),
-		m.bin(s, "mysql"), "--socket="+m.socket(s), "--binary-mode", "--batch", "--user="+user)
+		m.bin(s, "mysql"), args...)
 	return err
 }
 
@@ -599,7 +713,7 @@ func (m *Server) UpdateStats(ctx context.Context, s domain.Server) error {
 // ResetCloneHistory clears inherited binary logs and GTID history on a freshly
 // forked branch so a recorded child begins its own history cleanly.
 func (m *Server) ResetCloneHistory(ctx context.Context, s domain.Server) error {
-	if seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "8.4") {
+	if !isMariaDB(s) && seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "8.4") {
 		return m.Exec(ctx, s, "RESET BINARY LOGS AND GTIDS")
 	}
 	return m.Exec(ctx, s, "RESET MASTER")
@@ -615,7 +729,7 @@ func (m *Server) DropUser(ctx context.Context, s domain.Server, user string) err
 		return errors.New("mysql cannot drop root login")
 	}
 	u := quoteMySQL(user)
-	if !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "5.7") {
+	if !isMariaDB(s) && !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "5.7") {
 		return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
 			"DELETE FROM mysql.user WHERE User = %s AND Host = '%%'; FLUSH PRIVILEGES", u))
 	}

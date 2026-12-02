@@ -89,6 +89,14 @@ func TestPinnedKeys_埋め込み公開鍵が正しい指紋で読み込める(t 
 			t.Errorf("MySQL key[%d] fingerprint = %s, want %s", i, got, want)
 		}
 	}
+
+	mariaKeys, err := upstream.MariaDBKeyring()
+	if err != nil {
+		t.Fatalf("MariaDBKeyring: %v", err)
+	}
+	if len(mariaKeys) != 1 || formatFingerprint(mariaKeys[0].PrimaryKey.Fingerprint) != upstream.MariaDBFingerprint {
+		t.Fatalf("MariaDB key fingerprint mismatch: got %v", mariaKeys)
+	}
 }
 
 func TestVerifyClearsigned_署名検証の成功と拒否(t *testing.T) {

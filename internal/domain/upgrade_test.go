@@ -56,6 +56,13 @@ func TestCheckUpgradePath_許す道と断る道を見分ける(t *testing.T) {
 		{"postgres@19.0", "postgres@18.7", "downgrade"},
 		{"postgres@9.6.1", "postgres@10.1", ""},
 		{"postgres@9.6.1", "postgres@9.6.5", ""},
+		{"mariadb@11.4.12", "mariadb@11.4.14", ""},
+		{"mariadb@10.11.20", "mariadb@11.4.14", ""},
+		{"mariadb@10.11.20", "mariadb@12.3.4", ""},
+		{"mariadb@11.4.14", "mariadb@11.8.10", ""},
+		{"mariadb@11.4.14", "mariadb@10.11.20", "downgrade"},
+		{"mariadb@11.4.14", "mariadb@11.4.14", "already runs"},
+		{"mariadb@11.4.14", "mysql@8.4.13", "one engine"},
 	}
 	for _, c := range cases {
 		err := domain.CheckUpgradePath(rt(c.from), rt(c.to))

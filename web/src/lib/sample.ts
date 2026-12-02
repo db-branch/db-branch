@@ -1,7 +1,7 @@
-// Selecting the default runtime for a sample Base (MySQL 8.0 / PostgreSQL 18)
+// Selecting the default runtime for a sample Base (MySQL 8.0 / MariaDB 11.4 / PostgreSQL 18)
 // so a Branch created from it can immediately try Branch -> Upgrade.
 
-export type SampleEngine = "mysql" | "postgres";
+export type SampleEngine = "mysql" | "mariadb" | "postgres";
 
 export type SampleRuntimeChoice = {
   runtime: string;
@@ -31,19 +31,21 @@ function cmpVersion(a: string, b: string): number {
 export function isSampleRuntimeSuitable(runtime: string): boolean {
   const [engine, version = ""] = runtime.split("@");
   if (engine === "mysql") return version !== "" && !version.startsWith("5.");
-  if (engine === "postgres") return version !== "";
+  if (engine === "mariadb" || engine === "postgres") return version !== "";
   return false;
 }
 
 export function runtimeSeries(runtime: string): string {
   const { engine, v } = parseParts(runtime);
-  if (engine === "mysql") return `${v[0]}.${v[1]}`;
+  if (engine === "mysql" || engine === "mariadb") return `${v[0]}.${v[1]}`;
   if (engine === "postgres") return v[0] >= 10 ? `${v[0]}` : `${v[0]}.${v[1]}`;
   return "";
 }
 
 export function defaultSampleSeries(engine: SampleEngine): string {
-  return engine === "mysql" ? "8.0" : "18";
+  if (engine === "mysql") return "8.0";
+  if (engine === "mariadb") return "11.4";
+  return "18";
 }
 
 function newestMatch(list: string[], engine: SampleEngine, series: string): string | null {
@@ -73,5 +75,8 @@ export function pickSampleRuntime(engine: SampleEngine, installed: string[], ava
 }
 
 export function sampleRuntimeLabel(engine: SampleEngine, choice: SampleRuntimeChoice): string {
-  return choice.runtime || (engine === "mysql" ? "MySQL 8.0" : "PostgreSQL 18");
+  if (choice.runtime) return choice.runtime;
+  if (engine === "mysql") return "MySQL 8.0";
+  if (engine === "mariadb") return "MariaDB 11.4";
+  return "PostgreSQL 18";
 }

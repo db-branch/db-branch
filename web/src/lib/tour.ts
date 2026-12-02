@@ -95,7 +95,7 @@ export function adminTourSteps({ includeSample, lang }: { includeSample: boolean
           anchors: ["[data-tour=sample-base-submit]", "[data-tour=sample-base]"],
           interactive: true,
           title: t("Create a sample Base"),
-          body: t("Choose MySQL or PostgreSQL and press \"Create a sample Base\". If the engine is not installed yet, db-branch downloads it first."),
+          body: t("Choose MySQL, MariaDB, or PostgreSQL and press \"Create a sample Base\". If the engine is not installed yet, db-branch downloads it first."),
         },
         {
           id: "wait-base",

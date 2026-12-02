@@ -12,10 +12,10 @@ import (
 // RuntimeRef.UnmarshalText refuses an engine it does not know).
 var DefaultRuntimes = NewBuiltinRuntimes()
 
-// NewBuiltinRuntimes returns a new registry holding only MySQL and PostgreSQL.
+// NewBuiltinRuntimes returns a new registry holding the built-in engines (MySQL, MariaDB, PostgreSQL).
 func NewBuiltinRuntimes() *RuntimeRegistry {
 	r := NewRuntimeRegistry()
-	for _, s := range []EngineSpec{mysqlSpec(), postgresSpec()} {
+	for _, s := range []EngineSpec{mysqlSpec(), mariadbSpec(), postgresSpec()} {
 		if err := r.Register(s); err != nil {
 			panic(err) // the built-in declarations are fixed: a mistake shows in every test
 		}
@@ -41,6 +41,21 @@ func mysqlSpec() EngineSpec {
 			UpdateStats: true,
 		},
 		CheckUpgradePath: checkMySQLPath,
+	}
+}
+
+func mariadbSpec() EngineSpec {
+	return EngineSpec{
+		Engine:      MariaDB,
+		DisplayName: "MariaDB",
+		ZFSProps:    builtinZFSProps(),
+		Protocols:   []ProtocolPort{{Name: "mysql", Primary: true}},
+		Capabilities: RuntimeCaps{
+			Query: true, Checkpoints: true, LiveFreeze: false, Upgrade: true,
+			SourceDump: true, BranchMerge: false, HistoryRecord: false,
+			UpdateStats: true,
+		},
+		CheckUpgradePath: checkMariaDBPath,
 	}
 }
 

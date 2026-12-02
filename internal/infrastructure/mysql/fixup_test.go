@@ -221,3 +221,23 @@ func TestDropDebug_消せなければ失敗しFixupも止まる(t *testing.T) {
 		t.Error("Fixup: want error")
 	}
 }
+
+func TestMariaDBFixup_テストとベンチとデバッグバイナリを消す(t *testing.T) {
+	rt := t.TempDir()
+	touch(t, filepath.Join(rt, "mariadb-test", "t", "sample.test"))
+	touch(t, filepath.Join(rt, "sql-bench", "run-all-tests"))
+	touch(t, filepath.Join(rt, "bin", "mariadbd-debug"))
+	touch(t, filepath.Join(rt, "bin", "mariadbd"))
+
+	if err := mysql.MariaDBFixup(rt); err != nil {
+		t.Fatalf("MariaDBFixup: %v", err)
+	}
+	for _, gone := range []string{"mariadb-test", "sql-bench", filepath.Join("bin", "mariadbd-debug")} {
+		if _, err := os.Lstat(filepath.Join(rt, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s should be removed: %v", gone, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(rt, "bin", "mariadbd")); err != nil {
+		t.Errorf("mariadbd should stay: %v", err)
+	}
+}

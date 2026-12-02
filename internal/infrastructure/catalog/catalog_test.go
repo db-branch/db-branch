@@ -306,6 +306,26 @@ func TestDefault_同梱のカタログにMySQL5系があり_amd64だけで_チ�
 	}
 }
 
+func TestDefault_同梱のカタログにMariaDB4つのLTSがあり_amd64だけで_チェックサムを持つ(t *testing.T) {
+	c, err := catalog.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"10.11.20", "11.4.14", "11.8.10", "12.3.4"} {
+		ref := domain.RuntimeRef{Engine: domain.MariaDB, Version: v}
+		arts, err := c.Lookup(ref, "amd64")
+		if err != nil || len(arts) != 1 {
+			t.Fatalf("%s: %v %v", v, arts, err)
+		}
+		if !strings.HasPrefix(arts[0].URL, "https://") || !strings.HasSuffix(arts[0].URL, ".tar.gz") || len(arts[0].SHA256) != 64 || arts[0].Size == 0 {
+			t.Errorf("%s: %+v", v, arts[0])
+		}
+		if _, err := c.Lookup(ref, "arm64"); err == nil {
+			t.Errorf("%s has no arm64 build", v)
+		}
+	}
+}
+
 func TestNewerVersion_境界ケースを比較する(t *testing.T) {
 	cases := []struct {
 		a, b string

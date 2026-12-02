@@ -45,7 +45,7 @@ func job(engine domain.Engine, dbs ...string) domain.SourceDumpJob {
 func providers(r *recorder) domain.ProviderSet {
 	set := domain.ProviderSet{}
 	for e, hook := range map[domain.Engine]func(srcdump.StreamFunc) func(context.Context, domain.SourceDumpJob, string) error{
-		domain.Postgres: srcdump.PostgresDump, domain.MySQL: srcdump.MySQLDump,
+		domain.Postgres: srcdump.PostgresDump, domain.MySQL: srcdump.MySQLDump, domain.MariaDB: srcdump.MariaDBDump,
 	} {
 		spec, _ := domain.DefaultRuntimes.Spec(e)
 		set[e] = runtimeprovider.New(spec, nil, runtimeprovider.Hooks{DumpSource: hook(r.stream)})
@@ -114,9 +114,28 @@ func TestDump_MySQLはmysqldumpに一度で全データベースを渡す(t *tes
 	}
 }
 
+func TestDump_MariaDBはmariadbDumpを使いMySQL専用オプションを付けない(t *testing.T) {
+	d, r := newDumper(t)
+	path, err := d.Dump(context.Background(), job(domain.MariaDB, "app", "billing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Discard(path)
+	if len(r.calls) != 1 || r.calls[0].name != "/rt/bin/mariadb-dump" {
+		t.Fatalf("calls = %+v", r.calls)
+	}
+	args := strings.Join(r.calls[0].args, " ")
+	if strings.Contains(args, "set-gtid-purged") {
+		t.Errorf("mariadb-dump does not know --set-gtid-purged: %q", args)
+	}
+	if !strings.Contains(args, "--databases app billing") {
+		t.Errorf("args %q missing databases", args)
+	}
+}
+
 func TestDump_パスワードはコマンドラインにも環境の空欄にも出さない(t *testing.T) {
 	d, r := newDumper(t)
-	for _, e := range []domain.Engine{domain.Postgres, domain.MySQL} {
+	for _, e := range []domain.Engine{domain.Postgres, domain.MySQL, domain.MariaDB} {
 		j := job(e, "app")
 		path, err := d.Dump(context.Background(), j)
 		if err != nil {

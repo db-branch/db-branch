@@ -13,10 +13,20 @@ import (
 // PrepareRuntime (the runtime fixup), Query and DumpSource are used: they come
 // from packages this one does not depend on, and a feature without its hook is
 // declared unsupported.
+// NewProvider builds the MySQL runtimeprovider.Provider around srv.
 func NewProvider(srv *Server, extra runtimeprovider.Hooks) *runtimeprovider.Provider {
-	spec, ok := domain.DefaultRuntimes.Spec(domain.MySQL)
+	return newEngineProvider(domain.MySQL, srv, extra)
+}
+
+// NewMariaDBProvider builds the MariaDB runtimeprovider.Provider around srv.
+func NewMariaDBProvider(srv *Server, extra runtimeprovider.Hooks) *runtimeprovider.Provider {
+	return newEngineProvider(domain.MariaDB, srv, extra)
+}
+
+func newEngineProvider(engine domain.Engine, srv *Server, extra runtimeprovider.Hooks) *runtimeprovider.Provider {
+	spec, ok := domain.DefaultRuntimes.Spec(engine)
 	if !ok {
-		panic("mysql is not registered in domain.DefaultRuntimes")
+		panic(fmt.Sprintf("%s is not registered in domain.DefaultRuntimes", engine))
 	}
 	return runtimeprovider.New(spec, srv, runtimeprovider.Hooks{
 		PrepareRuntime: extra.PrepareRuntime,

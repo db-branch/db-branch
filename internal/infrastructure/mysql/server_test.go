@@ -105,7 +105,7 @@ func (f *fakeSystem) RunInputEnv(ctx context.Context, env []string, in io.Reader
 		return []byte("inactive\n"), nil
 	case strings.HasPrefix(call, "systemctl show"):
 		return []byte(f.stopResult + "\n"), nil
-	case strings.HasPrefix(call, "mysqladmin"):
+	case strings.HasPrefix(call, "mysqladmin"), strings.HasPrefix(call, "mariadb-admin"):
 		if f.pingFails > 0 {
 			f.pingFails--
 			return nil, &execx.Error{Command: call, Err: errors.New("exit 1")}

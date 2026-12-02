@@ -6,6 +6,7 @@ describe("isSampleRuntimeSuitable", () => {
     expect(isSampleRuntimeSuitable("mysql@5.7.44")).toBe(false);
     expect(isSampleRuntimeSuitable("mysql@8.0.46")).toBe(true);
     expect(isSampleRuntimeSuitable("mysql@8.4.13")).toBe(true);
+    expect(isSampleRuntimeSuitable("mariadb@11.4.14")).toBe(true);
     expect(isSampleRuntimeSuitable("postgres@18.7")).toBe(true);
     expect(isSampleRuntimeSuitable("clickhouse@25.3.1")).toBe(false);
   });
@@ -15,6 +16,7 @@ describe("runtimeSeries", () => {
   it("returns series strings for MySQL and PostgreSQL", () => {
     expect(runtimeSeries("mysql@8.0.46")).toBe("8.0");
     expect(runtimeSeries("mysql@8.4.13-custom")).toBe("8.4");
+    expect(runtimeSeries("mariadb@11.4.14")).toBe("11.4");
     expect(runtimeSeries("postgres@18.7")).toBe("18");
     expect(runtimeSeries("postgres@19.0")).toBe("19");
   });
@@ -51,6 +53,7 @@ describe("pickSampleRuntime", () => {
     const c = pickSampleRuntime("mysql", ["mysql@5.7.44"], []);
     expect(c).toEqual({ runtime: "", installed: false });
     expect(sampleRuntimeLabel("mysql", c)).toBe("MySQL 8.0");
+    expect(sampleRuntimeLabel("mariadb", pickSampleRuntime("mariadb", [], []))).toBe("MariaDB 11.4");
     expect(sampleRuntimeLabel("postgres", pickSampleRuntime("postgres", [], []))).toBe("PostgreSQL 18");
   });
 });

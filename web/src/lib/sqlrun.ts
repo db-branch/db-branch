@@ -35,6 +35,7 @@ export function splitStatements(text: string, engine?: string): string[] {
     code = false;
     inCondComment = false;
   };
+  const my = engine === "mysql" || engine === "mariadb";
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -42,7 +43,7 @@ export function splitStatements(text: string, engine?: string): string[] {
     if (c === "'" || c === '"' || c === "`") {
       code = true;
       const pgEscape = engine === "postgres" && c === "'" && i > 0 && (text[i - 1] === "e" || text[i - 1] === "E") && (i === 1 || !/[A-Za-z0-9_$]/.test(text[i - 2]));
-      const backslashEscape = c === "'" ? (engine === "postgres" ? pgEscape : true) : c === '"' ? engine === "mysql" : false;
+      const backslashEscape = c === "'" ? (engine === "postgres" ? pgEscape : true) : c === '"' ? my : false;
       i++;
       while (i < text.length) {
         if (backslashEscape && text[i] === "\\") i += 2;
@@ -56,13 +57,13 @@ export function splitStatements(text: string, engine?: string): string[] {
       inCondComment = false;
       i += 2;
     } else if (
-      (two === "--" && (engine !== "mysql" || i + 2 === text.length || /[\s\x00-\x1f]/.test(text[i + 2]))) ||
-      (c === "#" && engine !== "postgres" && (engine === "mysql" || (text[i + 1] !== ">" && text[i + 1] !== "-")))
+      (two === "--" && (!my || i + 2 === text.length || /[\s\x00-\x1f]/.test(text[i + 2]))) ||
+      (c === "#" && engine !== "postgres" && (my || (text[i + 1] !== ">" && text[i + 1] !== "-")))
     ) {
       const nl = text.indexOf("\n", i);
       i = nl < 0 ? text.length : nl;
     } else if (!inCondComment && two === "/*") {
-      if (engine === "mysql") {
+      if (my) {
         if (text.startsWith("/*!", i)) {
           inCondComment = true;
           i += 3;
@@ -88,7 +89,7 @@ export function splitStatements(text: string, engine?: string): string[] {
           }
         }
       }
-    } else if (c === "$" && engine !== "mysql") {
+    } else if (c === "$" && !my) {
       const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
       code = true;
       if (m) {

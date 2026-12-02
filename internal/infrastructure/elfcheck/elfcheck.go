@@ -74,11 +74,17 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 			}
 			return nil
 		}
-		if strings.HasSuffix(name, "-debug") || slices.Contains(opts.SkipNames, name) {
+		isSkipped := func(base string) bool {
+			return strings.HasSuffix(base, "-debug") || slices.Contains(opts.SkipNames, base)
+		}
+		if isSkipped(name) {
 			return nil
 		}
 		realPath, err := filepath.EvalSymlinks(path)
 		if err != nil {
+			return nil
+		}
+		if isSkipped(filepath.Base(realPath)) {
 			return nil
 		}
 		relToRoot, err := filepath.Rel(realRoot, realPath)
@@ -424,13 +430,27 @@ func EngineExtraLibDirs(engine domain.Engine) []string {
 }
 
 // EngineSkipNames returns base file names unused under db-branch's fixed
-// configuration (for example llvmjit.so, because Postgres runs with jit=off and
-// db-branch does not install libllvm).
+// configuration (for example llvmjit.so under Postgres jit=off, or optional
+// Galera/RocksDB/CONNECT/OQGRAPH/Cracklib/Snappy plugins/tools under MariaDB).
 func EngineSkipNames(engine domain.Engine) []string {
-	if engine == domain.Postgres {
+	switch engine {
+	case domain.Postgres:
 		return []string{"llvmjit.so"}
+	case domain.MariaDB:
+		return []string{
+			"garbd",
+			"mariadb-ldb",
+			"sst_dump",
+			"libgalera_smm.so",
+			"cracklib_password_check.so",
+			"ha_connect.so",
+			"ha_oqgraph.so",
+			"ha_rocksdb.so",
+			"provider_snappy.so",
+		}
+	default:
+		return nil
 	}
-	return nil
 }
 
 // slicesContains helper kept explicit for clarity when deduplicating search dirs.

@@ -37,6 +37,14 @@ describe("which runtimes a Branch may move to (the server's rules)", () => {
     expect(upgradeProblem("postgres@19.0", "postgres@18.7")).toContain("Downgrades");
     expect(upgradeProblem("postgres@9.6.1", "postgres@10.1")).toBe("");
   });
+  it("allows MariaDB in-series and cross-LTS upgrades and refuses downgrades", () => {
+    expect(upgradeProblem("mariadb@11.4.12", "mariadb@11.4.14")).toBe("");
+    expect(upgradeProblem("mariadb@10.11.20", "mariadb@11.4.14")).toBe("");
+    expect(upgradeProblem("mariadb@10.11.20", "mariadb@12.3.4")).toBe("");
+    expect(upgradeProblem("mariadb@11.4.14", "mariadb@10.11.20")).toContain("Downgrades");
+    expect(upgradeProblem("mariadb@11.4.14", "mysql@8.4.13")).toContain("one engine");
+    expect(upgradeTargets("mariadb@10.11.20", ["mysql@8.4.13", "mariadb@10.11.20", "mariadb@12.3.4", "mariadb@11.4.14"])).toEqual(["mariadb@11.4.14", "mariadb@12.3.4"]);
+  });
   it("lists the installed targets, oldest first, leaving out the ones it cannot reach", () => {
     expect(upgradeTargets("mysql@8.0.46", ["postgres@18.6", "mysql@8.0.46", "mysql@9.4.0", "mysql@8.4.13", "mysql@8.2.0"])).toEqual(["mysql@8.2.0", "mysql@8.4.13"]);
     expect(upgradeTargets("mysql@8.4.13", ["mysql@8.4.13"])).toEqual([]);

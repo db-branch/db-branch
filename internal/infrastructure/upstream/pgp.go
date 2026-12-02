@@ -26,6 +26,8 @@ import (
 const (
 	// PGDGFingerprint is PostgreSQL Global Development Group's APT repository signing key (ACCC4CF8).
 	PGDGFingerprint = "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+	// MariaDBFingerprint is MariaDB Release Signing Key's primary fingerprint (C74CD1D8).
+	MariaDBFingerprint = "177F4010FE56CA3336300305F1656F24C74CD1D8"
 )
 
 // MySQLFingerprints are Oracle MySQL Release Engineering's signing keys
@@ -45,11 +47,19 @@ var (
 	mysql2022KeyAsc []byte
 	//go:embed keys/mysql-legacy.asc
 	mysqlLegacyKeyAsc []byte
+	//go:embed keys/mariadb.asc
+	mariadbKeyAsc []byte
 )
 
 // PGDGKeyring returns the embedded PGDG keyring verified against PGDGFingerprint.
 func PGDGKeyring() (openpgp.EntityList, error) {
 	return LoadPinnedKeyring([][]byte{pgdgKeyAsc}, []string{PGDGFingerprint})
+}
+
+// MariaDBKeyring returns the embedded MariaDB Signing Key keyring verified
+// against MariaDBFingerprint.
+func MariaDBKeyring() (openpgp.EntityList, error) {
+	return LoadPinnedKeyring([][]byte{mariadbKeyAsc}, []string{MariaDBFingerprint})
 }
 
 // MySQLKeyring returns the embedded Oracle MySQL Release Engineering keyring

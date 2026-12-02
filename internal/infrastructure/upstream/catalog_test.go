@@ -39,6 +39,12 @@ func TestCatalog_組み込みはオフラインで解決しクラスタ共有と
 		HTTP:          deadSrv.Client(),
 		CacheDir:      t.TempDir(),
 	}
+	mdb := &upstream.MariaDBClient{
+		APIBase:     deadURL,
+		ArchiveBase: deadURL,
+		HTTP:        deadSrv.Client(),
+		CacheDir:    t.TempDir(),
+	}
 
 	var raftArts []domain.Artifact
 	cat := &upstream.Catalog{
@@ -51,6 +57,7 @@ func TestCatalog_組み込みはオフラインで解決しクラスタ共有と
 		},
 		PGDG:      pgdg,
 		MySQL:     my,
+		MariaDB:   mdb,
 		HostGLIBC: func() string { return "2.39" },
 	}
 
@@ -60,6 +67,10 @@ func TestCatalog_組み込みはオフラインで解決しクラスタ共有と
 	got, err := cat.ResolveRuntime(ctx, domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}, "amd64")
 	if err != nil || len(got) != 1 {
 		t.Fatalf("embedded mysql@8.4.13 offline = %v, %v", got, err)
+	}
+	gotMDB, err := cat.ResolveRuntime(ctx, domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, "amd64")
+	if err != nil || len(gotMDB) != 1 {
+		t.Fatalf("embedded mariadb@11.4.14 offline = %v, %v", gotMDB, err)
 	}
 	gotPG, err := cat.Resolve(ctx, domain.RuntimeRef{Engine: domain.Postgres, Version: "18.7"}, "amd64/ubuntu-24.04")
 	if err != nil || len(gotPG) != 3 {
@@ -93,6 +104,46 @@ func TestCatalog_組み込みはオフラインで解決しクラスタ共有と
 	// 4. Air-gapped non-builtin fails with ErrUpstreamUnreachable
 	if _, err := cat.Resolve(ctx, domain.RuntimeRef{Engine: domain.MySQL, Version: "8.0.38"}, "amd64"); !errors.Is(err, domain.ErrUpstreamUnreachable) {
 		t.Errorf("airgap non-builtin err = %v, want ErrUpstreamUnreachable", err)
+	}
+	if _, err := cat.Resolve(ctx, domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.13"}, "amd64"); !errors.Is(err, domain.ErrUpstreamUnreachable) {
+		t.Errorf("airgap non-builtin mariadb err = %v, want ErrUpstreamUnreachable", err)
+	}
+
+	// 5. MariaDB offline report keeps built-ins + upstream error; arm64 marked unsupported.
+	mdbRep := cat.AvailableReport(ctx, domain.MariaDB, "11.4", []string{"amd64/ubuntu-24.04", "arm64/ubuntu-24.04"})
+	if len(mdbRep.Items) == 0 || len(mdbRep.UpstreamErrors) == 0 {
+		t.Fatalf("mariadb airgap report = %+v", mdbRep)
+	}
+	if mdbRep.Items[0].Compatible || mdbRep.Items[0].ReasonCode != "unsupported_arch" {
+		t.Errorf("mariadb on arm64 cluster = %+v", mdbRep.Items[0])
+	}
+
+	// 6. nil MariaDB client yields ErrRuntimeNotFound on non-embedded Resolve.
+	cat.MariaDB = nil
+	if _, err := cat.Resolve(ctx, domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.13"}, "amd64"); !errors.Is(err, domain.ErrRuntimeNotFound) {
+		t.Errorf("nil MariaDB client Resolve = %v", err)
+	}
+
+	// 7. MariaDB upstream success adds extra version in AvailableReport.
+	mdbOKSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"releases":{"11.4.13":{"release_name":"MariaDB Server 11.4.13","files":[{"file_name":"mariadb-11.4.13-linux-systemd-x86_64.tar.gz","signature":"sig"}]}}}`))
+	}))
+	defer mdbOKSrv.Close()
+	cat.MariaDB = &upstream.MariaDBClient{
+		APIBase:         mdbOKSrv.URL,
+		ArchiveBase:     mdbOKSrv.URL,
+		HTTP:            mdbOKSrv.Client(),
+		SupportedSeries: []string{"11.4"},
+	}
+	repOK := cat.AvailableReport(ctx, domain.MariaDB, "11.4", []string{"amd64/ubuntu-24.04"})
+	found13 := false
+	for _, it := range repOK.Items {
+		if it.Runtime == "mariadb@11.4.13" && !it.Builtin && it.Compatible {
+			found13 = true
+		}
+	}
+	if !found13 {
+		t.Errorf("missing upstream mariadb@11.4.13 in %+v", repOK.Items)
 	}
 }
 
@@ -190,18 +241,20 @@ func TestCatalog_混合OSクラスタとarm64クラスタで非互換の理由�
 		t.Errorf("engine=\"\" series=18 = %+v", rep18)
 	}
 
-	// Empty engine merges mysql and postgres items.
+	// Empty engine merges mysql, mariadb and postgres items.
 	allRep := cat.AvailableReport(ctx, "", "", []string{"amd64/ubuntu-24.04"})
-	var hasMy, hasPG bool
+	var hasMy, hasMDB, hasPG bool
 	for _, it := range allRep.Items {
-		if it.Engine == "mysql" {
+		switch it.Engine {
+		case "mysql":
 			hasMy = true
-		}
-		if it.Engine == "postgres" {
+		case "mariadb":
+			hasMDB = true
+		case "postgres":
 			hasPG = true
 		}
 	}
-	if !hasMy || !hasPG {
+	if !hasMy || !hasMDB || !hasPG {
 		t.Errorf("empty engine AvailableReport missing engines: %+v", allRep.Items)
 	}
 

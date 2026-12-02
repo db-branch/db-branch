@@ -754,7 +754,7 @@ type Module struct {
 // DBAccess is how a tool on the node reaches a database server as its
 // local admin: over the local socket, without a password.
 type DBAccess struct {
-	Engine string `json:"engine"` // "mysql" or "postgres"
+	Engine string `json:"engine"` // "mysql", "mariadb", or "postgres"
 	// Host and Port reach it over TCP (tools without socket support need
 	// a login of their own: create one over the socket and drop it after).
 	Host string `json:"host"`

@@ -1088,7 +1088,7 @@ paths:
       x-dbb-action: base.create
       x-dbb-token-scopes: [full]
       description: |-
-        Creates a sample base (`shop` by default) from built-in synthetic data. Unless `runtime` is given, it chooses the engine's default series (`mysql` 8.0 or `postgres` 18) so branches created from it can immediately test `branch upgrade` (to MySQL 8.4 or PostgreSQL 19): it reuses an already-installed suitable runtime in that series, or installs the newest patch of that series from the catalog (on every node in a cluster). Answers `202` with an operation of kind `base.create`.
+        Creates a sample base (`shop` by default) from built-in synthetic data. Unless `runtime` is given, it chooses the engine's default series (`mysql` 8.0, `mariadb` 11.4, or `postgres` 18) so branches created from it can immediately test `branch upgrade` (to MySQL 8.4, MariaDB 11.8/12.3, or PostgreSQL 19): it reuses an already-installed suitable runtime in that series, or installs the newest patch of that series from the catalog (on every node in a cluster). Answers `202` with an operation of kind `base.create`.
 
         **Action:** `base.create`. Needs a console session of an admin, the local socket, or a `full` token.
       requestBody:
@@ -1830,7 +1830,7 @@ paths:
         - {$ref: '#/components/parameters/NodeQuery'}
         - name: engine
           in: query
-          description: Filter by engine (`mysql`, `postgres`, or a runtime module engine).
+          description: Filter by engine (`mysql`, `mariadb`, `postgres`, or a runtime module engine).
           schema: {$ref: '#/components/schemas/Engine'}
         - name: series
           in: query
@@ -3764,12 +3764,12 @@ components:
       type: string
       pattern: ^[a-z][a-z0-9-]{0,30}@[0-9]+(\.[0-9]+)*(-[a-z0-9]+(\.[a-z0-9]+)*)?$
       description: A database engine version, written `engine@version`.
-      examples: [mysql@8.4.13, postgres@18.6]
+      examples: [mysql@8.4.13, mariadb@11.4.14, postgres@18.6]
     Engine:
       type: string
       pattern: ^[a-z][a-z0-9-]{0,30}$
-      description: Database engine identifier (for example `mysql`, `postgres`, or a runtime module's engine).
-      examples: [mysql, postgres]
+      description: Database engine identifier (for example `mysql`, `mariadb`, `postgres`, or a runtime module's engine).
+      examples: [mysql, mariadb, postgres]
     Duration:
       type: string
       description: A Go duration such as `72h`, `30m` or `1h30m`.

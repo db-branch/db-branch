@@ -12,6 +12,7 @@ type Engine string
 
 const (
 	MySQL    Engine = "mysql"
+	MariaDB  Engine = "mariadb"
 	Postgres Engine = "postgres"
 )
 

@@ -184,6 +184,9 @@ func TestSampleBase_runtime指定で任意の適格版を使え不正指定は40
 				{Engine: domain.MySQL, Version: "8.4.13"},
 				{Engine: domain.MySQL, Version: "8.0.46"},
 			},
+			domain.MariaDB: {
+				{Engine: domain.MariaDB, Version: "11.4.14"},
+			},
 			domain.Postgres: {
 				{Engine: domain.Postgres, Version: "19.0"},
 				{Engine: domain.Postgres, Version: "18.7"},
@@ -216,6 +219,19 @@ func TestSampleBase_runtime指定で任意の適格版を使え不正指定は40
 	}
 	if f.branches.bases["pg19"].Runtime.String() != "postgres@19.0" {
 		t.Errorf("pg19 runtime = %s, want postgres@19.0", f.branches.bases["pg19"].Runtime)
+	}
+
+	// Default MariaDB picks 11.4 series.
+	resp, body = f.do(t, "POST", "/v1/bases/sample", map[string]any{"engine": "mariadb", "name": "mshop"})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("mariadb sample status = %d, body = %v", resp.StatusCode, body)
+	}
+	op = f.waitOp(t, body["id"].(string))
+	if op.State != operation.Succeeded {
+		t.Fatalf("mariadb sample op = %s (%s)", op.State, op.Error)
+	}
+	if f.branches.bases["mshop"].Runtime.String() != "mariadb@11.4.14" {
+		t.Errorf("mshop runtime = %s, want mariadb@11.4.14", f.branches.bases["mshop"].Runtime)
 	}
 
 	// Invalid / mismatched / unsuitable runtime -> 400.

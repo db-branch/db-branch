@@ -354,7 +354,7 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 		if _, known := domain.DefaultRuntimes.Spec(eng); known {
 			fail(w, fmt.Errorf("sample base is not supported for engine %s: %w", eng, domain.ErrUnsupportedEngine))
 		} else {
-			fail(w, fmt.Errorf("%w: sample base supports mysql and postgres", domain.ErrInvalidRuntime))
+			fail(w, fmt.Errorf("%w: sample base supports mysql, mariadb, and postgres", domain.ErrInvalidRuntime))
 		}
 		return
 	}

@@ -78,7 +78,7 @@ func (a *App) connectCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&proxy, "proxy", false, "connect through ProxySQL")
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show the password in table output")
-	cmd.Flags().StringVar(&execClient, "exec", "", "launch an interactive DB client: mysql, psql, or auto")
+	cmd.Flags().StringVar(&execClient, "exec", "", "launch an interactive DB client: mysql, mariadb, psql, or auto")
 	cmd.Flags().StringVar(&format, "format", "", "generate a client connection file/URL: dbeaver, chat2db, datagrip, navicat, pgadmin, workbench, tableplus")
 	cmd.Flags().StringVar(&outPath, "out", "", "output file path for --format (use - for stdout)")
 	cmd.Flags().BoolVar(&includePassword, "include-password", false, "include password in generated --format output when supported")
@@ -207,13 +207,18 @@ func resolveExecClient(engine, client string) (string, error) {
 			return "", fmt.Errorf("--exec mysql cannot be used with %s branch", engine)
 		}
 		return "mysql", nil
+	case "mariadb":
+		if engine != "mysql" && engine != "mariadb" {
+			return "", fmt.Errorf("--exec mariadb cannot be used with %s branch", engine)
+		}
+		return "mariadb", nil
 	case "psql":
 		if engine != "postgres" {
 			return "", fmt.Errorf("--exec psql cannot be used with %s branch", engine)
 		}
 		return "psql", nil
 	default:
-		return "", fmt.Errorf("unsupported --exec client %q (supported: mysql, psql, auto)", client)
+		return "", fmt.Errorf("unsupported --exec client %q (supported: mysql, mariadb, psql, auto)", client)
 	}
 }
 
@@ -252,7 +257,7 @@ func (a *App) execBranchClient(conn branchConnection, client string, extraArgs [
 
 	var args []string
 	var env []string
-	if bin == "mysql" {
+	if bin == "mysql" || bin == "mariadb" {
 		cnfPath := filepath.Join(tmpDir, "my.cnf")
 		cnf := fmt.Sprintf("[client]\nhost=%s\nport=%d\nuser=%s\npassword=%s\n",
 			escapeMySQLOption(conn.Host), conn.Port, escapeMySQLOption(conn.User), escapeMySQLOption(conn.Password))
