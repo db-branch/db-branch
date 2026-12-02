@@ -14,11 +14,12 @@ var ErrRuntimeIncompatible = errors.New("runtime incompatible with host")
 type CompatIssueKind string
 
 const (
-	CompatGLIBC      CompatIssueKind = "glibc"
-	CompatGLIBCXX    CompatIssueKind = "glibcxx"
-	CompatCXXABI     CompatIssueKind = "cxxabi"
-	CompatMissingLib CompatIssueKind = "missing_library"
-	CompatWrongArch  CompatIssueKind = "wrong_arch"
+	CompatGLIBC         CompatIssueKind = "glibc"
+	CompatGLIBCXX       CompatIssueKind = "glibcxx"
+	CompatCXXABI        CompatIssueKind = "cxxabi"
+	CompatMissingLib    CompatIssueKind = "missing_library"
+	CompatMissingSymbol CompatIssueKind = "missing_symbol"
+	CompatWrongArch     CompatIssueKind = "wrong_arch"
 )
 
 // CompatIssue describes one compatibility problem found in an unpacked runtime.
@@ -46,6 +47,16 @@ func (issue CompatIssue) Format() string {
 		if issue.Binary != "" {
 			msg = fmt.Sprintf("%s requires %s, which is not found", issue.Binary, issue.Library)
 		}
+	case CompatMissingSymbol:
+		who := issue.Binary
+		if who == "" {
+			who = "extension"
+		}
+		prov := issue.Library
+		if prov == "" {
+			prov = "runtime"
+		}
+		msg = fmt.Sprintf("%s requires symbol %s, which is not provided by %s", who, issue.Required, prov)
 	case CompatWrongArch:
 		msg = fmt.Sprintf("%s is built for %s, not %s", issue.Binary, issue.Required, issue.Host)
 	default:
@@ -131,13 +142,16 @@ type NodeInstallFailure struct {
 
 // RuntimeInstallResult is the structured result of a runtime.install operation.
 type RuntimeInstallResult struct {
-	Runtime    RuntimeRef           `json:"runtime"`
-	Status     string               `json:"status"`
-	Code       string               `json:"code,omitempty"`
-	Error      string               `json:"error,omitempty"`
-	Issues     []CompatIssue        `json:"issues,omitempty"`
-	Nodes      []NodeInstallFailure `json:"nodes,omitempty"`
-	Suggestion string               `json:"suggestion,omitempty"`
+	Runtime         RuntimeRef           `json:"runtime"`
+	Extension       string               `json:"extension,omitempty"`
+	Status          string               `json:"status"`
+	Preload         []string             `json:"preload,omitempty"`
+	RestartRequired []string             `json:"restart_required,omitempty"`
+	Code            string               `json:"code,omitempty"`
+	Error           string               `json:"error,omitempty"`
+	Issues          []CompatIssue        `json:"issues,omitempty"`
+	Nodes           []NodeInstallFailure `json:"nodes,omitempty"`
+	Suggestion      string               `json:"suggestion,omitempty"`
 }
 
 // RuntimeInstallError carries a structured code, optional node/distro, and
@@ -186,9 +200,9 @@ func ErrorCodeForInstall(err error) string {
 		return "upstream_unreachable"
 	case errors.Is(err, ErrDownloadFailed):
 		return "download_failed"
-	case errors.Is(err, ErrRuntimeNotFound), errors.Is(err, ErrUnsupportedDistro), errors.Is(err, ErrUnsupportedArch):
+	case errors.Is(err, ErrRuntimeNotFound), errors.Is(err, ErrExtensionNotFound), errors.Is(err, ErrUnsupportedDistro), errors.Is(err, ErrUnsupportedArch):
 		return "runtime_unavailable"
-	case errors.Is(err, ErrRuntimeInstalled):
+	case errors.Is(err, ErrRuntimeInstalled), errors.Is(err, ErrExtensionInstalled):
 		return "already_exists"
 	default:
 		return "install_failed"

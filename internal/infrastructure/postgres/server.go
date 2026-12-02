@@ -86,15 +86,18 @@ func (p *Server) writeConfig(s domain.Server) error {
 	if err := os.MkdirAll(p.dir(s), 0o750); err != nil {
 		return err
 	}
-	env := strings.Join([]string{
+	envLines := []string{
 		"PG_BIN=" + filepath.Join(p.RuntimeDir(s.Runtime), "bin"),
 		"PG_DATA=" + s.DataDir,
 		fmt.Sprintf("PG_PORT=%d", s.Port),
 		"PG_BIND=" + p.listen(s),
 		fmt.Sprintf("PG_MEM=%d", s.MemoryMB),
 		"LD_LIBRARY_PATH=" + p.lib(s),
-		"",
-	}, "\n")
+	}
+	if proj := p.projEnv(s); proj != "" {
+		envLines = append(envLines, "PROJ_DATA="+proj, "PROJ_LIB="+proj)
+	}
+	env := strings.Join(append(envLines, ""), "\n")
 	envFile := filepath.Join(p.dir(s), "env")
 	// The directory first: from then on the service user cannot swap env for
 	// a link while root writes it.
@@ -160,8 +163,10 @@ func (p *Server) Initialize(ctx context.Context, s domain.Server) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.WriteString(hbaRemote)
-	return err
+	if _, err = f.WriteString(hbaRemote); err != nil {
+		return err
+	}
+	return p.syncConf(s)
 }
 
 // PrepareClone removes the cloned postmaster's pid file.
@@ -170,6 +175,9 @@ func (p *Server) PrepareClone(_ context.Context, s domain.Server) error {
 		if err := os.Remove(filepath.Join(s.DataDir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := p.syncConf(s); err != nil {
+		return err
 	}
 	return p.writeConfig(s)
 }
@@ -189,6 +197,9 @@ func (p *Server) Start(ctx context.Context, s domain.Server) error {
 		if err := p.CheckOwner(s.DataDir); err != nil {
 			return err
 		}
+	}
+	if err := p.syncConf(s); err != nil {
+		return err
 	}
 	if err := p.writeConfig(s); err != nil {
 		return err
@@ -303,6 +314,7 @@ func (p *Server) Stop(ctx context.Context, s domain.Server, mode domain.StopMode
 		_, _ = p.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
 		return nil
 	}
+	p.RecordExtensions(ctx, s)
 	if _, err := p.Run.Run(ctx, "systemctl", "stop", unit(s)); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("stop %s: %w", s.ID, ctx.Err())
@@ -349,6 +361,9 @@ func (p *Server) Admin(s domain.Server) domain.AdminAccess {
 func (p *Server) Exec(ctx context.Context, s domain.Server, sql string) error {
 	name, args := p.psql(s)
 	_, err := p.Run.RunInput(ctx, strings.NewReader(sql), name, args...)
+	if err == nil {
+		p.RecordExtensions(ctx, s)
+	}
 	return err
 }
 
@@ -480,6 +495,9 @@ func (p *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 	}
 	name, args := p.psql(s)
 	_, err = p.Run.RunInput(ctx, in, name, args...)
+	if err == nil {
+		p.RecordExtensions(ctx, s)
+	}
 	return err
 }
 
@@ -506,6 +524,7 @@ END $$;`); err != nil {
 	if err := p.ownObjects(ctx, s); err != nil {
 		return err
 	}
+	p.RecordExtensions(ctx, s)
 	name, args := p.tool(s, "vacuumdb", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "--all", "--freeze", "--analyze", "--quiet")
 	_, err := p.Run.Run(ctx, name, args...)
 	return err

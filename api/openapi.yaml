@@ -1880,6 +1880,160 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/runtimes/{engine}/{version}/extensions:
+    get:
+      tags: [runtimes]
+      operationId: listRuntimeExtensions
+      summary: List extensions installed on a PostgreSQL runtime
+      x-dbb-action: runtime.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Lists add-on PostgreSQL extensions installed on the runtime (`postgres@<version>`).
+
+        **Action:** `runtime.read`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - {$ref: '#/components/parameters/EnginePath'}
+        - {$ref: '#/components/parameters/VersionPath'}
+        - {$ref: '#/components/parameters/NodeQuery'}
+      responses:
+        '200':
+          description: Installed extensions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InstalledExtensionList'}
+        '400':
+          description: 'invalid_request: invalid runtime reference.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: runtime_not_installed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [runtimes]
+      operationId: installRuntimeExtension
+      summary: Install an extension onto a PostgreSQL runtime
+      x-dbb-action: runtime.install
+      x-dbb-token-scopes: [full]
+      description: |-
+        Installs a PostgreSQL add-on extension (such as `pgvector`, `postgis`, or `pg_cron`) onto an installed PostgreSQL runtime. In a cluster it resolves upstream PGDG packages on the leader, installs on every reachable node, replicates desired extensions to joining nodes, and reports any running instances needing a restart for `shared_preload_libraries`. Answers `202` with an operation of kind `runtime.extension.install`.
+
+        **Action:** `runtime.install`. Needs a console session of an admin, the local socket, or a `full` token.
+      parameters:
+        - {$ref: '#/components/parameters/EnginePath'}
+        - {$ref: '#/components/parameters/VersionPath'}
+        - {$ref: '#/components/parameters/NodeQuery'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstallExtension'}
+      responses:
+        '202':
+          description: Accepted. Poll the operation or follow the event stream.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+        '400':
+          description: 'invalid_request: malformed JSON, unknown field, or invalid runtime/extension name.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: runtime_not_installed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'already_exists: extension is already installed on this standalone runtime (cluster-wide requests return 202 with `status: already_installed` or `installed`).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '422':
+          description: 'runtime_unavailable or runtime_incompatible.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502':
+          description: 'signature_invalid, upstream_unreachable, or download_failed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/runtimes/{engine}/{version}/extensions/available:
+    get:
+      tags: [runtimes]
+      operationId: listAvailableRuntimeExtensions
+      summary: List extensions offered for a PostgreSQL runtime
+      x-dbb-action: runtime.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Lists supported PostgreSQL extensions offered for the runtime along with per-platform compatibility reasons and installation status.
+
+        **Action:** `runtime.read`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - {$ref: '#/components/parameters/EnginePath'}
+        - {$ref: '#/components/parameters/VersionPath'}
+        - {$ref: '#/components/parameters/NodeQuery'}
+      responses:
+        '200':
+          description: Offered extensions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AvailableExtensionList'}
+        '400':
+          description: 'invalid_request: invalid runtime reference.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/runtimes/{engine}/{version}/extensions/{extension}:
+    delete:
+      tags: [runtimes]
+      operationId: removeRuntimeExtension
+      summary: Remove an extension from a PostgreSQL runtime
+      x-dbb-action: runtime.remove
+      x-dbb-token-scopes: [full]
+      description: |-
+        Removes an installed extension from the runtime if no base or branch relies on it. In a cluster it verifies usage across every node before removing from all nodes (or `?node=` for a single node).
+
+        **Action:** `runtime.remove`. Needs a console session of an admin, the local socket, or a `full` token.
+      parameters:
+        - {$ref: '#/components/parameters/EnginePath'}
+        - {$ref: '#/components/parameters/VersionPath'}
+        - {$ref: '#/components/parameters/ExtensionPath'}
+        - {$ref: '#/components/parameters/NodeQuery'}
+      responses:
+        '204': {description: Done. No content.}
+        '400':
+          description: 'invalid_request: invalid runtime or extension name.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: runtime_not_installed or not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'in_use: a base or branch uses it, or a node is down.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /v1/operations:
     get:
       tags: [operations]
@@ -3718,6 +3872,12 @@ components:
       required: true
       description: The version, for example `18.6`.
       schema: {type: string}
+    ExtensionPath:
+      name: extension
+      in: path
+      required: true
+      description: PostgreSQL extension name or alias (for example `pgvector` or `postgis`).
+      schema: {type: string}
     ScopePath:
       name: scope
       in: path
@@ -3817,14 +3977,14 @@ components:
           examples: [op_01JC8Z6Q4M7V3X2N9K5R8T1W0B]
         kind:
           type: string
-          description: 'Task kind (for example `branch.create`, `branch.reset`, `branch.pause`, `branch.resume`, `branch.fork`, `branch.recreate`, `branch.delete`, `branch.restore`, `branch.upgrade`, `branch.merge`, `base.create`, `base.snapshot`, `base.load`, `base.refresh`, `runtime.install`). The set of kinds can grow; treat unknown values as strings.'
+          description: 'Task kind (for example `branch.create`, `branch.reset`, `branch.pause`, `branch.resume`, `branch.fork`, `branch.recreate`, `branch.delete`, `branch.restore`, `branch.upgrade`, `branch.merge`, `base.create`, `base.snapshot`, `base.load`, `base.refresh`, `runtime.install`, `runtime.extension.install`). The set of kinds can grow; treat unknown values as strings.'
           examples: [branch.create, branch.upgrade]
         target:
           type: object
           properties:
             resource:
               type: string
-              enum: [branch, base, runtime]
+              enum: [branch, base, runtime, runtime_extension]
             name: {type: string}
           required: [resource, name]
         node: {type: string, description: The node running the task.}
@@ -4372,7 +4532,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [glibc, glibcxx, cxxabi, missing_library, wrong_arch]
+          enum: [glibc, glibcxx, cxxabi, missing_library, missing_symbol, wrong_arch]
         binary: {type: string}
         library: {type: string}
         required: {type: string}
@@ -4394,9 +4554,10 @@ components:
       required: [node, code, error]
     RuntimeInstallResult:
       type: object
-      description: The `result` of a `runtime.install` operation.
+      description: The `result` of a `runtime.install` or `runtime.extension.install` operation.
       properties:
         runtime: {$ref: '#/components/schemas/RuntimeRef'}
+        extension: {type: string}
         status:
           type: string
           enum: [installed, already_installed, failed]
@@ -4409,6 +4570,12 @@ components:
           type: array
           items: {$ref: '#/components/schemas/NodeInstallFailure'}
         suggestion: {type: string}
+        preload:
+          type: array
+          items: {type: string}
+        restart_required:
+          type: array
+          items: {type: string}
       required: [runtime, status]
     MaskInfo:
       type: object
@@ -4860,6 +5027,71 @@ components:
       required: [runtime]
       additionalProperties: false
       example: {runtime: postgres@18.6}
+    InstallExtension:
+      type: object
+      properties:
+        extension: {type: string}
+      required: [extension]
+      additionalProperties: false
+      example: {extension: pgvector}
+    InstalledExtension:
+      type: object
+      properties:
+        name: {type: string}
+        version: {type: string}
+        sql_names:
+          type: array
+          items: {type: string}
+        preload:
+          type: array
+          items: {type: string}
+        files:
+          type: array
+          items: {type: string}
+        restart_required: {type: boolean}
+        affected_instances:
+          type: array
+          items: {type: string}
+      required: [name]
+    InstalledExtensionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/InstalledExtension'}
+        next_cursor: {type: 'null', description: 'Always null: lists are not paginated.'}
+      required: [items, next_cursor]
+    AvailableExtension:
+      type: object
+      properties:
+        name: {type: string}
+        runtime: {type: string}
+        version: {type: string}
+        description: {type: string}
+        license: {type: string}
+        preload: {type: boolean}
+        installed: {type: boolean}
+        compatible: {type: boolean}
+        reason_code: {type: string}
+        reason: {type: string}
+        nodes:
+          type: array
+          items: {type: string}
+      required: [name, compatible]
+    AvailableExtensionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AvailableExtension'}
+        next_cursor: {type: 'null', description: 'Always null: lists are not paginated.'}
+        warnings:
+          type: array
+          items: {type: string}
+        upstream_errors:
+          type: array
+          items: {$ref: '#/components/schemas/UpstreamError'}
+      required: [items, next_cursor]
     NodeSystem:
       type: object
       description: What the node reports about its system. `unknown` for nodes of older versions.
@@ -4950,6 +5182,12 @@ components:
           type: array
           items: {$ref: '#/components/schemas/RuntimeRef'}
           description: Engines installed on the node.
+        extensions:
+          type: object
+          additionalProperties:
+            type: array
+            items: {$ref: '#/components/schemas/InstalledExtension'}
+          description: Installed add-on extensions keyed by runtime reference.
         protocol: {type: integer, description: The newest cluster protocol the node speaks.}
         modules:
           type: array

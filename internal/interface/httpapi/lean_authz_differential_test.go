@@ -657,6 +657,14 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodPost, "/v1/runtimes", map[string]any{}
 	case "runtime_remove":
 		return http.MethodDelete, "/v1/runtimes/mysql/8.4.13", nil
+	case "runtime_ext_available":
+		return http.MethodGet, "/v1/runtimes/postgres/18.7/extensions/available", nil
+	case "runtime_ext_read":
+		return http.MethodGet, "/v1/runtimes/postgres/18.7/extensions", nil
+	case "runtime_ext_install":
+		return http.MethodPost, "/v1/runtimes/postgres/18.7/extensions", map[string]any{}
+	case "runtime_ext_remove":
+		return http.MethodDelete, "/v1/runtimes/postgres/18.7/extensions/pgvector", nil
 	case "operation_list":
 		return http.MethodGet, "/v1/operations", nil
 	case "operation_get":

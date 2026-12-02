@@ -72,6 +72,17 @@ const MAX_AUTO_CHECKPOINTS = 5;
 
 const notFound = (what: string) => fail(404, "not_found", `${what} not found`);
 
+const DEMO_PG_EXTENSIONS = [
+  { name: "pgvector", version: "0.8.2", description: "Vector similarity search (ivfflat and HNSW indexes)", license: "PostgreSQL", preload: false, sql_names: ["vector"] },
+  { name: "postgis", version: "3.5.3", description: "Spatial and geographic objects, indexes, and topology", license: "GPL-2.0+", preload: false, sql_names: ["postgis", "postgis_topology"] },
+  { name: "pg_cron", version: "1.6.7", description: "Job scheduler inside PostgreSQL (requires shared_preload_libraries)", license: "PostgreSQL", preload: true, sql_names: ["pg_cron"], preload_libs: ["pg_cron"] },
+  { name: "pg_partman", version: "5.2.4", description: "Time-based and serial-based table partition management", license: "PostgreSQL", preload: false, sql_names: ["pg_partman"] },
+  { name: "pgaudit", version: "18.0", description: "Session and object audit logging (requires shared_preload_libraries)", license: "PostgreSQL", preload: true, sql_names: ["pgaudit"], preload_libs: ["pgaudit"] },
+  { name: "hypopg", version: "1.4.2", description: "Hypothetical indexes for EXPLAIN plan analysis", license: "PostgreSQL", preload: false, sql_names: ["hypopg"] },
+  { name: "pg_repack", version: "1.5.2", description: "Online table and index reorganization without long locks", license: "BSD-3-Clause", preload: false, sql_names: ["pg_repack"] },
+  { name: "timescaledb", version: "2.19.3", description: "Time-series database extension (Apache-2.0 edition)", license: "Apache-2.0", preload: true, sql_names: ["timescaledb"], preload_libs: ["timescaledb"] },
+];
+
 export class DemoBackend {
   state: State;
   private listeners = new Set<Listener>();
@@ -80,6 +91,7 @@ export class DemoBackend {
   constructor(state?: State) {
     this.state = state ?? seed(Date.now());
     this.state.checkpoints ??= {}; // saved by a version without checkpoints
+    this.state.extensions ??= {};
     for (const br of this.state.branches) br.checkpoints ??= true; // likewise: the demo always can
     this.build();
   }
@@ -264,6 +276,15 @@ export class DemoBackend {
         s.available = s.available.filter((r) => r.runtime !== fx.runtime);
         this.emit("runtime.updated", { runtime: fx.runtime });
         return;
+      case "runtime.extension.install": {
+        const meta = DEMO_PG_EXTENSIONS.find((e) => e.name === fx.extension);
+        const cur = s.extensions[fx.runtime] ?? [];
+        if (meta && !cur.some((e) => e.name === meta.name)) {
+          s.extensions[fx.runtime] = [...cur, { name: meta.name, version: meta.version, sql_names: meta.sql_names, preload: meta.preload_libs }];
+        }
+        this.emit("runtime.updated", { runtime: fx.runtime, extension: fx.extension });
+        return;
+      }
       case "module.ready":
         if (s.modules[fx.name] === "installing") s.modules[fx.name] = "on";
         this.emit("resync", {});
@@ -1191,6 +1212,7 @@ export class DemoBackend {
           pool_free: Math.round(free[i] * GIB),
           arc_max_mb: 2048,
           runtimes: s().installed,
+          extensions: s().extensions,
           protocol: PROTOCOL,
           metrics: null,
           system: {
@@ -1266,8 +1288,57 @@ export class DemoBackend {
       if (!s().installed.includes(runtime)) return fail(404, "runtime_not_installed", `runtime ${runtime} is not installed`);
       if (s().bases.some((b) => b.runtime === runtime) || s().branches.some((b) => b.runtime === runtime)) return fail(409, "in_use", `runtime ${runtime} is in use`);
       s().installed = s().installed.filter((r) => r !== runtime);
+      delete s().extensions[runtime];
       s().available = [...s().available, { runtime, engine: c.p.engine, version: c.p.version }];
       this.emit("runtime.updated", { runtime });
+      return ok(undefined, 204);
+    });
+    a("GET", "/v1/runtimes/:engine/:version/extensions/available", "user", (c) => {
+      if (c.p.engine !== "postgres") return ok({ items: [], next_cursor: null });
+      const runtime = `${c.p.engine}@${c.p.version}`;
+      const installed = new Set((s().extensions[runtime] ?? []).map((e) => e.name));
+      const isPG19 = c.p.version.startsWith("19.");
+      return ok({
+        items: DEMO_PG_EXTENSIONS.map((e) => {
+          const compat = !(e.name === "timescaledb" && isPG19);
+          return {
+            name: e.name,
+            runtime,
+            version: compat ? e.version : undefined,
+            description: e.description,
+            license: e.license,
+            preload: e.preload,
+            installed: installed.has(e.name),
+            compatible: compat,
+            reason: compat ? undefined : "not published for PostgreSQL 19",
+          };
+        }),
+        next_cursor: null,
+      });
+    });
+    a("GET", "/v1/runtimes/:engine/:version/extensions", "user", (c) => {
+      const runtime = `${c.p.engine}@${c.p.version}`;
+      if (!s().installed.includes(runtime)) return fail(404, "runtime_not_installed", `runtime ${runtime} is not installed`);
+      return ok({ items: s().extensions[runtime] ?? [], next_cursor: null });
+    });
+    a("POST", "/v1/runtimes/:engine/:version/extensions", "admin", (c) => {
+      const runtime = `${c.p.engine}@${c.p.version}`;
+      const extName = String(c.body.extension ?? "").trim();
+      if (!s().installed.includes(runtime)) return fail(404, "runtime_not_installed", `runtime ${runtime} is not installed`);
+      const meta = DEMO_PG_EXTENSIONS.find((e) => e.name === extName);
+      if (!meta) return fail(422, "runtime_unavailable", `extension ${extName} not found`);
+      if ((s().extensions[runtime] ?? []).some((e) => e.name === meta.name)) return fail(409, "already_exists", `extension ${meta.name} is already installed`);
+      const op = this.newOp("runtime.extension.install", "runtime_extension", `${runtime}/${meta.name}`);
+      this.schedule(op, TIMING.runtime, { k: "runtime.extension.install", runtime, extension: meta.name });
+      return ok(op, 202);
+    });
+    a("DELETE", "/v1/runtimes/:engine/:version/extensions/:extension", "admin", (c) => {
+      const runtime = `${c.p.engine}@${c.p.version}`;
+      const extName = c.p.extension;
+      const cur = s().extensions[runtime] ?? [];
+      if (!cur.some((e) => e.name === extName)) return fail(404, "not_found", `extension ${extName} is not installed`);
+      s().extensions[runtime] = cur.filter((e) => e.name !== extName);
+      this.emit("runtime.updated", { runtime, extension: extName });
       return ok(undefined, 204);
     });
 

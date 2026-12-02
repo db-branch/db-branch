@@ -48,6 +48,8 @@ type Artifact struct {
 	Arch string     `json:"arch,omitempty"`
 	// Part numbers the archives of a runtime made of several (from 0).
 	Part int `json:"part,omitempty"`
+	// Extension is set when the artifact is an add-on runtime extension package.
+	Extension string `json:"extension,omitempty"`
 }
 
 var (

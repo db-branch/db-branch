@@ -188,12 +188,41 @@ export type AvailableRuntimes = {
 };
 
 export type CompatIssue = {
-  kind: "glibc" | "glibcxx" | "cxxabi" | "missing_library" | "wrong_arch";
+  kind: "glibc" | "glibcxx" | "cxxabi" | "missing_library" | "missing_symbol" | "wrong_arch";
   binary?: string;
   library?: string;
   required?: string;
   host?: string;
   hint?: string;
+};
+
+export type InstalledExtension = {
+  name: string;
+  version?: string;
+  sql_names?: string[];
+  preload?: string[];
+  restart_required?: boolean;
+  affected_instances?: string[];
+};
+
+export type AvailableExtension = {
+  name: string;
+  runtime?: string;
+  version?: string;
+  description?: string;
+  license?: string;
+  preload?: boolean;
+  installed?: boolean;
+  compatible: boolean;
+  reason_code?: string;
+  reason?: string;
+  nodes?: string[];
+};
+
+export type AvailableExtensionsReport = {
+  items: AvailableExtension[];
+  warnings?: string[];
+  upstream_errors?: UpstreamError[];
 };
 
 export type NodeInstallFailure = {
@@ -207,12 +236,15 @@ export type NodeInstallFailure = {
 
 export type RuntimeInstallResult = {
   runtime: string;
+  extension?: string;
   status: "installed" | "already_installed" | "failed";
   code?: string;
   error?: string;
   issues?: CompatIssue[];
   nodes?: NodeInstallFailure[];
   suggestion?: string;
+  preload?: string[];
+  restart_required?: string[];
 };
 
 export type Operation<R = UpgradeResult> = {
@@ -305,6 +337,7 @@ export type ClusterNode = {
   arc_max_mb: number;
   arc_problem?: string;
   runtimes: string[];
+  extensions?: Record<string, InstalledExtension[]>;
   protocol: number;
   metrics: Metrics | null;
   /** OS facts of the node; "unknown" for what an older node does not report. */
@@ -622,5 +655,13 @@ export const api = {
   availableRuntimes: () => api.availableRuntimesReport().then((r) => r.items),
   installRuntime: (runtime: string) => call<Operation>("POST", "/v1/runtimes", { runtime }),
   removeRuntime: (runtime: string) => call<void>("DELETE", `/v1/runtimes/${runtime.replace("@", "/")}`),
+  runtimeExtensions: (runtime: string) =>
+    call<{ items: InstalledExtension[] }>("GET", `/v1/runtimes/${runtime.replace("@", "/")}/extensions`).then((r) => r.items),
+  availableRuntimeExtensions: (runtime: string) =>
+    call<AvailableExtensionsReport>("GET", `/v1/runtimes/${runtime.replace("@", "/")}/extensions/available`),
+  installRuntimeExtension: (runtime: string, extension: string) =>
+    call<Operation>("POST", `/v1/runtimes/${runtime.replace("@", "/")}/extensions`, { extension }),
+  removeRuntimeExtension: (runtime: string, extension: string) =>
+    call<void>("DELETE", `/v1/runtimes/${runtime.replace("@", "/")}/extensions/${encodeURIComponent(extension)}`),
   operations: () => call<{ items: Operation[] }>("GET", "/v1/operations").then((r) => r.items),
 };

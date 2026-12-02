@@ -14,17 +14,22 @@ import (
 // Catalog combines the offline embedded catalog, cluster-replicated Raft
 // artifacts, and upstream repositories (PGDG / MySQL) into one RuntimeCatalog.
 type Catalog struct {
-	Embedded         domain.RuntimeCatalog
-	ClusterArtifacts func(ref domain.RuntimeRef, platform string) ([]domain.Artifact, bool)
-	IsLeader         func() bool
-	PeerResolve      func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
-	PGDG             *PGDGClient
-	MySQL            *MySQLClient
-	MariaDB          *MariaDBClient
-	HostGLIBC        func() string
+	Embedded                  domain.RuntimeCatalog
+	ClusterArtifacts          func(ref domain.RuntimeRef, platform string) ([]domain.Artifact, bool)
+	ClusterExtensionArtifacts func(ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, bool)
+	IsLeader                  func() bool
+	PeerResolve               func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
+	PeerResolveExtension      func(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error)
+	PGDG                      *PGDGClient
+	MySQL                     *MySQLClient
+	MariaDB                   *MariaDBClient
+	HostGLIBC                 func() string
 }
 
-var _ domain.ContextualCatalog = (*Catalog)(nil)
+var (
+	_ domain.ContextualCatalog = (*Catalog)(nil)
+	_ domain.ExtensionResolver = (*Catalog)(nil)
+)
 
 // Lookup checks the offline embedded catalog and cluster-replicated Raft
 // artifacts without hitting the network.
@@ -95,6 +100,31 @@ func (c *Catalog) Resolve(ctx context.Context, ref domain.RuntimeRef, platform s
 // ResolveRuntime implements domain.ContextualCatalog.
 func (c *Catalog) ResolveRuntime(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
 	return c.Resolve(ctx, ref, platform)
+}
+
+// ResolveExtension implements domain.ExtensionResolver, checking Raft-shared
+// extension artifacts, then PeerResolveExtension on followers, and PGDG on the leader.
+func (c *Catalog) ResolveExtension(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error) {
+	if c.ClusterExtensionArtifacts != nil {
+		if arts, ok := c.ClusterExtensionArtifacts(ref, extName, platform); ok && len(arts) > 0 {
+			return arts, "", nil
+		}
+	}
+	if c.PeerResolveExtension != nil && (c.IsLeader == nil || !c.IsLeader()) {
+		return c.PeerResolveExtension(ctx, ref, extName, platform)
+	}
+	if c.PGDG == nil {
+		return nil, "", domain.ErrExtensionNotFound
+	}
+	return c.PGDG.ResolveExtension(ctx, ref, extName, platform)
+}
+
+// AvailableExtensions implements domain.ExtensionResolver.
+func (c *Catalog) AvailableExtensions(ctx context.Context, ref domain.RuntimeRef, platforms []string) domain.AvailableExtensionReport {
+	if c.PGDG == nil {
+		return domain.AvailableExtensionReport{}
+	}
+	return c.PGDG.AvailableExtensions(ctx, ref, platforms)
 }
 
 // Available returns installable compatible versions of engine for platform, newest first.

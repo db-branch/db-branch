@@ -35,6 +35,12 @@ type State struct {
 	// RuntimeArtifacts stores leader-resolved upstream artifacts by runtime
 	// ("engine@version") and platform ("arch/distro" or "arch").
 	RuntimeArtifacts map[string]map[string][]domain.Artifact `json:"runtime_artifacts,omitempty"`
+	// RuntimeExtensions records add-on extensions desired on every node,
+	// keyed by runtime ("postgres@18.7") then extension name.
+	RuntimeExtensions map[string]map[string]domain.InstalledExtension `json:"runtime_extensions,omitempty"`
+	// RuntimeExtensionArtifacts stores leader-resolved PGDG packages per
+	// runtime ("postgres@18.7"), extension name, and platform.
+	RuntimeExtensionArtifacts map[string]map[string]map[string][]domain.Artifact `json:"runtime_extension_artifacts,omitempty"`
 	// RouteUsers are the proxy users shared by every branch.
 	RouteUsers map[string]domain.RouteUser `json:"route_users,omitempty"`
 	// Modules every node should (or, once removed, should not) have.
@@ -110,8 +116,12 @@ type Command struct {
 	Anonymous domain.AnonymousLimits `json:"anonymous,omitzero"`
 	// BranchOwner is the payload of migrate_branch_owner.
 	BranchOwner *BranchOwner `json:"branch_owner,omitempty"`
-	// Artifacts is the payload of put_runtime_artifacts.
+	// Artifacts is the payload of put_runtime_artifacts / put_runtime_extension_artifacts.
 	Artifacts []domain.Artifact `json:"artifacts,omitempty"`
+	// Ext is the payload of add_runtime_extension.
+	Ext *domain.InstalledExtension `json:"ext,omitempty"`
+	// SubKey carries a third map key (e.g. platform for runtime extension artifacts).
+	SubKey string `json:"sub_key,omitempty"`
 
 	raw []byte
 }
@@ -207,8 +217,9 @@ type BranchOwner struct {
 //
 // 33: Runtime artifacts: leader-resolved upstream artifacts are stored in
 // RuntimeArtifacts per runtime and platform so every node fetches identical
-// verified archives (domain.ProtocolRuntimeArtifacts).
-const Protocol = domain.ProtocolRuntimeArtifacts
+// RuntimeExtensionArtifacts replicate installed PostgreSQL extensions and their
+// resolved package artifacts across nodes (domain.ProtocolRuntimeExtensions).
+const Protocol = domain.ProtocolRuntimeExtensions
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -239,8 +250,12 @@ var opProtocol = map[string]int{
 	"insert_user":              domain.ProtocolUsers,
 	"put_user":                 domain.ProtocolUsers,
 	"delete_user":              domain.ProtocolUsers,
-	"put_runtime_artifacts":    domain.ProtocolRuntimeArtifacts,
-	"delete_runtime_artifacts": domain.ProtocolRuntimeArtifacts,
+	"put_runtime_artifacts":              domain.ProtocolRuntimeArtifacts,
+	"delete_runtime_artifacts":           domain.ProtocolRuntimeArtifacts,
+	"add_runtime_extension":              domain.ProtocolRuntimeExtensions,
+	"remove_runtime_extension":           domain.ProtocolRuntimeExtensions,
+	"put_runtime_extension_artifacts":    domain.ProtocolRuntimeExtensions,
+	"delete_runtime_extension_artifacts": domain.ProtocolRuntimeExtensions,
 }
 
 // Needs returns the protocol the command requires (0 for unknown commands).
@@ -382,6 +397,35 @@ func PutRuntimeArtifacts(ref domain.RuntimeRef, platform string, artifacts []dom
 // DeleteRuntimeArtifacts removes all resolved artifact entries for ref.
 func DeleteRuntimeArtifacts(ref domain.RuntimeRef) Command {
 	return Command{Op: "delete_runtime_artifacts", Name: ref.String()}
+}
+
+// AddRuntimeExtension records that ext should be installed onto ref on every node.
+func AddRuntimeExtension(ref domain.RuntimeRef, ext domain.InstalledExtension) Command {
+	cp := cloneInstalledExtension(ext)
+	return Command{Op: "add_runtime_extension", Name: ref.String(), Key: ext.Name, Ext: &cp}
+}
+
+// RemoveRuntimeExtension removes extName from ref on every node.
+func RemoveRuntimeExtension(ref domain.RuntimeRef, extName string) Command {
+	return Command{Op: "remove_runtime_extension", Name: ref.String(), Key: extName}
+}
+
+// PutRuntimeExtensionArtifacts records resolved artifacts for extName on ref and platform.
+func PutRuntimeExtensionArtifacts(ref domain.RuntimeRef, extName, platform string, artifacts []domain.Artifact) Command {
+	return Command{Op: "put_runtime_extension_artifacts", Name: ref.String(), Key: extName, SubKey: platform, Artifacts: artifacts}
+}
+
+// DeleteRuntimeExtensionArtifacts deletes resolved artifacts for extName on ref.
+func DeleteRuntimeExtensionArtifacts(ref domain.RuntimeRef, extName string) Command {
+	return Command{Op: "delete_runtime_extension_artifacts", Name: ref.String(), Key: extName}
+}
+
+func cloneInstalledExtension(e domain.InstalledExtension) domain.InstalledExtension {
+	e.SQLNames = append([]string(nil), e.SQLNames...)
+	e.PreloadLibs = append([]string(nil), e.PreloadLibs...)
+	e.Files = append([]string(nil), e.Files...)
+	e.AffectedInstances = append([]string(nil), e.AffectedInstances...)
+	return e
 }
 
 func PutSettings(scope string, v map[string]string) Command {
@@ -589,6 +633,10 @@ func (c Command) complete() bool {
 		return c.Name != "" && c.Key != "" && len(c.Artifacts) > 0
 	case "delete_runtime_artifacts":
 		return c.Name != ""
+	case "add_runtime_extension", "remove_runtime_extension", "delete_runtime_extension_artifacts":
+		return c.Name != "" && c.Key != ""
+	case "put_runtime_extension_artifacts":
+		return c.Name != "" && c.Key != "" && c.SubKey != "" && len(c.Artifacts) > 0
 	}
 	return true
 }
@@ -735,6 +783,8 @@ func (f *FSM) apply(c Command) error {
 	case "remove_runtime":
 		delete(s.Runtimes, c.Name)
 		delete(s.RuntimeArtifacts, c.Name)
+		delete(s.RuntimeExtensions, c.Name)
+		delete(s.RuntimeExtensionArtifacts, c.Name)
 	case "put_runtime_artifacts":
 		if s.RuntimeArtifacts == nil {
 			s.RuntimeArtifacts = map[string]map[string][]domain.Artifact{}
@@ -745,6 +795,50 @@ func (f *FSM) apply(c Command) error {
 		s.RuntimeArtifacts[c.Name][c.Key] = append([]domain.Artifact(nil), c.Artifacts...)
 	case "delete_runtime_artifacts":
 		delete(s.RuntimeArtifacts, c.Name)
+	case "add_runtime_extension":
+		if s.RuntimeExtensions == nil {
+			s.RuntimeExtensions = map[string]map[string]domain.InstalledExtension{}
+		}
+		if s.RuntimeExtensions[c.Name] == nil {
+			s.RuntimeExtensions[c.Name] = map[string]domain.InstalledExtension{}
+		}
+		ext := domain.InstalledExtension{Name: c.Key}
+		if c.Ext != nil {
+			ext = cloneInstalledExtension(*c.Ext)
+			ext.Name = c.Key
+		}
+		s.RuntimeExtensions[c.Name][c.Key] = ext
+	case "remove_runtime_extension":
+		if s.RuntimeExtensions[c.Name] != nil {
+			delete(s.RuntimeExtensions[c.Name], c.Key)
+			if len(s.RuntimeExtensions[c.Name]) == 0 {
+				delete(s.RuntimeExtensions, c.Name)
+			}
+		}
+		if s.RuntimeExtensionArtifacts[c.Name] != nil {
+			delete(s.RuntimeExtensionArtifacts[c.Name], c.Key)
+			if len(s.RuntimeExtensionArtifacts[c.Name]) == 0 {
+				delete(s.RuntimeExtensionArtifacts, c.Name)
+			}
+		}
+	case "put_runtime_extension_artifacts":
+		if s.RuntimeExtensionArtifacts == nil {
+			s.RuntimeExtensionArtifacts = map[string]map[string]map[string][]domain.Artifact{}
+		}
+		if s.RuntimeExtensionArtifacts[c.Name] == nil {
+			s.RuntimeExtensionArtifacts[c.Name] = map[string]map[string][]domain.Artifact{}
+		}
+		if s.RuntimeExtensionArtifacts[c.Name][c.Key] == nil {
+			s.RuntimeExtensionArtifacts[c.Name][c.Key] = map[string][]domain.Artifact{}
+		}
+		s.RuntimeExtensionArtifacts[c.Name][c.Key][c.SubKey] = append([]domain.Artifact(nil), c.Artifacts...)
+	case "delete_runtime_extension_artifacts":
+		if s.RuntimeExtensionArtifacts[c.Name] != nil {
+			delete(s.RuntimeExtensionArtifacts[c.Name], c.Key)
+			if len(s.RuntimeExtensionArtifacts[c.Name]) == 0 {
+				delete(s.RuntimeExtensionArtifacts, c.Name)
+			}
+		}
 	case "add_replica":
 		b, ok := s.Bases[c.Replica.Base]
 		if !ok {
@@ -895,6 +989,17 @@ func (f *FSM) State() State {
 		out.Branches[k] = v
 	}
 	for k, v := range f.state.Nodes {
+		if len(v.Extensions) > 0 {
+			cp := make(map[string][]domain.InstalledExtension, len(v.Extensions))
+			for rt, exts := range v.Extensions {
+				list := make([]domain.InstalledExtension, len(exts))
+				for i, ext := range exts {
+					list[i] = cloneInstalledExtension(ext)
+				}
+				cp[rt] = list
+			}
+			v.Extensions = cp
+		}
 		out.Nodes[k] = v
 	}
 	for k, v := range f.state.Operations {
@@ -979,6 +1084,30 @@ func (f *FSM) State() State {
 			cp[platform] = append([]domain.Artifact(nil), arts...)
 		}
 		out.RuntimeArtifacts[rt] = cp
+	}
+	for rt, exts := range f.state.RuntimeExtensions {
+		if out.RuntimeExtensions == nil {
+			out.RuntimeExtensions = map[string]map[string]domain.InstalledExtension{}
+		}
+		cp := make(map[string]domain.InstalledExtension, len(exts))
+		for extName, ext := range exts {
+			cp[extName] = cloneInstalledExtension(ext)
+		}
+		out.RuntimeExtensions[rt] = cp
+	}
+	for rt, byExt := range f.state.RuntimeExtensionArtifacts {
+		if out.RuntimeExtensionArtifacts == nil {
+			out.RuntimeExtensionArtifacts = map[string]map[string]map[string][]domain.Artifact{}
+		}
+		cpExt := make(map[string]map[string][]domain.Artifact, len(byExt))
+		for extName, byPlatform := range byExt {
+			cpPlat := make(map[string][]domain.Artifact, len(byPlatform))
+			for platform, arts := range byPlatform {
+				cpPlat[platform] = append([]domain.Artifact(nil), arts...)
+			}
+			cpExt[extName] = cpPlat
+		}
+		out.RuntimeExtensionArtifacts[rt] = cpExt
 	}
 	if f.state.Update != nil {
 		check := cloneCheck(*f.state.Update)

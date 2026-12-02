@@ -1,7 +1,7 @@
 // The fake cluster's state: plain data (JSON-safe), so a tab can keep it across
 // page loads. Nothing here talks to a network; see backend.ts for the API.
 import type { UpgradeResult } from "../lib/upgrade";
-import type { APIToken, Base, BaseRefresh, BackupFile, Branch, Checkpoint, HistoryTx, MergeResult, Operation, Runtime, SettingScope, Upload } from "../api";
+import type { APIToken, Base, BaseRefresh, BackupFile, Branch, Checkpoint, HistoryTx, InstalledExtension, MergeResult, Operation, Runtime, SettingScope, Upload } from "../api";
 
 export const MIB = 1024 * 1024;
 export const GIB = 1024 * MIB;
@@ -33,6 +33,7 @@ export type Effect =
   | { k: "base.delete"; name: string }
   | { k: "refresh.run"; name: string }
   | { k: "runtime.install"; runtime: string }
+  | { k: "runtime.extension.install"; runtime: string; extension: string }
   | { k: "module.ready"; name: string };
 
 export type Pending = { op: string; due: number; fx: Effect };
@@ -57,6 +58,7 @@ export type State = {
   // keep: the next reload (a language switch) keeps this state.
   keep: boolean;
   installed: string[];
+  extensions: Record<string, InstalledExtension[]>;
   available: Runtime[];
   bases: BaseRec[];
   branches: Branch[];
@@ -166,6 +168,7 @@ export function seed(now: number): State {
     language: "",
     keep: false,
     installed: ["mysql@8.4.13", "postgres@18.6"],
+    extensions: { "postgres@18.6": [{ name: "pgvector", version: "0.8.2", sql_names: ["vector"] }] },
     available: [
       { runtime: "postgres@19.0", engine: "postgres", version: "19.0" },
       { runtime: "postgres@18.7", engine: "postgres", version: "18.7" },

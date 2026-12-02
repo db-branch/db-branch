@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClusterNode, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
 import { setLanguage } from "../lib/i18n";
-import { AddEngine, formatCompatIssue, RuntimeInstallFailures } from "./Cluster";
+import { AddEngine, formatCompatIssue, RuntimeExtensionsDrawer, RuntimeInstallFailures } from "./Cluster";
 
 const noop = () => {};
 
@@ -70,6 +70,9 @@ describe("RuntimeInstallFailures", () => {
     expect(en).toContain("libssl.so.1.1");
     expect(en).toContain("OpenSSL 1.1");
     expect(en).toContain("Choose another version in the same major series");
+    expect(formatCompatIssue({ kind: "missing_symbol", binary: "vector.so", library: "postgres", required: "heap_datum_check" })).toBe(
+      "vector.so requires symbol heap_datum_check from postgres, which is not available in this runtime.",
+    );
 
     setLanguage("ja");
     const jaHtml = renderToStaticMarkup(<RuntimeInstallFailures ops={ops} nodes={[node("node1"), node("n2")]} dismissed={[]} onDismiss={noop} />);
@@ -164,5 +167,90 @@ describe("AddEngine", () => {
     expect(h).toContain("mysql@8.0.39");
     expect(h).toContain("only 18.2 and newer are published for ubuntu-26.04");
     expect(h).toContain("pgdg archive returned 404");
+  });
+});
+
+describe("RuntimeExtensionsDrawer", () => {
+  it("lists extensions, preload tags, install/remove actions, incompatible reasons, and restart notices", () => {
+    const h = renderToStaticMarkup(
+      <RuntimeExtensionsDrawer
+        runtime="postgres@18.7"
+        available={[
+          { name: "pgvector", version: "0.8.2", description: "Vector similarity search", compatible: true, installed: true },
+          { name: "pg_cron", version: "1.6.7", description: "Job scheduler", preload: true, compatible: true, installed: false },
+          { name: "timescaledb", description: "Time-series", compatible: false, installed: false, reason: "not published for PostgreSQL 19" },
+        ]}
+        warnings={["pgdg archive warning"]}
+        busyExtensions={["pg_cron"]}
+        restartNotices={["pg_cron (branch:dev)"]}
+        onClose={noop}
+        onInstall={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(h).toContain("pgvector");
+    expect(h).toContain("0.8.2");
+    expect(h).toContain("pg_cron");
+    expect(h).toContain("preload");
+    expect(h).toContain("timescaledb");
+    expect(h).toContain("not published for PostgreSQL 19");
+    expect(h).toContain("pgdg archive warning");
+    expect(h).toContain("branch:dev");
+
+    // Failed install ops surface inside drawer, and Remove/Install obey separate permissions.
+    const failedOps: RuntimeInstallOperation[] = [
+      {
+        id: "op_ext_fail",
+        kind: "runtime.extension.install",
+        target: { resource: "runtime_extension", name: "postgres@18.7/postgis" },
+        state: "failed",
+        error: "symbol missing",
+        result: {
+          runtime: "postgres@18.7",
+          extension: "postgis",
+          status: "failed",
+          code: "runtime_incompatible",
+          error: "symbol missing",
+          issues: [{ kind: "missing_symbol", binary: "postgis-3.so", library: "postgres", required: "heap_datum_check" }],
+        },
+      },
+    ];
+    const failedHtml = renderToStaticMarkup(
+      <RuntimeExtensionsDrawer
+        runtime="postgres@18.7"
+        available={[
+          { name: "pgvector", version: "0.8.2", compatible: true, installed: true },
+          { name: "postgis", compatible: true, installed: false },
+        ]}
+        warnings={[]}
+        failedOps={failedOps}
+        canInstall={true}
+        canRemove={false}
+        onClose={noop}
+        onInstall={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(failedHtml).toContain("heap_datum_check");
+    expect(failedHtml).not.toContain(">Remove<");
+    expect(failedHtml).toContain(">Install<");
+
+    const removeOnlyHtml = renderToStaticMarkup(
+      <RuntimeExtensionsDrawer
+        runtime="postgres@18.7"
+        available={[
+          { name: "pgvector", version: "0.8.2", compatible: true, installed: true },
+          { name: "postgis", compatible: true, installed: false },
+        ]}
+        warnings={[]}
+        canInstall={false}
+        canRemove={true}
+        onClose={noop}
+        onInstall={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(removeOnlyHtml).toContain(">Remove<");
+    expect(removeOnlyHtml).not.toContain(">Install<");
   });
 });

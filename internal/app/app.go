@@ -176,12 +176,40 @@ func New(cfg config.Config) (*App, error) {
 		},
 		// The runtime modules' PrepareRuntime, added when a module is attached.
 		RefFixups: map[domain.Engine]func(context.Context, domain.RuntimeRef, string) error{},
+		ExtFixups: map[domain.Engine]func(context.Context, domain.RuntimeRef, domain.InstalledExtension, string, string) error{
+			domain.Postgres: postgres.FixupExtension,
+		},
 		Check: func(_ context.Context, ref domain.RuntimeRef, dir string) error {
 			host := elfcheck.LoadHost(goruntime.GOARCH, distro)
 			return elfcheck.CheckDir(ref, dir, host, elfcheck.Options{
 				Node:         a.nodeName,
 				ExtraLibDirs: elfcheck.EngineExtraLibDirs(ref.Engine),
 				SkipNames:    elfcheck.EngineSkipNames(ref.Engine),
+			})
+		},
+		ExtCheck: func(_ context.Context, ref domain.RuntimeRef, stagingDir, runtimeDir string) error {
+			host := elfcheck.LoadHost(goruntime.GOARCH, distro)
+			extra := append([]string(nil), elfcheck.EngineExtraLibDirs(ref.Engine)...)
+			if matches, _ := filepath.Glob(filepath.Join(stagingDir, "usr", "lib", "*-linux-gnu")); len(matches) > 0 {
+				extra = append(extra, matches...)
+			}
+			if runtimeDir != "" {
+				if rtLib := filepath.Join(runtimeDir, "lib"); dirExists(rtLib) {
+					extra = append(extra, rtLib)
+				}
+			}
+			var serverBin string
+			if runtimeDir != "" {
+				candidate := filepath.Join(runtimeDir, "bin", "postgres")
+				if _, err := os.Stat(candidate); err == nil {
+					serverBin = candidate
+				}
+			}
+			return elfcheck.CheckDir(ref, stagingDir, host, elfcheck.Options{
+				Node:         a.nodeName,
+				ExtraLibDirs: extra,
+				SkipNames:    elfcheck.EngineSkipNames(ref.Engine),
+				ServerBinary: serverBin,
 			})
 		},
 	}
@@ -287,6 +315,11 @@ func (a *App) Branches() (*dbbranch.Service, error) {
 		return nil, ErrNotInitialized
 	}
 	return a.branches, nil
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"

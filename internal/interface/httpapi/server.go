@@ -105,6 +105,31 @@ type ClusterArtifactStore interface {
 	DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRef) error
 }
 
+// RuntimesExtensions is optionally implemented by Runtimes to resolve, list,
+// install, and remove PostgreSQL add-on extensions.
+type RuntimesExtensions interface {
+	ResolveExtension(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error)
+	AvailableExtensions(ctx context.Context, ref domain.RuntimeRef, platforms []string) domain.AvailableExtensionReport
+	ListExtensions(ctx context.Context, ref domain.RuntimeRef) ([]domain.InstalledExtension, error)
+	InstallExtension(ctx context.Context, ref domain.RuntimeRef, extName string) (domain.InstalledExtension, error)
+	RemoveExtension(ctx context.Context, ref domain.RuntimeRef, extName string) error
+}
+
+// ExtensionUsageChecker is optionally implemented alongside RuntimesExtensions
+// to support read-only cluster preflight checks before extension removal.
+type ExtensionUsageChecker interface {
+	ExtensionInUse(ctx context.Context, ref domain.RuntimeRef, extName string) (bool, error)
+}
+
+// ClusterExtensionStore is optionally implemented by Cluster implementations
+// that replicate desired PostgreSQL extensions and their artifacts in Raft.
+type ClusterExtensionStore interface {
+	AddRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, ext domain.InstalledExtension) error
+	RemoveRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, extName string) error
+	PutRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName, platform string, artifacts []domain.Artifact) error
+	DeleteRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName string) error
+}
+
 // Server holds the API's dependencies.
 type Server struct {
 	// branchAudiences remembers who sees each branch (name -> Audience) from
@@ -418,6 +443,10 @@ func (s *Server) routes(mux router, local bool) {
 	r("GET /v1/runtimes/available", "runtime.read", s.availableRuntimes)
 	r("POST /v1/runtimes", "runtime.install", s.installRuntime)
 	r("DELETE /v1/runtimes/{engine}/{version}", "runtime.remove", s.removeRuntime)
+	r("GET /v1/runtimes/{engine}/{version}/extensions/available", "runtime.read", s.availableExtensions)
+	r("GET /v1/runtimes/{engine}/{version}/extensions", "runtime.read", s.listExtensions)
+	r("POST /v1/runtimes/{engine}/{version}/extensions", "runtime.install", s.installExtension)
+	r("DELETE /v1/runtimes/{engine}/{version}/extensions/{extension}", "runtime.remove", s.removeExtension)
 
 	r("GET /v1/operations", "operation.read", s.listOperations)
 	r("GET /v1/operations/{id}", "operation.read", s.getOperation)
@@ -649,7 +678,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrNoLeader):
 		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusServiceUnavailable, "no_leader", err.Error())
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, operation.ErrNotFound), errors.Is(err, ext.ErrNotFound):
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrExtensionNotInstalled), errors.Is(err, operation.ErrNotFound), errors.Is(err, ext.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, domain.ErrAlreadyExists), errors.Is(err, ext.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
@@ -683,15 +712,15 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadGateway, "upstream_unreachable", err.Error())
 	case errors.Is(err, domain.ErrDownloadFailed):
 		writeError(w, http.StatusBadGateway, "download_failed", err.Error())
-	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrUnsupportedArch), errors.Is(err, domain.ErrUnsupportedDistro):
+	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrExtensionNotFound), errors.Is(err, domain.ErrUnsupportedArch), errors.Is(err, domain.ErrUnsupportedDistro):
 		writeError(w, http.StatusUnprocessableEntity, "runtime_unavailable", err.Error())
 	case errors.As(err, &incompat):
 		writeErrorDetails(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error(), incompat)
 	case errors.Is(err, domain.ErrRuntimeIncompatible):
 		writeError(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error())
-	case errors.Is(err, domain.ErrRuntimeInstalled):
+	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
-	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
+	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
 		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { osLabel, zfsLabel } from "../lib/system";
-import { api, can, ClusterNode, CompatIssue, NodeSystem, Operation, Runtime, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
+import { api, AvailableExtension, can, ClusterNode, CompatIssue, NodeSystem, Operation, Runtime, RuntimeInstallOperation, RuntimeInstallResult } from "../api";
 import { Engine, Icon, Status } from "../components/marks";
 import { Sparkline } from "../components/sparkline";
 import { Dialog, Drawer, ErrorLine, ErrorText, Info } from "../components/ui";
@@ -17,8 +17,8 @@ export function Cluster() {
   const { data: ops } = useLive(api.operations, ["operation"]);
   useNow(10000);
   // Installs in progress, by node.
-  const installOps = (ops ?? []).filter((o) => o.kind === "runtime.install");
-  const installing = installOps.filter((o) => o.state === "running");
+  const installOps = (ops ?? []).filter((o) => o.kind === "runtime.install" || o.kind === "runtime.extension.install");
+  const installing = installOps.filter((o) => o.state === "running" && o.kind === "runtime.install");
 
   return (
     <section className="page">
@@ -218,6 +218,9 @@ export function formatCompatIssue(issue: CompatIssue): string {
     case "missing_library":
       base = t("{binary} requires {library}, which is not installed on this host.", { binary, library: issue.library ?? "" });
       break;
+    case "missing_symbol":
+      base = t("{binary} requires symbol {required} from {library}, which is not available in this runtime.", { binary, library: issue.library ?? "postgres", required: issue.required ?? "" });
+      break;
     case "wrong_arch":
       base = t("{binary} is built for {required}, not {host}.", { binary, required: issue.required ?? "", host: issue.host ?? "" });
       break;
@@ -247,7 +250,10 @@ export function RuntimeInstallFailures({
     }
   }
   const failed = [...latestByRuntime.values()].filter(
-    (op) => op.state === "failed" && !dismissed.includes(op.id) && !nodes.every((n) => n.runtimes.includes(op.target.name)),
+    (op) =>
+      op.state === "failed" &&
+      !dismissed.includes(op.id) &&
+      !(nodes.length > 0 && nodes.every((n) => n.runtimes.includes(op.target.name))),
   );
   if (failed.length === 0) return null;
 
@@ -318,6 +324,7 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
   const { data: branches } = useLive(api.branches, ["branch"]);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [managingExt, setManagingExt] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const pending = (rt: string, node: string) => installing.some((o) => o.target.name === rt && (o.node ?? node) === node);
@@ -344,7 +351,7 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
         )}
       </header>
       <ErrorLine error={error} />
-      <RuntimeInstallFailures ops={installOps} nodes={nodes} dismissed={dismissed} onDismiss={(id) => setDismissed((d) => [...d, id])} />
+      <RuntimeInstallFailures ops={installOps.filter((o) => o.kind === "runtime.install")} nodes={nodes} dismissed={dismissed} onDismiss={(id) => setDismissed((d) => [...d, id])} />
       {rows.length === 0 ? (
         <p className="muted">{t("No engines yet. Add one to create bases.")}</p>
       ) : (
@@ -370,6 +377,11 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
                   <tr key={rt}>
                     <td>
                       <Engine runtime={rt} />
+                      {rt.startsWith("postgres@") && (
+                        <div className="muted" style={{ fontSize: "12px", marginTop: "2px" }}>
+                          {[...new Set(nodes.flatMap((n) => (n.extensions?.[rt] ?? []).map((e) => e.name)))].sort().join(", ")}
+                        </div>
+                      )}
                     </td>
                     {nodes.map((n) => (
                       <td key={n.name}>
@@ -390,6 +402,11 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
                     ))}
                     <td className="muted">{used === 0 ? "—" : t("{n} base/branches", { n: used })}</td>
                     <td className="col-actions">
+                      {rt.startsWith("postgres@") && missing.length < nodes.length && (
+                        <button className="text-button" onClick={() => setManagingExt(rt)}>
+                          {t("Extensions")}
+                        </button>
+                      )}
                       {can("runtime.install") && missing.length > 0 && (
                         <button className="text-button" onClick={() => install(rt)} title={t("Install on {nodes}", { nodes: missing.map((n) => n.name).join(", ") })}>
                           {missing.length === nodes.length ? t("Install on all") : t("Install on {n} missing", { n: missing.length })}
@@ -435,6 +452,7 @@ function Engines({ nodes, installing, installOps = [] }: { nodes: ClusterNode[];
           </div>
         </Dialog>
       )}
+      {managingExt && <RuntimeExtensionsManager runtime={managingExt} ops={installOps} onClose={() => setManagingExt(null)} />}
     </section>
   );
 }
@@ -549,6 +567,145 @@ export function AddEngine({
             </ul>
           </div>
         ))
+      )}
+    </Drawer>
+  );
+}
+
+function RuntimeExtensionsManager({ runtime, ops, onClose }: { runtime: string; ops: Operation[]; onClose: () => void }) {
+  const { data: report, error: loadErr } = useLive(() => api.availableRuntimeExtensions(runtime), ["runtime", "operation", "node"]);
+  const [actionErr, setActionErr] = useState<unknown>(null);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const extOps = ops.filter((o) => o.kind === "runtime.extension.install" && o.target.name.startsWith(runtime + "/"));
+  const busyExtensions = extOps
+    .filter((o) => o.state === "running")
+    .map((o) => o.target.name.slice(runtime.length + 1));
+  const latestByExt = new Map<string, Operation>();
+  for (const op of extOps) {
+    if (!latestByExt.has(op.target.name)) {
+      latestByExt.set(op.target.name, op);
+    }
+  }
+  const failedOps = [...latestByExt.values()].filter((o) => o.state === "failed" && !dismissed.includes(o.id));
+  const restartNotices = extOps
+    .filter((o) => o.state === "succeeded")
+    .map((o) => asInstallResult(o.result))
+    .filter((r): r is RuntimeInstallResult => Boolean(r && r.restart_required && r.restart_required.length > 0))
+    .map((r) => `${r.extension ?? "extension"} (${(r.restart_required ?? []).join(", ")})`);
+
+  const install = (extName: string) => {
+    setActionErr(null);
+    return api.installRuntimeExtension(runtime, extName).then(
+      () => {},
+      (e: unknown) => setActionErr(e),
+    );
+  };
+  const remove = (extName: string) => {
+    setActionErr(null);
+    return api.removeRuntimeExtension(runtime, extName).then(
+      () => {},
+      (e: unknown) => setActionErr(e),
+    );
+  };
+
+  return (
+    <RuntimeExtensionsDrawer
+      runtime={runtime}
+      available={report?.items}
+      warnings={report?.warnings ?? []}
+      busyExtensions={busyExtensions}
+      restartNotices={restartNotices}
+      failedOps={failedOps}
+      onDismissFailure={(id) => setDismissed((d) => [...d, id])}
+      error={actionErr ?? loadErr}
+      onClose={onClose}
+      onInstall={install}
+      onRemove={remove}
+    />
+  );
+}
+
+export function RuntimeExtensionsDrawer({
+  runtime,
+  available,
+  warnings,
+  busyExtensions = [],
+  restartNotices = [],
+  failedOps = [],
+  onDismissFailure,
+  canInstall = can("runtime.install"),
+  canRemove = can("runtime.remove"),
+  error,
+  onClose,
+  onInstall,
+  onRemove,
+}: {
+  runtime: string;
+  available?: AvailableExtension[];
+  warnings: string[];
+  busyExtensions?: string[];
+  restartNotices?: string[];
+  failedOps?: Array<Operation | RuntimeInstallOperation>;
+  onDismissFailure?: (id: string) => void;
+  canInstall?: boolean;
+  canRemove?: boolean;
+  error?: unknown;
+  onClose: () => void;
+  onInstall: (extName: string) => void;
+  onRemove: (extName: string) => void;
+}) {
+  return (
+    <Drawer title={t("Extensions for {runtime}", { runtime })} onClose={onClose}>
+      <p className="muted">{t("Installed across cluster nodes for CREATE EXTENSION on bases and branches.")}</p>
+      <ErrorLine error={error} />
+      {failedOps.length > 0 && <RuntimeInstallFailures ops={failedOps} nodes={[]} dismissed={[]} onDismiss={(id) => onDismissFailure?.(id)} />}
+      {warnings.map((w, i) => (
+        <p key={i} className="upgrade-box upgrade-warn" role="status">
+          {w}
+        </p>
+      ))}
+      {restartNotices.length > 0 && (
+        <div className="upgrade-box upgrade-warn" role="status">
+          <p className="upgrade-headline">{t("Restart required for running instances to load preload libraries")}</p>
+          <p>{restartNotices.join("; ")}</p>
+        </div>
+      )}
+      {!available ? (
+        <p className="muted">{t("Loading...")}</p>
+      ) : available.length === 0 ? (
+        <p className="muted">{t("No extensions available for this runtime.")}</p>
+      ) : (
+        <ul className="runtime-pick-list">
+          {available.map((ext) => {
+            const busy = busyExtensions.includes(ext.name);
+            return (
+              <li key={ext.name} className={`runtime-pick-item ${ext.compatible ? "" : "runtime-pick-incompat"}`.trim()}>
+                <div className="runtime-pick-info">
+                  <div className="runtime-pick-head">
+                    <code>{ext.name}</code>
+                    {ext.version && <span className="muted">{ext.version}</span>}
+                    {ext.preload && <span className="badge badge-builtin">{t("preload")}</span>}
+                    {ext.installed && <span className="ok">{t("Installed")}</span>}
+                  </div>
+                  {ext.description && <p className="muted runtime-pick-reason">{ext.description}</p>}
+                  {!ext.compatible && ext.reason && <p className="muted runtime-pick-reason">{ext.reason}</p>}
+                </div>
+                <span className="spacer" />
+                {ext.installed
+                  ? canRemove && (
+                      <button className="text-button danger" disabled={busy} onClick={() => onRemove(ext.name)}>
+                        {t("Remove")}
+                      </button>
+                    )
+                  : canInstall && (
+                      <button disabled={!ext.compatible || busy} title={!ext.compatible ? ext.reason : undefined} onClick={() => onInstall(ext.name)}>
+                        {busy ? t("Installing...") : t("Install")}
+                      </button>
+                    )}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </Drawer>
   );
