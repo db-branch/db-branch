@@ -50,6 +50,7 @@ func PGDGCodename(distro string) (string, bool) {
 type debPkg struct {
 	Package  string
 	Version  string
+	Depends  string
 	Upstream string
 	Filename string
 	Size     int64
@@ -539,6 +540,14 @@ func decompressPackages(relPath string, data []byte) ([]byte, error) {
 	return out, nil
 }
 
+func keepPGDGPackage(name string) bool {
+	return name == "libpq5" ||
+		name == "proj-data" ||
+		strings.HasPrefix(name, "postgresql-") ||
+		strings.HasPrefix(name, "libgeos") ||
+		strings.HasPrefix(name, "libproj")
+}
+
 func parsePackages(data []byte, repoBase string) map[string][]debPkg {
 	out := map[string][]debPkg{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -546,7 +555,7 @@ func parsePackages(data []byte, repoBase string) map[string][]debPkg {
 	var cur debPkg
 	flush := func() {
 		if cur.Package != "" && cur.Version != "" && cur.Filename != "" && len(cur.SHA256) == 64 && cur.Size > 0 {
-			if cur.Package == "libpq5" || strings.HasPrefix(cur.Package, "postgresql-") {
+			if keepPGDGPackage(cur.Package) {
 				cur.Upstream = debUpstreamVersion(cur.Version)
 				cur.RepoBase = repoBase
 				out[cur.Package] = append(out[cur.Package], cur)
@@ -573,6 +582,8 @@ func parsePackages(data []byte, repoBase string) map[string][]debPkg {
 			cur.Package = v
 		case "Version":
 			cur.Version = v
+		case "Depends":
+			cur.Depends = v
 		case "Filename":
 			cur.Filename = v
 		case "SHA256":

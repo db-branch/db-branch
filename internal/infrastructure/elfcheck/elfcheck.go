@@ -27,6 +27,10 @@ type Options struct {
 	ExtraLibDirs []string
 	// SkipNames lists base file names (such as disabled plugins) to ignore.
 	SkipNames []string
+	// ServerBinary, when set (for PostgreSQL extensions), verifies that non-weak
+	// undefined dynamic symbols in checked shared libraries are provided by
+	// either ServerBinary or resolved DT_NEEDED libraries.
+	ServerBinary string
 }
 
 const launcherMark = "# db-branch: launcher for a binary without an RPATH"
@@ -51,7 +55,17 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 	maxExceeded := map[string]maxReq{}
 	nonNumSeen := map[string]domain.CompatIssue{}
 	missingSeen := map[string]domain.CompatIssue{}
+	missingSymSeen := map[string]domain.CompatIssue{}
 	var archIssues []domain.CompatIssue
+
+	var symCtx *extSymChecker
+	if opts.ServerBinary != "" {
+		var serr error
+		symCtx, serr = newExtSymChecker(opts.ServerBinary, resolveExtraDirs(runtimeDir, filepath.Dir(opts.ServerBinary), opts.ExtraLibDirs), host, wantMachine)
+		if serr != nil {
+			return fmt.Errorf("inspect %s server binary %s: %w", ref, opts.ServerBinary, serr)
+		}
+	}
 
 	hostParts := map[string][]int{}
 	for _, fam := range []string{"GLIBC", "GLIBCXX", "CXXABI"} {
@@ -153,20 +167,36 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 		}
 
 		needed, err := f.ImportedLibraries()
-		if err != nil || len(needed) == 0 {
+		if err != nil {
 			return nil
 		}
 		searchDirs := objectSearchDirs(f, path, realPath, runtimeDir, extraDirs)
+		allNeededFound := true
 		for _, lib := range needed {
 			if _, already := missingSeen[lib]; already {
+				allNeededFound = false
 				continue
 			}
 			if !resolveLibrary(lib, searchDirs, host, wantMachine) {
+				allNeededFound = false
 				missingSeen[lib] = domain.CompatIssue{
 					Kind:    domain.CompatMissingLib,
 					Binary:  relDisplay,
 					Library: lib,
 					Hint:    missingLibraryHint(lib),
+				}
+			}
+		}
+		if symCtx != nil && allNeededFound && f.Type == elf.ET_DYN {
+			for _, symName := range symCtx.missingSymbols(f, needed, searchDirs) {
+				if _, ok := missingSymSeen[symName]; !ok {
+					missingSymSeen[symName] = domain.CompatIssue{
+						Kind:     domain.CompatMissingSymbol,
+						Binary:   relDisplay,
+						Library:  filepath.Base(opts.ServerBinary),
+						Required: symName,
+						Hint:     fmt.Sprintf("This extension build links a symbol not present in %s; upgrade to a newer minor release.", ref),
+					}
 				}
 			}
 		}
@@ -194,6 +224,9 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 	}
 	for _, k := range sortedKeys(missingSeen) {
 		issues = append(issues, missingSeen[k])
+	}
+	for _, k := range sortedKeys(missingSymSeen) {
+		issues = append(issues, missingSymSeen[k])
 	}
 	if len(issues) > 0 {
 		return &domain.RuntimeIncompatibleError{
@@ -288,25 +321,7 @@ func isWrappedRealBinary(path string) bool {
 }
 
 func resolveLibrary(lib string, searchDirs []string, host Host, wantMachine elf.Machine) bool {
-	if strings.Contains(lib, "/") {
-		return matchesELFFile(lib, wantMachine)
-	}
-	for _, d := range searchDirs {
-		if matchesELFFile(filepath.Join(d, lib), wantMachine) {
-			return true
-		}
-	}
-	for _, candidate := range host.CacheLibs[lib] {
-		if matchesELFFile(candidate, wantMachine) {
-			return true
-		}
-	}
-	for _, d := range host.SearchDirs {
-		if matchesELFFile(filepath.Join(d, lib), wantMachine) {
-			return true
-		}
-	}
-	return false
+	return resolveLibraryPath(lib, searchDirs, host, wantMachine) != ""
 }
 
 func matchesELFFile(path string, wantMachine elf.Machine) bool {
@@ -395,29 +410,51 @@ func compareVersionParts(a, b []int) int {
 	return 0
 }
 
+var exactMissingLibHints = map[string]string{
+	"libssl.so.1.1":       "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer.",
+	"libcrypto.so.1.1":    "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer.",
+	"libssl.so.1.0.0":     "This build uses OpenSSL 1.0, which is not included in modern distributions.",
+	"libcrypto.so.1.0.0":  "This build uses OpenSSL 1.0, which is not included in modern distributions.",
+	"libaio.so.1":         "Install libaio1t64 (or libaio1 on older releases).",
+	"libncurses.so.5":     "Install libncurses6 (or libncurses5 on older releases).",
+	"libtinfo.so.5":       "Install libncurses6 (or libncurses5 on older releases).",
+	"libncurses.so.6":     "Install libncurses6.",
+	"libtinfo.so.6":       "Install libncurses6.",
+	"libnuma.so.1":        "Install libnuma1.",
+	"libxml2.so.2":        "Install libxml2.",
+	"libstdc++.so.6":      "Install libstdc++6.",
+	"libprotobuf-c.so.1":  "Install libprotobuf-c1.",
+	"libjson-c.so.5":      "Install libjson-c5.",
+	"libgeos_c.so.1":      "Install libgeos-c1t64 (or bundle PGDG GEOS libraries).",
+	"libtiff.so.6":        "Install libtiff6.",
+	"libcurl-gnutls.so.4": "Install libcurl3t64-gnutls.",
+	"libcurl.so.4":        "Install libcurl4t64.",
+	"libsqlite3.so.0":     "Install libsqlite3-0.",
+	"libgmp.so.10":        "Install libgmp10.",
+}
+
+var prefixMissingLibHints = []struct {
+	prefix string
+	hint   string
+}{
+	{"libicui18n.so.", "This build links an ICU version from another distribution release."},
+	{"libicuuc.so.", "This build links an ICU version from another distribution release."},
+	{"libgeos.so.", "Install libgeos-c1t64 (or bundle PGDG GEOS libraries)."},
+	{"libproj.so.", "Install libproj25 (or bundle PGDG PROJ libraries)."},
+	{"libgdal.so.", "GDAL is required for postgis_raster."},
+	{"libSFCGAL.so.", "SFCGAL is required for postgis_sfcgal."},
+}
+
 func missingLibraryHint(lib string) string {
-	switch {
-	case lib == "libssl.so.1.1" || lib == "libcrypto.so.1.1":
-		return "This build uses OpenSSL 1.1, which is not included in Ubuntu 24.04 or newer."
-	case lib == "libssl.so.1.0.0" || lib == "libcrypto.so.1.0.0":
-		return "This build uses OpenSSL 1.0, which is not included in modern distributions."
-	case lib == "libaio.so.1":
-		return "Install libaio1t64 (or libaio1 on older releases)."
-	case lib == "libncurses.so.5" || lib == "libtinfo.so.5":
-		return "Install libncurses6 (or libncurses5 on older releases)."
-	case lib == "libncurses.so.6" || lib == "libtinfo.so.6":
-		return "Install libncurses6."
-	case lib == "libnuma.so.1":
-		return "Install libnuma1."
-	case lib == "libxml2.so.2":
-		return "Install libxml2."
-	case strings.HasPrefix(lib, "libicui18n.so.") || strings.HasPrefix(lib, "libicuuc.so."):
-		return "This build links an ICU version from another distribution release."
-	case lib == "libstdc++.so.6":
-		return "Install libstdc++6."
-	default:
-		return ""
+	if h, ok := exactMissingLibHints[lib]; ok {
+		return h
 	}
+	for _, p := range prefixMissingLibHints {
+		if strings.HasPrefix(lib, p.prefix) {
+			return p.hint
+		}
+	}
+	return ""
 }
 
 // EngineExtraLibDirs returns the runtime-relative library directories that
@@ -430,12 +467,14 @@ func EngineExtraLibDirs(engine domain.Engine) []string {
 }
 
 // EngineSkipNames returns base file names unused under db-branch's fixed
-// configuration (for example llvmjit.so under Postgres jit=off, or optional
-// Galera/RocksDB/CONNECT/OQGRAPH/Cracklib/Snappy plugins/tools under MariaDB).
+// configuration (for example llvmjit.so under Postgres jit=off, optional
+// GDAL/SFCGAL PostGIS sub-extensions whose Ubuntu universe dependency trees
+// are not bundled, or optional Galera/RocksDB/CONNECT/OQGRAPH/Cracklib/Snappy
+// plugins/tools under MariaDB).
 func EngineSkipNames(engine domain.Engine) []string {
 	switch engine {
 	case domain.Postgres:
-		return []string{"llvmjit.so"}
+		return []string{"llvmjit.so", "postgis_raster-3.so", "postgis_sfcgal-3.so"}
 	case domain.MariaDB:
 		return []string{
 			"garbd",

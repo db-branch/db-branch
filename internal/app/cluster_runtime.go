@@ -35,6 +35,8 @@ type clusterRuntime struct {
 	changes chan raftstore.Command
 	// runtimes lists this node's engines for the heartbeat. Optional.
 	runtimes func(ctx context.Context) []string
+	// extensions lists installed PostgreSQL extensions per runtime for heartbeat. Optional.
+	extensions func(ctx context.Context) map[string][]domain.InstalledExtension
 	// flushRevocations replicates logouts held in memory while upgrading. Optional.
 	flushRevocations func() error
 	// kick asks for a heartbeat now.
@@ -86,6 +88,9 @@ func (c *clusterRuntime) fetchArtifact(ctx context.Context, a domain.Artifact) (
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s from the leader: %w", a.Ref, err)
 	}
+	if a.Extension != "" {
+		return c.client.OpenExtensionArtifact(ctx, addr, a.Ref, a.Extension, a.Arch, a.Part)
+	}
 	return c.client.OpenArtifact(ctx, addr, a.Ref, a.Arch, a.Part)
 }
 
@@ -95,6 +100,14 @@ func (c *clusterRuntime) resolveArtifact(ctx context.Context, ref domain.Runtime
 		return nil, fmt.Errorf("resolve %s on the leader: %w", ref, err)
 	}
 	return c.client.ResolveArtifact(ctx, addr, ref, platform)
+}
+
+func (c *clusterRuntime) resolveExtension(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error) {
+	addr, err := c.leaderAddr()
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve %s/%s on the leader: %w", ref, extName, err)
+	}
+	return c.client.ResolveExtension(ctx, addr, ref, extName, platform)
 }
 
 // PutRuntimeArtifacts records resolved upstream artifacts in Raft.
@@ -117,6 +130,26 @@ func (c *clusterRuntime) RemoveRuntime(ctx context.Context, ref domain.RuntimeRe
 	return c.store.RemoveRuntime(ctx, ref)
 }
 
+func (c *clusterRuntime) AddRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, ext domain.InstalledExtension) error {
+	return c.store.AddRuntimeExtension(ctx, ref, ext)
+}
+
+func (c *clusterRuntime) RemoveRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, extName string) error {
+	return c.store.RemoveRuntimeExtension(ctx, ref, extName)
+}
+
+func (c *clusterRuntime) RuntimeExtensions(ref domain.RuntimeRef) []domain.InstalledExtension {
+	return c.store.RuntimeExtensions(ref)
+}
+
+func (c *clusterRuntime) PutRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName, platform string, arts []domain.Artifact) error {
+	return c.store.PutRuntimeExtensionArtifacts(ctx, ref, extName, platform, arts)
+}
+
+func (c *clusterRuntime) DeleteRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName string) error {
+	return c.store.DeleteRuntimeExtensionArtifacts(ctx, ref, extName)
+}
+
 func installingHere(ops *operation.Manager, node string, ref domain.RuntimeRef) bool {
 	for _, op := range ops.List() {
 		if op.State == operation.Running && op.Node == node && op.Kind == "runtime.install" && op.Target.Name == ref.String() {
@@ -126,8 +159,20 @@ func installingHere(ops *operation.Manager, node string, ref domain.RuntimeRef) 
 	return false
 }
 
+func installingExtHere(ops *operation.Manager, node string, ref domain.RuntimeRef, extName string) bool {
+	target := ref.String() + "/" + extName
+	for _, op := range ops.List() {
+		if op.State == operation.Running && op.Node == node && op.Kind == "runtime.extension.install" && op.Target.Name == target {
+			return true
+		}
+	}
+	return false
+}
+
 type openArtifact = func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
 type resolveArtifact = func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
+type openExtArtifact = func(ctx context.Context, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error)
+type resolveExtArtifact = func(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error)
 
 type sendBase = func(ctx context.Context, base domain.Name, from, to string, w io.Writer) error
 
@@ -201,7 +246,7 @@ func (c *clusterRuntime) Status(ctx context.Context) (httpapi.ClusterStatus, err
 	for _, n := range nodes {
 		st.Nodes = append(st.Nodes, httpapi.NodeStatus{
 			Name: n.Name, Host: n.Host, Address: n.Address, Version: n.Version, Leader: n.Name == leader, Voter: voters[n.Name],
-			Down: n.Down(now, NodeDownAfter), LastSeen: n.LastSeen, PoolSize: n.PoolSize, PoolFree: n.PoolFree, Runtimes: n.Runtimes, Modules: n.Modules, Metrics: n.Metrics, ModuleProblems: n.ModuleProblems, ArcMaxMB: n.ArcMaxMB, ArcProblem: n.ArcProblem, System: n.System, ServiceIDs: n.ServiceIDs, IDProblem: n.IDProblem,
+			Down: n.Down(now, NodeDownAfter), LastSeen: n.LastSeen, PoolSize: n.PoolSize, PoolFree: n.PoolFree, Runtimes: n.Runtimes, Extensions: n.Extensions, Modules: n.Modules, Metrics: n.Metrics, ModuleProblems: n.ModuleProblems, ArcMaxMB: n.ArcMaxMB, ArcProblem: n.ArcProblem, System: n.System, ServiceIDs: n.ServiceIDs, IDProblem: n.IDProblem,
 			Protocol: max(n.Protocol, 1),
 		})
 	}

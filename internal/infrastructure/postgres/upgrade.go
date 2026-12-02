@@ -89,13 +89,58 @@ func (p *Server) CheckUpgrade(ctx context.Context, s domain.Server, to domain.Ru
 		}}}, nil
 	}
 	if have == wantTo {
-		return domain.UpgradePlan{Findings: []domain.Finding{{
+		plan := domain.UpgradePlan{Findings: []domain.Finding{{
 			Level:   domain.LevelInfo,
 			Code:    domain.CodeUpgradePath,
 			Message: fmt.Sprintf("Minor upgrade within PostgreSQL %s: the server restarts on the new binaries; the data files are unchanged.", have),
-		}}}, nil
+		}}}
+		plan.Findings = append(plan.Findings, p.checkExtensionsInTarget(ctx, s, to)...)
+		return plan, nil
 	}
 	return p.checkMajorUpgrade(ctx, s, to)
+}
+
+func (p *Server) checkExtensionsInDB(ctx context.Context, s domain.Server, db string, to domain.RuntimeRef, seen map[string]bool) []domain.Finding {
+	out, err := p.psqlQuery(ctx, s, db, "SELECT extname, extversion FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname")
+	if err != nil || out == "" {
+		return nil
+	}
+	var findings []domain.Finding
+	for _, line := range strings.Split(out, "\n") {
+		name, ver, ok := strings.Cut(line, "|")
+		if !ok || name == "" {
+			continue
+		}
+		key := db + ":" + name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if f, ok := p.checkExtensionInTarget(to, db, name, ver); ok {
+			findings = append(findings, f)
+		}
+	}
+	return findings
+}
+
+func (p *Server) checkExtensionsInTarget(ctx context.Context, s domain.Server, to domain.RuntimeRef) []domain.Finding {
+	extSeen := map[string]bool{}
+	var findings []domain.Finding
+	if dbs, err := p.databases(ctx, s); err == nil {
+		for _, db := range dbs {
+			findings = append(findings, p.checkExtensionsInDB(ctx, s, db, to, extSeen)...)
+		}
+		return findings
+	}
+	// Stopped instances fall back to cached extension metadata.
+	if cached, err := p.InstanceExtensions(ctx, s); err == nil {
+		for _, name := range cached {
+			if f, ok := p.checkExtensionInTarget(to, "cached", name, ""); ok {
+				findings = append(findings, f)
+			}
+		}
+	}
+	return findings
 }
 
 func (p *Server) checkMajorUpgrade(ctx context.Context, s domain.Server, to domain.RuntimeRef) (domain.UpgradePlan, error) {
@@ -227,24 +272,7 @@ func (p *Server) inspectCluster(ctx context.Context, s domain.Server, to domain.
 			n, _ := strconv.ParseInt(out, 10, 64)
 			largeObjects += n
 		}
-		out, err := p.psqlQuery(ctx, s, db, "SELECT extname, extversion FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname")
-		if err != nil || out == "" {
-			continue
-		}
-		for _, line := range strings.Split(out, "\n") {
-			name, ver, ok := strings.Cut(line, "|")
-			if !ok || name == "" {
-				continue
-			}
-			key := db + ":" + name
-			if extSeen[key] {
-				continue
-			}
-			extSeen[key] = true
-			if f, ok := p.checkExtensionInTarget(to, db, name, ver); ok {
-				extFindings = append(extFindings, f)
-			}
-		}
+		extFindings = append(extFindings, p.checkExtensionsInDB(ctx, s, db, to, extSeen)...)
 	}
 	return
 }
@@ -270,6 +298,10 @@ func (p *Server) checkExtensionInTarget(to domain.RuntimeRef, db, extName, oldVe
 		hint := ""
 		if extName == "anon" {
 			hint = " (install postgresql_anonymizer for PostgreSQL " + major + " or drop the anon extension)"
+		} else if spec, ok := domain.LookupPGExtension(extName); ok {
+			hint = fmt.Sprintf(" (run: db-branch runtime extension install %s %s)", to, spec.Name)
+		} else if strings.HasPrefix(extName, "postgis") {
+			hint = fmt.Sprintf(" (run: db-branch runtime extension install %s postgis)", to)
 		}
 		return domain.Finding{
 			Level:   domain.LevelError,
@@ -451,6 +483,9 @@ func (p *Server) runPGUpgradeCheck(ctx context.Context, s domain.Server, to doma
 	if _, err := p.runAsUser(ctx, tmpDir, nil, libPath, filepath.Join(newBin, "initdb"), iArgs...); err != nil {
 		return nil, fmt.Errorf("initdb for check: %w", err)
 	}
+	if err := ApplyRuntimeConf(newDir, p.RuntimeDir(to)); err != nil {
+		return nil, err
+	}
 
 	newPort := freeTCPPort(s.Port + 1000)
 	pgArgs := []string{
@@ -613,6 +648,10 @@ func (p *Server) StartMajorUpgraded(ctx context.Context, s domain.Server, login 
 	if out, err := p.runAsUser(ctx, sockDir, nil, libPath, filepath.Join(newBin, "initdb"), iArgs...); err != nil {
 		return domain.UpgradeLog{Excerpt: lastBytes(string(out)+"\n"+err.Error(), 4096)}, fmt.Errorf("initdb for new cluster: %w", err)
 	}
+	if err := ApplyRuntimeConf(newDir, p.RuntimeDir(s.Runtime)); err != nil {
+		return domain.UpgradeLog{}, err
+	}
+	_ = p.chown(filepath.Join(newDir, "postgresql.conf"))
 
 	p1 := freeTCPPort(50432)
 	p2 := freeTCPPort(50433)

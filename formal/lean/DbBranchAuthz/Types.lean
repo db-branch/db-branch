@@ -140,6 +140,10 @@ inductive Endpoint where
   | runtimeAvailable
   | runtimeInstall
   | runtimeRemove
+  | runtimeExtAvailable
+  | runtimeExtRead
+  | runtimeExtInstall
+  | runtimeExtRemove
   | operationList
   | operationGet
   | eventRead

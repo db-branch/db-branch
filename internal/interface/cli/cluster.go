@@ -30,9 +30,10 @@ type clusterView struct {
 		Down      bool     `json:"down"`
 		LastSeen  *string  `json:"last_seen"`
 		PoolSize  uint64   `json:"pool_size"`
-		PoolFree  uint64   `json:"pool_free"`
-		Runtimes  []string `json:"runtimes"`
-		Protocol  int      `json:"protocol"`
+		PoolFree   uint64                               `json:"pool_free"`
+		Runtimes   []string                             `json:"runtimes"`
+		Extensions map[string][]domain.InstalledExtension `json:"extensions,omitempty"`
+		Protocol   int                                  `json:"protocol"`
 		IDProblem string   `json:"id_problem"`
 		System    struct {
 			Arch   string `json:"arch,omitempty"`

@@ -132,6 +132,16 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	resolveArt := func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
 		return a.Runtimes.Resolve(ctx, ref, platform)
 	}
+	extArtifacts := func(ctx context.Context, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error) {
+		path, err := a.Runtimes.ExtensionArtifactPath(ctx, ref, extName, domain.PeerPlatform(arch), part)
+		if err != nil {
+			return nil, err
+		}
+		return os.Open(path)
+	}
+	resolveExt := func(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error) {
+		return a.Runtimes.ResolveExtension(ctx, ref, extName, platform)
+	}
 	a.Runtimes.InUse = func(ctx context.Context, ref domain.RuntimeRef) (bool, error) {
 		svc, err := a.Branches()
 		if err != nil {
@@ -139,7 +149,21 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		}
 		return svc.RuntimeInUse(ctx, ref)
 	}
-	cl, err := startCluster(runCtx, cfg, pool, api, send, artifacts, resolveArt, log)
+	a.Runtimes.ExtInUse = func(ctx context.Context, ref domain.RuntimeRef, ext domain.PGExtensionSpec) (bool, error) {
+		svc, err := a.Branches()
+		if err != nil {
+			return false, err
+		}
+		return svc.ExtensionInUse(ctx, ref, ext)
+	}
+	a.Runtimes.RunningInstances = func(ctx context.Context, ref domain.RuntimeRef, preloadLibs []string) []string {
+		svc, err := a.Branches()
+		if err != nil {
+			return nil
+		}
+		return svc.RunningInstancesNeedingPreload(ctx, ref, preloadLibs)
+	}
+	cl, err := startCluster(runCtx, cfg, pool, api, send, artifacts, resolveArt, extArtifacts, resolveExt, log)
 	if err != nil {
 		return fmt.Errorf("cluster: %w", err)
 	}
@@ -202,6 +226,24 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 			}
 			return out
 		}
+		cl.extensions = func(ctx context.Context) map[string][]domain.InstalledExtension {
+			refs, _ := a.Runtimes.List(ctx)
+			var out map[string][]domain.InstalledExtension
+			for _, r := range refs {
+				if r.Engine != domain.Postgres {
+					continue
+				}
+				exts, err := a.Runtimes.ListExtensions(ctx, r)
+				if err != nil || len(exts) == 0 {
+					continue
+				}
+				if out == nil {
+					out = map[string][]domain.InstalledExtension{}
+				}
+				out[r.String()] = exts
+			}
+			return out
+		}
 		if svc, err := a.Branches(); err == nil {
 			svc.Store, svc.Nodes, svc.DownAfter, svc.Node = cl.store, cl.store, NodeDownAfter, node
 			if a.modStorage == nil {
@@ -212,8 +254,10 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		// from it and verify against their own pinned digests.
 		if a.Upstream != nil {
 			a.Upstream.ClusterArtifacts = cl.store.RuntimeArtifacts
+			a.Upstream.ClusterExtensionArtifacts = cl.store.RuntimeExtensionArtifacts
 			a.Upstream.IsLeader = cl.store.IsLeader
 			a.Upstream.PeerResolve = cl.resolveArtifact
+			a.Upstream.PeerResolveExtension = cl.resolveExtension
 		}
 		if cache, ok := a.Runtimes.Cache.(artifact.Cache); ok {
 			cache.Fetch = cl.fetchArtifact

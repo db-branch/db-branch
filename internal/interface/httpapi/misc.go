@@ -332,33 +332,38 @@ func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref d
 
 func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string, ref domain.RuntimeRef) (newlyInstalled bool, failure *domain.NodeInstallFailure) {
 	body, _ := json.Marshal(map[string]string{"runtime": ref.String()})
-	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodPost, "/v1/runtimes?node="+url.QueryEscape(node), bytes.NewReader(body))
+	installed, _, failure := s.installPeerOp(ctx, p, node, "/v1/runtimes?node="+url.QueryEscape(node), body)
+	return installed, failure
+}
+
+func (s *Server) installPeerOp(ctx context.Context, p ext.Principal, node, path string, body []byte) (newlyInstalled bool, result *domain.RuntimeInstallResult, failure *domain.NodeInstallFailure) {
+	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
-		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+		return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	rec, err := s.forwardTo(req, node)
 	if err != nil {
-		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+		return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
 	}
 	if rec.status >= 300 {
 		code, msg := errorCodeAndMessage(rec.body.Bytes())
 		if code == "" {
 			code = "install_failed"
 		}
-		return false, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
+		return false, nil, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
 	}
 	var op struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(rec.body.Bytes(), &op); err != nil || op.ID == "" {
-		return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation response from peer"}
+		return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation response from peer"}
 	}
 	for {
 		getReq, _ := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodGet, "/v1/operations/"+url.PathEscape(op.ID), nil)
 		getRec, err := s.forwardTo(getReq, node)
 		if err != nil {
-			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
+			return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: err.Error()}
 		}
 		if getRec.status >= 300 {
 			code, msg := errorCodeAndMessage(getRec.body.Bytes())
@@ -368,7 +373,7 @@ func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string
 			if msg == "" {
 				msg = fmt.Sprintf("peer returned HTTP %d polling operation %s", getRec.status, op.ID)
 			}
-			return false, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
+			return false, nil, &domain.NodeInstallFailure{Node: node, Code: code, Error: msg}
 		}
 		var opView struct {
 			State  string                       `json:"state"`
@@ -376,14 +381,14 @@ func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string
 			Result *domain.RuntimeInstallResult `json:"result"`
 		}
 		if err := json.Unmarshal(getRec.body.Bytes(), &opView); err != nil || opView.State == "" {
-			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation status from peer"}
+			return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: "invalid operation status from peer"}
 		}
 		switch opView.State {
 		case string(operation.Succeeded):
 			if opView.Result != nil && opView.Result.Status == "already_installed" {
-				return false, nil
+				return false, opView.Result, nil
 			}
-			return true, nil
+			return true, opView.Result, nil
 		case string(operation.Failed):
 			f := domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: opView.Error}
 			if opView.Result != nil {
@@ -399,18 +404,22 @@ func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string
 					f.Distro = opView.Result.Nodes[0].Distro
 				}
 			}
-			return false, &f
+			return false, opView.Result, &f
 		}
 		select {
 		case <-ctx.Done():
-			return false, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: ctx.Err().Error()}
+			return false, nil, &domain.NodeInstallFailure{Node: node, Code: "install_failed", Error: ctx.Err().Error()}
 		case <-time.After(PeerInstallPoll):
 		}
 	}
 }
 
 func (s *Server) removeOnPeer(ctx context.Context, p ext.Principal, node string, ref domain.RuntimeRef) {
-	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodDelete, "/v1/runtimes/"+url.PathEscape(string(ref.Engine))+"/"+url.PathEscape(ref.Version)+"?node="+url.QueryEscape(node), nil)
+	s.removePeerPath(ctx, p, node, "/v1/runtimes/"+url.PathEscape(string(ref.Engine))+"/"+url.PathEscape(ref.Version)+"?node="+url.QueryEscape(node))
+}
+
+func (s *Server) removePeerPath(ctx context.Context, p ext.Principal, node, path string) {
+	req, err := http.NewRequestWithContext(withPrincipal(ctx, p), http.MethodDelete, path, nil)
 	if err != nil {
 		return
 	}

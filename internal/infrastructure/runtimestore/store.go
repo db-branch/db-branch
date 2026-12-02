@@ -37,9 +37,17 @@ type Store struct {
 	// Check verifies that an unpacked runtime in staging can run on this host
 	// before it is marked installed. Optional.
 	Check func(ctx context.Context, ref domain.RuntimeRef, dir string) error
+	// ExtFixups adapt unpacked extension files in staging before ExtCheck runs. Optional.
+	ExtFixups map[domain.Engine]func(ctx context.Context, ref domain.RuntimeRef, ext domain.InstalledExtension, stagingDir, runtimeDir string) error
+	// ExtCheck verifies that unpacked extension files in staging are compatible
+	// with the host and runtime before they are committed into runtimeDir. Optional.
+	ExtCheck func(ctx context.Context, ref domain.RuntimeRef, stagingDir, runtimeDir string) error
 }
 
-var _ domain.RuntimeStore = Store{}
+var (
+	_ domain.RuntimeStore   = Store{}
+	_ domain.ExtensionStore = Store{}
+)
 
 // Path is where ref is (or would be) installed. ref is validated, so the path stays under Dir.
 func (s Store) Path(ref domain.RuntimeRef) string {

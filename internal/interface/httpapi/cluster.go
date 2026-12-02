@@ -32,6 +32,8 @@ type NodeStatus struct {
 	PoolFree uint64    `json:"pool_free"`
 	// Runtimes are the engines installed on the node.
 	Runtimes []string `json:"runtimes"`
+	// Extensions maps runtime ("postgres@18.7") to installed PostgreSQL extensions on the node.
+	Extensions map[string][]domain.InstalledExtension `json:"extensions,omitempty"`
 	// Protocol is the newest cluster protocol the node speaks.
 	Protocol int `json:"protocol"`
 	// Modules are the modules the node runs ("name version").

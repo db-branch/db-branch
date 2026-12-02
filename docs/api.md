@@ -565,6 +565,10 @@ PUT /v1/bases/prod/refresh
 | `GET` | `/v1/runtimes/available` | 200 カタログ | `runtime.read` |
 | `POST` | `/v1/runtimes` | 202 オペレーション | `runtime.install` |
 | `DELETE` | `/v1/runtimes/{engine}/{version}` | 204 | `runtime.remove` |
+| `GET` | `/v1/runtimes/{engine}/{version}/extensions/available` | 200 導入可能拡張一覧 | `runtime.read` |
+| `GET` | `/v1/runtimes/{engine}/{version}/extensions` | 200 導入済み拡張一覧（`?node=` 可） | `runtime.read` |
+| `POST` | `/v1/runtimes/{engine}/{version}/extensions` | 202 オペレーション（`{"extension": "pgvector"}`） | `runtime.install` |
+| `DELETE` | `/v1/runtimes/{engine}/{version}/extensions/{extension}` | 204 | `runtime.remove` |
 
 ```json
 POST /v1/runtimes          {"runtime": "mysql@8.0.39"}
@@ -575,6 +579,7 @@ GET  /v1/runtimes/available?engine=mysql&series=8.0
 - `GET /v1/runtimes/available` は `?engine=`（`mysql` / `postgres` / モジュールエンジン）と `?series=`（`8.0` / `18` 等）を受け付け、組み込みカタログに加えて上流の公開バージョンを列挙する。クラスタではリーダーへ転送され、全ノードの OS / アーキテクチャごとに導入可否と非互換理由（`compatible: false`, `reason_code`, `reason`, `nodes`）、上流取得失敗時の `warnings` / `upstream_errors` を返す
 - インストールはリーダーが上流の署名（PGDG `InRelease` / Oracle MySQL `.asc`）と SHA-256 を検証して解決したアーティファクト一覧を Raft（Protocol 33 `put_runtime_artifacts`）へ共有し、各ノードがリーダー経由で取得する（エアギャップ時は組み込みカタログをオフライン利用）。導入前の解決失敗や展開後の ELF 互換性検証失敗時は理由とノード名を返し、展開物・Raft 記録を残さず取り消す
 - 削除は全ノードから消す。ベースやブランチが使っていれば `409 in_use`
+- PostgreSQL ランタイム拡張機能（`pgvector`, `postgis`, `pg_cron`, `pg_partman`, `pgaudit`, `hypopg`, `pg_repack`, `timescaledb`）も同様にリーダー解決＋Raft（Protocol 34 `add_runtime_extension` / `put_runtime_extension_artifacts`）で全ノードに配布され、共有シンボル・依存ライブラリを検証する。`shared_preload_libraries` が必要な拡張では稼働中インスタンス一覧を `result.restart_required` に返し、利用中の削除は全ノード事前検査のうえ `409 in_use` で拒否する
 
 ### 5.4 クラスタとノード
 

@@ -9,7 +9,7 @@ def Endpoint.isGet : Endpoint → Bool
   | .baseList | .baseGet | .basePublic | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
-  | .runtimeRead | .runtimeAvailable | .operationList | .operationGet
+  | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
   | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead
   | .backupRead | .backupDownload
   | .extPrivateRead | .extPublicRead => true
@@ -97,9 +97,9 @@ def Endpoint.action : Endpoint → String
   | .updateRead => "update.read"
   | .updateCheck => "update.check"
   | .updateApply | .updateCancel => "update.apply"
-  | .runtimeRead | .runtimeAvailable => "runtime.read"
-  | .runtimeInstall => "runtime.install"
-  | .runtimeRemove => "runtime.remove"
+  | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead => "runtime.read"
+  | .runtimeInstall | .runtimeExtInstall => "runtime.install"
+  | .runtimeRemove | .runtimeExtRemove => "runtime.remove"
   | .operationList | .operationGet => "operation.read"
   | .eventRead => "event.read"
   | .capabilityRead => "capability.read"
@@ -122,7 +122,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .userList | .userGet
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
-  | .runtimeRead | .runtimeAvailable | .operationList | .operationGet
+  | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
   | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead
   | .backupRead | .backupDownload
   | .extPrivateRead | .extPublicRead => "GET"
@@ -131,7 +131,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .routeUserWrite | .accountPreferenceWrite | .settingWrite | .licenseWrite => "PUT"
   | .branchDelete | .branchCheckpointDelete | .baseDelete | .baseRefreshDelete
   | .baseSnapshotDelete | .routeUserDelete | .userDelete | .tokenDelete | .accountTokenDelete
-  | .moduleRemove | .updateCancel | .runtimeRemove | .clusterRemove => "DELETE"
+  | .moduleRemove | .updateCancel | .runtimeRemove | .runtimeExtRemove | .clusterRemove => "DELETE"
   | _ => "POST"
 
 /-- Route path pattern registered in server.go routes() and outerPatterns. -/
@@ -201,6 +201,9 @@ def Endpoint.routePath : Endpoint → String
   | .runtimeRead | .runtimeInstall => "/v1/runtimes"
   | .runtimeAvailable => "/v1/runtimes/available"
   | .runtimeRemove => "/v1/runtimes/{engine}/{version}"
+  | .runtimeExtAvailable => "/v1/runtimes/{engine}/{version}/extensions/available"
+  | .runtimeExtRead | .runtimeExtInstall => "/v1/runtimes/{engine}/{version}/extensions"
+  | .runtimeExtRemove => "/v1/runtimes/{engine}/{version}/extensions/{extension}"
   | .operationList => "/v1/operations"
   | .operationGet => "/v1/operations/{id}"
   | .eventRead => "/v1/events"
@@ -239,7 +242,8 @@ def Endpoint.resourceKind : Endpoint → String
   | .licenseRead | .licenseVerify | .licenseWrite | .licenseRenewalRead | .licenseRenew => "license"
   | .moduleRead | .moduleInstall | .moduleRemove | .moduleForget => "module"
   | .updateRead | .updateCheck | .updateApply | .updateCancel => "update"
-  | .runtimeRead | .runtimeAvailable | .runtimeInstall | .runtimeRemove => "runtime"
+  | .runtimeRead | .runtimeAvailable | .runtimeInstall | .runtimeRemove
+  | .runtimeExtAvailable | .runtimeExtRead | .runtimeExtInstall | .runtimeExtRemove => "runtime"
   | .operationList | .operationGet => "operation"
   | .eventRead => "event"
   | .capabilityRead => "capability"

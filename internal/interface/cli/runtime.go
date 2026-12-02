@@ -139,6 +139,7 @@ func (a *App) runtimeCommand() *cobra.Command {
 				fmt.Fprintf(a.Stdout, "removed %s\n", ref)
 				return nil
 			})},
+		a.runtimeExtensionCommand(),
 	)
 	return cmd
 }

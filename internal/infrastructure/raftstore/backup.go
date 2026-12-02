@@ -32,8 +32,10 @@ type backupFile struct {
 	TakenAt    time.Time                    `json:"taken_at"`
 	Node       string                       `json:"node"`
 	Admin            *auth.Credentials                  `json:"admin,omitempty"`
-	Runtimes         map[string]bool                    `json:"runtimes,omitempty"`
-	RuntimeArtifacts map[string]map[string][]domain.Artifact `json:"runtime_artifacts,omitempty"`
+	Runtimes                  map[string]bool                                        `json:"runtimes,omitempty"`
+	RuntimeArtifacts          map[string]map[string][]domain.Artifact                `json:"runtime_artifacts,omitempty"`
+	RuntimeExtensions         map[string]map[string]domain.InstalledExtension        `json:"runtime_extensions,omitempty"`
+	RuntimeExtensionArtifacts map[string]map[string]map[string][]domain.Artifact     `json:"runtime_extension_artifacts,omitempty"`
 	RouteUsers map[string]domain.RouteUser  `json:"route_users,omitempty"`
 	Modules    map[string]domain.ModuleSpec `json:"modules,omitempty"`
 	Settings   map[string]map[string]string `json:"settings,omitempty"`
@@ -49,7 +51,8 @@ type backupFile struct {
 // carefully as the cluster itself.
 func (s *Store) WriteBackup(w io.Writer, node string, now time.Time) error {
 	st := s.fsm.State()
-	b := backupFile{Format: BackupFormat, TakenAt: now.UTC(), Node: node, Admin: st.Admin, Runtimes: st.Runtimes, RuntimeArtifacts: st.RuntimeArtifacts, RouteUsers: st.RouteUsers,
+	b := backupFile{Format: BackupFormat, TakenAt: now.UTC(), Node: node, Admin: st.Admin, Runtimes: st.Runtimes, RuntimeArtifacts: st.RuntimeArtifacts,
+		RuntimeExtensions: st.RuntimeExtensions, RuntimeExtensionArtifacts: st.RuntimeExtensionArtifacts, RouteUsers: st.RouteUsers,
 		Modules: st.Modules, Settings: st.Settings, Tokens: st.Tokens, Users: st.Users, ModuleData: st.ModuleData, Bases: st.Bases, Branches: st.Branches}
 	zw := gzip.NewWriter(w)
 	if err := json.NewEncoder(zw).Encode(b); err != nil {
@@ -156,6 +159,30 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 			for platform, arts := range byPlatform {
 				if len(arts) > 0 {
 					apply(s.PutRuntimeArtifacts(ctx, ref, platform, arts), nil)
+				}
+			}
+		}
+	}
+	if s.ClusterProtocol() >= domain.ProtocolRuntimeExtensions {
+		for rt, byExt := range b.RuntimeExtensions {
+			ref, err := domain.ParseRuntimeRef(rt)
+			if err != nil {
+				continue
+			}
+			for _, ext := range byExt {
+				apply(s.AddRuntimeExtension(ctx, ref, ext), nil)
+			}
+		}
+		for rt, byExt := range b.RuntimeExtensionArtifacts {
+			ref, err := domain.ParseRuntimeRef(rt)
+			if err != nil {
+				continue
+			}
+			for extName, byPlatform := range byExt {
+				for platform, arts := range byPlatform {
+					if len(arts) > 0 {
+						apply(s.PutRuntimeExtensionArtifacts(ctx, ref, extName, platform, arts), nil)
+					}
 				}
 			}
 		}

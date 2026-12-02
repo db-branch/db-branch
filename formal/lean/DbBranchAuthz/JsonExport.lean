@@ -136,6 +136,10 @@ def Endpoint.toString : Endpoint → String
   | .runtimeAvailable       => "runtime_available"
   | .runtimeInstall         => "runtime_install"
   | .runtimeRemove          => "runtime_remove"
+  | .runtimeExtAvailable    => "runtime_ext_available"
+  | .runtimeExtRead         => "runtime_ext_read"
+  | .runtimeExtInstall      => "runtime_ext_install"
+  | .runtimeExtRemove       => "runtime_ext_remove"
   | .operationList          => "operation_list"
   | .operationGet           => "operation_get"
   | .eventRead              => "event_read"
@@ -188,6 +192,7 @@ def allEndpoints : List Endpoint :=
   , .moduleRead, .moduleInstall, .moduleRemove, .moduleForget
   , .updateRead, .updateCheck, .updateApply, .updateCancel
   , .runtimeRead, .runtimeAvailable, .runtimeInstall, .runtimeRemove
+  , .runtimeExtAvailable, .runtimeExtRead, .runtimeExtInstall, .runtimeExtRemove
   , .operationList, .operationGet, .eventRead, .capabilityRead
   , .clusterRead, .nodeMetrics, .nodeStorage, .metricsRead, .clusterRemove, .clusterToken
   , .backupRead, .backupCreate, .backupDownload, .backupRestore

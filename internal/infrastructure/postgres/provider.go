@@ -43,8 +43,16 @@ func (p *Server) prepareStart(_ context.Context, s domain.Server) (domain.Launch
 			return domain.LaunchPlan{}, err
 		}
 	}
+	if err := p.syncConf(s); err != nil {
+		return domain.LaunchPlan{}, err
+	}
 	if err := p.writeConfig(s); err != nil {
 		return domain.LaunchPlan{}, err
+	}
+	env := map[string]string{"LD_LIBRARY_PATH": p.lib(s)}
+	if proj := p.projEnv(s); proj != "" {
+		env["PROJ_DATA"] = proj
+		env["PROJ_LIB"] = proj
 	}
 	return domain.LaunchPlan{
 		Command: filepath.Join(p.RuntimeDir(s.Runtime), "bin", "postgres"),
@@ -55,7 +63,7 @@ func (p *Server) prepareStart(_ context.Context, s domain.Server) (domain.Launch
 			"-c", fmt.Sprintf("shared_buffers=%dMB", s.MemoryMB),
 			"-c", "jit=off",
 		},
-		Env:         map[string]string{"LD_LIBRARY_PATH": p.lib(s)},
+		Env:         env,
 		ServiceType: "notify",
 		// SIGINT is PostgreSQL's fast shutdown: it writes a shutdown checkpoint.
 		KillSignal:     "SIGINT",

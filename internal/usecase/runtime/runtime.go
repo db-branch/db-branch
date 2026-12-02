@@ -22,6 +22,10 @@ type Service struct {
 	Distro string
 	// InUse reports whether a base or branch on this node runs ref. Optional.
 	InUse func(ctx context.Context, ref domain.RuntimeRef) (bool, error)
+	// ExtInUse reports whether a base or branch on this node using ref relies on ext. Optional.
+	ExtInUse func(ctx context.Context, ref domain.RuntimeRef, ext domain.PGExtensionSpec) (bool, error)
+	// RunningInstances returns the names of running bases/branches on ref affected by preloadLibs. Optional.
+	RunningInstances func(ctx context.Context, ref domain.RuntimeRef, preloadLibs []string) []string
 }
 
 func (s Service) platform() string { return domain.Platform(s.Arch, s.Distro) }

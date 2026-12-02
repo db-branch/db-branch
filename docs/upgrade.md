@@ -72,9 +72,9 @@ Checkpoint はきれいに停止した**あと**に取る。そうすると、�
 - **my.cnf のオプション**: 新しいバージョンのランタイムに合う設定を生成する。db-branch が書くオプションと、モジュールが足すオプションのうち、新しいバージョンで消えたもの（`default_authentication_plugin`、`expire_logs_days`（`binlog_expire_logs_seconds` に書き換える）、`master_info_repository`、`relay_log_info_repository`、`transaction_write_set_extraction`、9.6 の `innodb_log_file_size` など）は落とすか書き換え、`info` で知らせる。さらに、**新しい `mysqld --validate-config`** に生成した設定を読ませ、受け付けなければ `error`（`config_invalid`）
 - **空き容量の見積もり**: Branch のデータの 1/20 と 512 MiB ほどを目安に、プールの空きと比べる（足りなければ `error`〔PostgreSQL メジャー更新ではコード `insufficient_space`〕、2 倍に満たなければ `warning`）。Checkpoint は取った時点では容量を使わない
 - **PostgreSQL**:
-  - マイナー更新: データディレクトリのメジャーが移行先と同じかを確かめる
+  - マイナー更新: データディレクトリのメジャーが移行先と同じかと、利用中の拡張機能が移行先ランタイムに導入されているか（不足時は `db-branch runtime extension install <移行先> <拡張>` を案内して `extension_missing`）を確かめる
   - メジャー更新:
-    - 拡張機能が移行先ランタイムにあるか（なければ `error` `extension_missing`、`anon` 等）。`ALTER EXTENSION ... UPDATE` で更新可能なものは `info`（`extension_update`）
+    - 拡張機能が移行先ランタイムにあるか（なければ `error` `extension_missing`、導入手順は `db-branch runtime extension install` を案内）。`ALTER EXTENSION ... UPDATE` で更新可能なものは `info`（`extension_update`）
     - 論理レプリケーションスロット・サブスクリプションがあれば `warning`（`logical_replication`）
     - 所要時間の見積もり: リレーション数（`many_relations`）、ラージオブジェクト数（`many_large_objects`）、データ量（`large_database`：移行後の統計更新に時間がかかる旨）のしきい値を超えると `warning`（コンソールの確認ダイアログにも表示）
     - 稼働中の旧クラスタに対して `pg_upgrade --check` を実行し、非互換な `reg*` 型や prepared transaction 等を `{level, code, message}` に変換する

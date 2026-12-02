@@ -37,6 +37,8 @@ type Node struct {
 	Protocol int `json:"protocol,omitempty"`
 	// Runtimes are the engine versions installed on the node.
 	Runtimes []string `json:"runtimes,omitempty"`
+	// Extensions maps runtime ("postgres@18.7") to installed PostgreSQL extensions on the node.
+	Extensions map[string][]InstalledExtension `json:"extensions,omitempty"`
 	// Modules are the modules the node's agent runs, as "name version".
 	Modules []string `json:"modules,omitempty"`
 	// Metrics is the node's latest performance sample.

@@ -550,7 +550,10 @@ func (s *Store) DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRe
 // platform, falling back to the bare architecture key when no distro-specific
 // entry exists.
 func (s *Store) RuntimeArtifacts(ref domain.RuntimeRef, platform string) ([]domain.Artifact, bool) {
-	byPlatform := s.fsm.State().RuntimeArtifacts[ref.String()]
+	return lookupPlatformArtifacts(s.fsm.State().RuntimeArtifacts[ref.String()], platform)
+}
+
+func lookupPlatformArtifacts(byPlatform map[string][]domain.Artifact, platform string) ([]domain.Artifact, bool) {
 	if len(byPlatform) == 0 {
 		return nil, false
 	}
@@ -563,6 +566,44 @@ func (s *Store) RuntimeArtifacts(ref domain.RuntimeRef, platform string) ([]doma
 		}
 	}
 	return nil, false
+}
+
+// AddRuntimeExtension asks every node to install ext onto ref.
+func (s *Store) AddRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, ext domain.InstalledExtension) error {
+	return s.Apply(ctx, AddRuntimeExtension(ref, ext))
+}
+
+// RemoveRuntimeExtension stops asking nodes to keep extName on ref.
+func (s *Store) RemoveRuntimeExtension(ctx context.Context, ref domain.RuntimeRef, extName string) error {
+	return s.Apply(ctx, RemoveRuntimeExtension(ref, extName))
+}
+
+// RuntimeExtensions returns the extensions desired on ref across the cluster, sorted by name.
+func (s *Store) RuntimeExtensions(ref domain.RuntimeRef) []domain.InstalledExtension {
+	byExt := s.fsm.State().RuntimeExtensions[ref.String()]
+	out := make([]domain.InstalledExtension, 0, len(byExt))
+	for _, ext := range byExt {
+		out = append(out, ext)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// PutRuntimeExtensionArtifacts records resolved artifacts for extName on ref and platform.
+func (s *Store) PutRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName, platform string, artifacts []domain.Artifact) error {
+	return s.Apply(ctx, PutRuntimeExtensionArtifacts(ref, extName, platform, artifacts))
+}
+
+// DeleteRuntimeExtensionArtifacts deletes resolved artifacts for extName on ref.
+func (s *Store) DeleteRuntimeExtensionArtifacts(ctx context.Context, ref domain.RuntimeRef, extName string) error {
+	return s.Apply(ctx, DeleteRuntimeExtensionArtifacts(ref, extName))
+}
+
+// RuntimeExtensionArtifacts returns recorded artifacts for extName on ref and platform,
+// falling back to the bare architecture key when no distro-specific entry exists.
+func (s *Store) RuntimeExtensionArtifacts(ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, bool) {
+	byExt := s.fsm.State().RuntimeExtensionArtifacts[ref.String()]
+	return lookupPlatformArtifacts(byExt[extName], platform)
 }
 
 // Runtimes returns the runtimes every node should have, sorted.

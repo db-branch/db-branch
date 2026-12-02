@@ -44,6 +44,8 @@ func (c *clusterRuntime) runtimeLoop(ctx context.Context, rt runtime.Service, op
 	}
 	var failMu sync.Mutex
 	permanentFail := map[domain.RuntimeRef]bool{}
+	permanentExtFail := map[string]bool{}
+	localPlatform := domain.Platform(rt.Arch, rt.Distro)
 	for {
 		desired := c.store.Runtimes()
 		desiredSet := map[domain.RuntimeRef]bool{}
@@ -88,6 +90,9 @@ func (c *clusterRuntime) runtimeLoop(ctx context.Context, rt runtime.Service, op
 				log.Warn("starting runtime install", "runtime", ref.String(), "err", err)
 			}
 		}
+
+		c.syncMissingExtensions(ctx, rt, ops, log, localPlatform, &failMu, permanentExtFail)
+
 		select {
 		case <-ctx.Done():
 			return
@@ -95,6 +100,79 @@ func (c *clusterRuntime) runtimeLoop(ctx context.Context, rt runtime.Service, op
 		case <-c.syncRuntimes:
 		}
 	}
+}
+
+func (c *clusterRuntime) syncMissingExtensions(ctx context.Context, rt runtime.Service, ops *operation.Manager, log *slog.Logger, localPlatform string, failMu *sync.Mutex, permanentExtFail map[string]bool) {
+	localRefs, err := rt.List(ctx)
+	if err != nil {
+		return
+	}
+	desiredKeys := map[string]bool{}
+	for _, ref := range localRefs {
+		if ref.Engine != domain.Postgres {
+			continue
+		}
+		desiredExts := c.store.RuntimeExtensions(ref)
+		if len(desiredExts) == 0 {
+			continue
+		}
+		localExts, _ := rt.ListExtensions(ctx, ref)
+		haveExt := make(map[string]bool, len(localExts))
+		for _, e := range localExts {
+			haveExt[e.Name] = true
+		}
+		for _, ext := range desiredExts {
+			key := ref.String() + "/" + ext.Name
+			desiredKeys[key] = true
+			if haveExt[ext.Name] || installingExtHere(ops, c.self.Node, ref, ext.Name) {
+				continue
+			}
+			failMu.Lock()
+			skip := permanentExtFail[key]
+			failMu.Unlock()
+			if skip {
+				continue
+			}
+			refCopy, extCopy := ref, ext
+			_, err := ops.StartResult("runtime.extension.install", operation.Target{Resource: "runtime_extension", Name: key},
+				func(ctx context.Context, report func(string)) (any, error) {
+					report("downloading")
+					var inst domain.InstalledExtension
+					var ierr error
+					if arts, ok := c.store.RuntimeExtensionArtifacts(refCopy, extCopy.Name, localPlatform); ok && len(arts) > 0 {
+						inst, ierr = rt.InstallExtensionFromArtifacts(ctx, refCopy, extCopy.Name, extCopy.Version, arts)
+					} else {
+						inst, ierr = rt.InstallExtension(ctx, refCopy, extCopy.Name)
+					}
+					c.beatNow()
+					if errors.Is(ierr, domain.ErrExtensionInstalled) {
+						res := domain.NewRuntimeInstallResult(refCopy, c.self.Node, nil)
+						res.Extension = extCopy.Name
+						return res, nil
+					}
+					if errors.Is(ierr, domain.ErrRuntimeIncompatible) || errors.Is(ierr, domain.ErrExtensionNotFound) || errors.Is(ierr, domain.ErrRuntimeNotFound) || errors.Is(ierr, domain.ErrUnsupportedDistro) {
+						failMu.Lock()
+						permanentExtFail[key] = true
+						failMu.Unlock()
+					}
+					res := domain.NewRuntimeInstallResult(refCopy, c.self.Node, ierr)
+					res.Extension = extCopy.Name
+					res.Preload = inst.PreloadLibs
+					res.RestartRequired = inst.AffectedInstances
+					return res, ierr
+				})
+			if err != nil {
+				log.Warn("starting runtime extension install", "runtime", refCopy.String(), "extension", extCopy.Name, "err", err)
+			}
+		}
+	}
+	failMu.Lock()
+	for k := range permanentExtFail {
+		if !desiredKeys[k] {
+			delete(permanentExtFail, k)
+		}
+	}
+	failMu.Unlock()
 }
 
 // replicationLoop keeps copies of other nodes' bases current.
@@ -133,6 +211,9 @@ func (c *clusterRuntime) heartbeat(ctx context.Context, log *slog.Logger) {
 		n.ServiceIDs, n.IDProblem = c.checkServiceIDs(ctx, log)
 		if c.runtimes != nil {
 			n.Runtimes = c.runtimes(ctx)
+		}
+		if c.extensions != nil {
+			n.Extensions = c.extensions(ctx)
 		}
 		if c.metrics != nil {
 			n.Metrics = c.metrics()
@@ -200,7 +281,7 @@ func (c *clusterRuntime) publish(ctx context.Context, srv *httpapi.Server, bus *
 			return
 		case cmd := <-c.changes:
 			switch cmd.Op {
-			case "add_runtime":
+			case "add_runtime", "add_runtime_extension", "put_runtime_extension_artifacts":
 				select {
 				case c.syncRuntimes <- struct{}{}:
 				default:

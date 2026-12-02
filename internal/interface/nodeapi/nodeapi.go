@@ -55,8 +55,10 @@ type Server struct {
 	API http.Handler
 	// Artifact opens a runtime archive for another node (the leader serves
 	// them so only it downloads from upstream). Optional.
-	Artifact        func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
-	ResolveArtifact func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
+	Artifact          func(ctx context.Context, ref domain.RuntimeRef, arch string, part int) (io.ReadCloser, error)
+	ResolveArtifact   func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
+	ExtensionArtifact func(ctx context.Context, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error)
+	ResolveExtension  func(ctx context.Context, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error)
 	// SendBase streams a base's snapshots (see dbbranch.Service.SendBase). Optional.
 	SendBase func(ctx context.Context, base domain.Name, from, to string, w io.Writer) error
 	// ServiceIDs returns the db-branch uid/gid of the cluster, told to nodes
@@ -88,6 +90,12 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.ResolveArtifact != nil {
 		mux.HandleFunc("GET /internal/v1/artifacts/{engine}/{version}/meta", member(s.artifactMeta))
+	}
+	if s.ExtensionArtifact != nil {
+		mux.HandleFunc("GET /internal/v1/extensions/{engine}/{version}/{ext}", member(s.extensionArtifact))
+	}
+	if s.ResolveExtension != nil {
+		mux.HandleFunc("GET /internal/v1/extensions/{engine}/{version}/{ext}/meta", member(s.extensionMeta))
 	}
 	if s.SendBase != nil {
 		mux.HandleFunc("GET /internal/v1/bases/{name}/stream", member(s.stream))
@@ -367,16 +375,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
-	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	part, _ := strconv.Atoi(r.URL.Query().Get("part"))
-	rc, err := s.Artifact(r.Context(), ref, r.URL.Query().Get("arch"), part)
+func (s *Server) writeArtifactStream(w http.ResponseWriter, open func() (io.ReadCloser, error)) {
+	rc, err := open()
 	switch {
-	case errors.Is(err, domain.ErrRuntimeNotFound):
+	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrExtensionNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	case err != nil:
@@ -390,13 +392,41 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) artifact(w http.ResponseWriter, r *http.Request) {
+	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	part, _ := strconv.Atoi(r.URL.Query().Get("part"))
+	arch := r.URL.Query().Get("arch")
+	s.writeArtifactStream(w, func() (io.ReadCloser, error) {
+		return s.Artifact(r.Context(), ref, arch, part)
+	})
+}
+
+func (s *Server) extensionArtifact(w http.ResponseWriter, r *http.Request) {
+	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	extName := r.PathValue("ext")
+	part, _ := strconv.Atoi(r.URL.Query().Get("part"))
+	arch := r.URL.Query().Get("arch")
+	s.writeArtifactStream(w, func() (io.ReadCloser, error) {
+		return s.ExtensionArtifact(r.Context(), ref, extName, arch, part)
+	})
+}
+
 type artifactMetaError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
 type artifactMetaResponse struct {
-	Items []domain.Artifact `json:"items"`
+	Items   []domain.Artifact `json:"items"`
+	Version string            `json:"version,omitempty"`
 }
 
 var artifactMetaSentinels = []struct {
@@ -405,6 +435,8 @@ var artifactMetaSentinels = []struct {
 	status int
 }{
 	{domain.ErrRuntimeNotFound, "runtime_not_found", http.StatusUnprocessableEntity},
+	{domain.ErrExtensionNotFound, "extension_not_found", http.StatusUnprocessableEntity},
+	{domain.ErrInvalidExtension, "invalid_extension", http.StatusBadRequest},
 	{domain.ErrUnsupportedArch, "unsupported_arch", http.StatusUnprocessableEntity},
 	{domain.ErrUnsupportedDistro, "unsupported_distro", http.StatusUnprocessableEntity},
 	{domain.ErrSignatureInvalid, "signature_invalid", http.StatusBadGateway},
@@ -412,13 +444,7 @@ var artifactMetaSentinels = []struct {
 	{domain.ErrDownloadFailed, "download_failed", http.StatusBadGateway},
 }
 
-func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {
-	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	arts, err := s.ResolveArtifact(r.Context(), ref, r.URL.Query().Get("platform"))
+func writeArtifactMeta(w http.ResponseWriter, arts []domain.Artifact, ver string, err error) {
 	if err != nil {
 		code, status := "", http.StatusInternalServerError
 		for _, m := range artifactMetaSentinels {
@@ -433,7 +459,27 @@ func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(artifactMetaResponse{Items: arts})
+	_ = json.NewEncoder(w).Encode(artifactMetaResponse{Items: arts, Version: ver})
+}
+
+func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {
+	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	arts, err := s.ResolveArtifact(r.Context(), ref, r.URL.Query().Get("platform"))
+	writeArtifactMeta(w, arts, "", err)
+}
+
+func (s *Server) extensionMeta(w http.ResponseWriter, r *http.Request) {
+	ref, err := domain.ParseRuntimeRef(r.PathValue("engine") + "@" + r.PathValue("version"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	arts, ver, err := s.ResolveExtension(r.Context(), ref, r.PathValue("ext"), r.URL.Query().Get("platform"))
+	writeArtifactMeta(w, arts, ver, err)
 }
 
 type applyResponse struct {
@@ -652,23 +698,41 @@ func (c *Client) OpenArtifact(ctx context.Context, apiAddr string, ref domain.Ru
 	return c.get(ctx, url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/artifacts/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version), RawQuery: q.Encode()})
 }
 
+// OpenExtensionArtifact fetches an extension package archive from the member at apiAddr.
+func (c *Client) OpenExtensionArtifact(ctx context.Context, apiAddr string, ref domain.RuntimeRef, extName, arch string, part int) (io.ReadCloser, error) {
+	q := url.Values{"arch": {arch}, "part": {strconv.Itoa(part)}}
+	return c.get(ctx, url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/extensions/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/" + url.PathEscape(extName), RawQuery: q.Encode()})
+}
+
 // ResolveArtifact asks the cluster leader at apiAddr to resolve upstream
 // artifacts for ref and platform. Older leaders return domain.ErrUnsupported.
 func (c *Client) ResolveArtifact(ctx context.Context, apiAddr string, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error) {
+	out, err := c.fetchMeta(ctx, apiAddr, "/internal/v1/artifacts/"+url.PathEscape(string(ref.Engine))+"/"+url.PathEscape(ref.Version)+"/meta", platform)
+	return out.Items, err
+}
+
+// ResolveExtension asks the cluster leader at apiAddr to resolve upstream
+// packages and version for extName on ref and platform.
+func (c *Client) ResolveExtension(ctx context.Context, apiAddr string, ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, string, error) {
+	out, err := c.fetchMeta(ctx, apiAddr, "/internal/v1/extensions/"+url.PathEscape(string(ref.Engine))+"/"+url.PathEscape(ref.Version)+"/"+url.PathEscape(extName)+"/meta", platform)
+	return out.Items, out.Version, err
+}
+
+func (c *Client) fetchMeta(ctx context.Context, apiAddr, path, platform string) (artifactMetaResponse, error) {
 	q := url.Values{"platform": {platform}}
-	u := url.URL{Scheme: "https", Host: apiAddr, Path: "/internal/v1/artifacts/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/meta", RawQuery: q.Encode()}
+	u := url.URL{Scheme: "https", Host: apiAddr, Path: path, RawQuery: q.Encode()}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return artifactMetaResponse{}, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return artifactMetaResponse{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%w: %s", domain.ErrUnsupported, bytes.TrimSpace(msg))
+		return artifactMetaResponse{}, fmt.Errorf("%w: %s", domain.ErrUnsupported, bytes.TrimSpace(msg))
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
@@ -676,16 +740,16 @@ func (c *Client) ResolveArtifact(ctx context.Context, apiAddr string, ref domain
 		if json.Unmarshal(body, &apiErr) == nil && apiErr.Message != "" {
 			for _, m := range artifactMetaSentinels {
 				if apiErr.Code == m.code {
-					return nil, fmt.Errorf("%w: %s", m.err, apiErr.Message)
+					return artifactMetaResponse{}, fmt.Errorf("%w: %s", m.err, apiErr.Message)
 				}
 			}
-			return nil, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, apiErr.Message)
+			return artifactMetaResponse{}, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, apiErr.Message)
 		}
-		return nil, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, bytes.TrimSpace(body))
+		return artifactMetaResponse{}, fmt.Errorf("%s%s: %s: %s", apiAddr, u.Path, resp.Status, bytes.TrimSpace(body))
 	}
 	var out artifactMetaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return artifactMetaResponse{}, err
 	}
-	return out.Items, nil
+	return out, nil
 }
