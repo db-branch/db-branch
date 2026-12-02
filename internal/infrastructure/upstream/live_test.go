@@ -74,3 +74,27 @@ func TestLive_MySQL本物のasc署名検証と任意マイナー解決(t *testin
 		t.Errorf("cached file missing: %v", err)
 	}
 }
+
+func TestLive_MariaDB本物のasc署名検証と任意パッチ解決(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	cacheDir := t.TempDir()
+	c, err := upstream.NewMariaDBClient(&http.Client{Timeout: 2 * time.Minute}, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vers, err := c.AvailableVersions(ctx, "11.4")
+	if err != nil || len(vers) < 3 {
+		t.Fatalf("AvailableVersions(11.4) = %v, %v", vers, err)
+	}
+
+	arts, err := c.Resolve(ctx, domain.RuntimeRef{Engine: domain.MariaDB, Version: "10.11.20"}, "amd64")
+	if err != nil {
+		t.Fatalf("Resolve mariadb@10.11.20: %v", err)
+	}
+	if len(arts) != 1 || arts[0].Size != 358432482 || arts[0].SHA256 != "3e28539f79de3ca9df72f4a4b93f9092eb4f05a9648391ddf37c44fb4ed84727" {
+		t.Fatalf("unexpected artifact: %+v", arts)
+	}
+}

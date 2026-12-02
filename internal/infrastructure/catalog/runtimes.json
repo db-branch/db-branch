@@ -71,6 +71,50 @@
       }
     },
     {
+      "engine": "mariadb",
+      "version": "12.3.4",
+      "artifacts": {
+        "amd64": {
+          "url": "https://downloads.mariadb.org/rest-api/mariadb/12.3.4/mariadb-12.3.4-linux-systemd-x86_64.tar.gz",
+          "sha256": "26868ab54e3fffa822ffe433537e9c6dde0bdaa45f45a83ef43bd72e29b58baa",
+          "size": 456123358
+        }
+      }
+    },
+    {
+      "engine": "mariadb",
+      "version": "11.8.10",
+      "artifacts": {
+        "amd64": {
+          "url": "https://downloads.mariadb.org/rest-api/mariadb/11.8.10/mariadb-11.8.10-linux-systemd-x86_64.tar.gz",
+          "sha256": "15ca40274597af84fa8f89f8248b37740c5a712c003df80b4c7b32a4486e2027",
+          "size": 413068258
+        }
+      }
+    },
+    {
+      "engine": "mariadb",
+      "version": "11.4.14",
+      "artifacts": {
+        "amd64": {
+          "url": "https://downloads.mariadb.org/rest-api/mariadb/11.4.14/mariadb-11.4.14-linux-systemd-x86_64.tar.gz",
+          "sha256": "6fa13ea11d07a53ae4795c8c3736dc5aa99c2ef22ece754cff07363dc1faba0d",
+          "size": 359741460
+        }
+      }
+    },
+    {
+      "engine": "mariadb",
+      "version": "10.11.20",
+      "artifacts": {
+        "amd64": {
+          "url": "https://downloads.mariadb.org/rest-api/mariadb/10.11.20/mariadb-10.11.20-linux-systemd-x86_64.tar.gz",
+          "sha256": "3e28539f79de3ca9df72f4a4b93f9092eb4f05a9648391ddf37c44fb4ed84727",
+          "size": 358432482
+        }
+      }
+    },
+    {
       "engine": "postgres",
       "version": "19.0",
       "artifacts": {

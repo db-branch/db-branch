@@ -242,6 +242,9 @@ func (s *Service) AddUser(ctx context.Context, u domain.RouteUser) error {
 	if err != nil {
 		return fmt.Errorf("default branch: %w", err)
 	}
+	if def.Runtime.Engine != domain.MySQL && def.Runtime.Engine != domain.Postgres {
+		return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("proxy routing is not supported for %s branches", def.Runtime.Engine))
+	}
 	u.Engine = def.Runtime.Engine
 	existing, err := s.Users.ListRouteUsers(ctx)
 	if err != nil {

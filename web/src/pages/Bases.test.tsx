@@ -88,6 +88,7 @@ describe("SampleBaseCard", () => {
     );
     expect(h).toContain('data-tour="sample-base"');
     expect(h).toContain("MySQL");
+    expect(h).toContain("MariaDB");
     expect(h).toContain("PostgreSQL");
     expect(h).toContain("mysql@8.0.46");
     expect(h).toContain("80 MB");

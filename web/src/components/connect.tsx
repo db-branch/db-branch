@@ -59,7 +59,7 @@ export function ClientFilePanel({
     return <p className="muted small">{t("No client configuration file is available for this engine.")}</p>;
   }
 
-  const showProxy = !!proxy && conn.engine !== "postgres";
+  const showProxy = !!proxy && conn.engine !== "postgres" && conn.engine !== "mariadb";
   const viaProxy = showProxy && target === "proxy";
   const activeConn = viaProxy && proxy ? connectionForProxy(conn, proxy) : conn;
   const hasPlaintext =
@@ -182,7 +182,7 @@ export function ConnectPanel({ branch, proxy }: { branch: string; proxy?: Proxy 
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("dbb:tour-dsn-copied"));
   };
   const snip = (tab === "proxy" || tab === "values" || tab === "files" ? "url" : tab) as "url" | "command" | "env";
-  const showProxy = !!proxy && conn.engine !== "postgres";
+  const showProxy = !!proxy && conn.engine !== "postgres" && conn.engine !== "mariadb";
   const px = showProxy ? proxyWays(proxy, branch, conn.engine) : null;
   const visibleTabs = showProxy ? [...tabs, proxyTab, filesTab] : [...tabs, filesTab];
 

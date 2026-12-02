@@ -20,6 +20,7 @@ type Catalog struct {
 	PeerResolve      func(ctx context.Context, ref domain.RuntimeRef, platform string) ([]domain.Artifact, error)
 	PGDG             *PGDGClient
 	MySQL            *MySQLClient
+	MariaDB          *MariaDBClient
 	HostGLIBC        func() string
 }
 
@@ -75,6 +76,12 @@ func (c *Catalog) Resolve(ctx context.Context, ref domain.RuntimeRef, platform s
 			hostGLIBC = c.HostGLIBC()
 		}
 		return c.MySQL.Resolve(ctx, ref, arch, hostGLIBC)
+	case domain.MariaDB:
+		if c.MariaDB == nil {
+			return nil, domain.ErrRuntimeNotFound
+		}
+		arch, _ := domain.SplitPlatform(platform)
+		return c.MariaDB.Resolve(ctx, ref, arch)
 	case domain.Postgres:
 		if c.PGDG == nil {
 			return nil, domain.ErrRuntimeNotFound
@@ -116,6 +123,12 @@ func (c *Catalog) AvailableReport(ctx context.Context, engine domain.Engine, ser
 			rep.Warnings = append(rep.Warnings, my.Warnings...)
 			rep.UpstreamErrors = append(rep.UpstreamErrors, my.UpstreamErrors...)
 		}
+		if series == "" || SupportedMariaDBSeriesMatch(series) {
+			mdb := c.mariadbReport(ctx, series, platforms)
+			rep.Items = append(rep.Items, mdb.Items...)
+			rep.Warnings = append(rep.Warnings, mdb.Warnings...)
+			rep.UpstreamErrors = append(rep.UpstreamErrors, mdb.UpstreamErrors...)
+		}
 		if c.matchesPostgresSeries(series) {
 			pg := c.postgresReport(ctx, series, platforms)
 			rep.Items = append(rep.Items, pg.Items...)
@@ -126,6 +139,8 @@ func (c *Catalog) AvailableReport(ctx context.Context, engine domain.Engine, ser
 		return rep
 	case domain.MySQL:
 		return c.mysqlReport(ctx, series, platforms)
+	case domain.MariaDB:
+		return c.mariadbReport(ctx, series, platforms)
 	case domain.Postgres:
 		return c.postgresReport(ctx, series, platforms)
 	default:
@@ -140,7 +155,7 @@ func (c *Catalog) matchesPostgresSeries(series string) bool {
 	if c.PGDG != nil {
 		return c.PGDG.supportsMajor(series)
 	}
-	return !SupportedMySQLSeriesMatch(series)
+	return !SupportedMySQLSeriesMatch(series) && !SupportedMariaDBSeriesMatch(series)
 }
 
 func (c *Catalog) embeddedOnlyReport(engine domain.Engine, series string, platforms []string) domain.AvailableReport {
@@ -246,6 +261,64 @@ func mysqlSupportsArm64(ver string, emb domain.RuntimeCatalog) bool {
 		return compareDottedNumeric(ver, "8.0.31") >= 0
 	}
 	return true
+}
+
+func (c *Catalog) mariadbReport(ctx context.Context, series string, platforms []string) domain.AvailableReport {
+	var rep domain.AvailableReport
+	builtin := map[string]bool{}
+	if c.Embedded != nil {
+		for _, ref := range c.Embedded.Available(domain.MariaDB, "amd64") {
+			builtin[ref.Version] = true
+		}
+	}
+
+	seen := map[string]bool{}
+	for v := range builtin {
+		if MariaDBSeriesMatch(v, series) {
+			seen[v] = true
+		}
+	}
+
+	if c.MariaDB != nil {
+		upVers, err := c.MariaDB.AvailableVersions(ctx, series)
+		if err != nil {
+			rep.UpstreamErrors = append(rep.UpstreamErrors, domain.UpstreamError{
+				Engine:  string(domain.MariaDB),
+				Code:    domain.ErrorCodeForInstall(err),
+				Message: err.Error(),
+			})
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("mariadb upstream: %v; showing built-in versions only", err))
+		} else {
+			for _, v := range upVers {
+				seen[v] = true
+			}
+		}
+	}
+
+	var badArchNodes []string
+	seenBad := map[string]bool{}
+	for _, p := range platforms {
+		arch, _ := domain.SplitPlatform(p)
+		if arch != "amd64" && !seenBad[p] {
+			seenBad[p] = true
+			badArchNodes = append(badArchNodes, p)
+		}
+	}
+
+	for v := range seen {
+		ref := domain.RuntimeRef{Engine: domain.MariaDB, Version: v}
+		compat := len(badArchNodes) == 0
+		var reasonCode, reason string
+		var nodes []string
+		if !compat {
+			reasonCode = "unsupported_arch"
+			reason = fmt.Sprintf("Upstream does not publish an arm64 build for %s (x86_64 only).", ref)
+			nodes = badArchNodes
+		}
+		rep.Items = append(rep.Items, availableItem(ref, builtin[v], compat, reasonCode, reason, nodes))
+	}
+	sortAvailable(rep.Items)
+	return rep
 }
 
 func (c *Catalog) postgresReport(ctx context.Context, series string, platforms []string) domain.AvailableReport {
@@ -386,6 +459,9 @@ func matchesSeries(engine domain.Engine, ver, series string) bool {
 	}
 	if engine == domain.MySQL {
 		return MySQLSeriesMatch(ver, series)
+	}
+	if engine == domain.MariaDB {
+		return MariaDBSeriesMatch(ver, series)
 	}
 	if engine == domain.Postgres {
 		return pgMajorOf(ver) == series

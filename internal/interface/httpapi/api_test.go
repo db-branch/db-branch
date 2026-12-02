@@ -712,7 +712,7 @@ func TestRuntimes_一覧と取得可能な版とインストール(t *testing.T)
 		t.Errorf("installed = %v", body)
 	}
 	_, body = f.do(t, "GET", "/v1/runtimes/available", nil)
-	if len(body["items"].([]any)) != 2 {
+	if len(body["items"].([]any)) != 3 {
 		t.Errorf("available = %v", body)
 	}
 	resp, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mysql@8.0.46"})

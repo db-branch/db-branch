@@ -205,7 +205,7 @@ func swapDefaultRuntimes(t *testing.T) {
 	t.Cleanup(func() { domain.DefaultRuntimes = old })
 }
 
-func TestNewBuiltinRuntimes_毎回独立したMySQLとPostgreSQLだけのレジストリを返す(t *testing.T) {
+func TestNewBuiltinRuntimes_毎回独立した標準エンジンだけのレジストリを返す(t *testing.T) {
 	a, b := domain.NewBuiltinRuntimes(), domain.NewBuiltinRuntimes()
 	if err := a.Register(domain.EngineSpec{Engine: "extra"}); err != nil {
 		t.Fatal(err)
@@ -213,8 +213,18 @@ func TestNewBuiltinRuntimes_毎回独立したMySQLとPostgreSQLだけのレジ�
 	if _, ok := b.Spec("extra"); ok {
 		t.Error("registries share state")
 	}
-	if got := b.Engines(); len(got) != 2 || got[0] != domain.MySQL || got[1] != domain.Postgres {
+	if got := b.Engines(); len(got) != 3 || got[0] != domain.MariaDB || got[1] != domain.MySQL || got[2] != domain.Postgres {
 		t.Errorf("Engines = %v", got)
+	}
+	spec, ok := b.Spec(domain.MariaDB)
+	if !ok {
+		t.Fatalf("missing MariaDB spec")
+	}
+	wantCaps := domain.RuntimeCaps{
+		Query: true, Checkpoints: true, Upgrade: true, SourceDump: true, UpdateStats: true,
+	}
+	if spec.DisplayName != "MariaDB" || spec.Capabilities != wantCaps {
+		t.Errorf("MariaDB spec = %+v", spec)
 	}
 }
 

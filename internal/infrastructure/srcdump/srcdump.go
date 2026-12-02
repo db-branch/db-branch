@@ -270,6 +270,11 @@ func MySQLDump(stream StreamFunc) func(context.Context, domain.SourceDumpJob, st
 	return dumpTo(stream, mysqlDump)
 }
 
+// MariaDBDump is the DumpSource of the MariaDB provider.
+func MariaDBDump(stream StreamFunc) func(context.Context, domain.SourceDumpJob, string) error {
+	return dumpTo(stream, mysqlDump)
+}
+
 type engineDump func(ctx context.Context, stream StreamFunc, out io.Writer, job domain.SourceDumpJob) error
 
 func dumpTo(stream StreamFunc, run engineDump) func(context.Context, domain.SourceDumpJob, string) error {
@@ -316,10 +321,16 @@ func mysqlDump(ctx context.Context, stream StreamFunc, out io.Writer, job domain
 	s := job.Source
 	env := withPassword([]string{"LD_LIBRARY_PATH=" + job.Tools.LibDir}, "MYSQL_PWD", s.Password)
 	args := []string{"--protocol=tcp", "-h", s.Host, "-P", strconv.Itoa(s.Port), "-u", s.User,
-		"--single-transaction", "--routines", "--triggers", "--events", "--no-tablespaces", "--set-gtid-purged=OFF",
-		"--add-drop-database", "--databases"}
-	if err := stream(ctx, env, out, filepath.Join(job.Tools.BinDir, "mysqldump"), append(args, s.Databases...)...); err != nil {
-		return fmt.Errorf("mysqldump: %w", err)
+		"--single-transaction", "--routines", "--triggers", "--events", "--no-tablespaces"}
+	bin := "mysqldump"
+	if job.Tools.Engine == domain.MariaDB {
+		bin = "mariadb-dump"
+	} else {
+		args = append(args, "--set-gtid-purged=OFF")
+	}
+	args = append(args, "--add-drop-database", "--databases")
+	if err := stream(ctx, env, out, filepath.Join(job.Tools.BinDir, bin), append(args, s.Databases...)...); err != nil {
+		return fmt.Errorf("%s: %w", bin, err)
 	}
 	return nil
 }

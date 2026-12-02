@@ -239,3 +239,15 @@ func Fixup(libDirs []string, needed func(binary string) ([]string, error)) func(
 		return WrapLegacy(dir, needed, HasRunpath)
 	}
 }
+
+// MariaDBFixup removes unused test suites, benchmarks, and debug binaries from
+// an unpacked MariaDB tarball directory so it fits smaller runtime images and
+// skips unrelated binary checks.
+func MariaDBFixup(dir string) error {
+	for _, sub := range []string{"mariadb-test", "sql-bench"} {
+		if err := os.RemoveAll(filepath.Join(dir, sub)); err != nil {
+			return err
+		}
+	}
+	return DropDebug(dir)
+}

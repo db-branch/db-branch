@@ -12,6 +12,8 @@ func TestParseRuntimeRef_エンジンとバージョンを読み取る(t *testin
 		"mysql@8.4.13":        {Engine: domain.MySQL, Version: "8.4.13"},
 		"mysql@8.4.13.1":      {Engine: domain.MySQL, Version: "8.4.13.1"},
 		"mysql@26.10.0":       {Engine: domain.MySQL, Version: "26.10.0"},
+		"mariadb@10.11.20":    {Engine: domain.MariaDB, Version: "10.11.20"},
+		"mariadb@11.4.14":     {Engine: domain.MariaDB, Version: "11.4.14"},
 		"postgres@17.2":       {Engine: domain.Postgres, Version: "17.2"},
 		"mysql@8.4.13-custom": {Engine: domain.MySQL, Version: "8.4.13-custom"},
 	}

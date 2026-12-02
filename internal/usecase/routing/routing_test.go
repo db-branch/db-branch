@@ -330,3 +330,15 @@ func TestBranchNames_ホストグループからブランチ名を引ける(t *t
 		t.Errorf("got %v", got)
 	}
 }
+
+func TestAddUser_MariaDBブランチのルートユーザー登録を明確に拒否する(t *testing.T) {
+	s, st, _ := newService(t)
+	b := branch("mdb", "n1", 40003, domain.BranchReady)
+	b.Runtime = domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}
+	_ = st.PutBranch(ctx, b)
+
+	err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")})
+	if !errors.Is(err, domain.ErrInvalidRouteUser) || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("AddUser for MariaDB = %v, want ErrInvalidRouteUser not supported", err)
+	}
+}

@@ -118,15 +118,17 @@ db-branch runtime remove mysql@8.0.40        # 参照するベースがあれば
 | エンジン | 既定の取得元 | 検証 |
 |---|---|---|
 | MySQL | 公式の Linux Generic tarball（glibc 版） | 公式の GPG 署名と MD5/SHA |
+| MariaDB | 公式の Linux systemd generic tarball（`downloads.mariadb.org` / `archive.mariadb.org`、`x86_64` のみ） | MariaDB Release Signing Key（`.asc` 分離署名）と SHA-256 |
 | PostgreSQL | PGDG の apt リポジトリ（`apt.postgresql.org`、旧マイナー版は `apt-archive.postgresql.org`）の .deb を取得し、システムには入れずに展開する | リポジトリの GPG 署名 |
 | 共通 | ミラー URL（エアギャップ環境向け）。外部 DB エンジン（Experimental・単一ノード限定）は `db-branch module install github.com/...`（[runtime-module-install.md](runtime-module-install.md)） | Ed25519 / GPG 署名または SHA-256 |
 
 PostgreSQL には公式の汎用バイナリ tarball がないため、PGDG の .deb を展開して使う。こうするとマイナーバージョンまで固定できる。
 
-PGDG の .deb はディストリビューションごとにビルドされ、そのリリースのシステムライブラリ（ICU など）にリンクしている。カタログは組み込みの `runtimes.json`（エアギャップ環境でもオフライン利用可能）に加えて、サポート中のメジャー系列（MySQL `5.6` / `5.7` / `8.0` / `8.4` / `9.x`、PostgreSQL `17` / `18` / `19`）内で任意のマイナー版を上流から直接解決する。
+PGDG の .deb はディストリビューションごとにビルドされ、そのリリースのシステムライブラリ（ICU など）にリンクしている。カタログは組み込みの `runtimes.json`（エアギャップ環境でもオフライン利用可能）に加えて、サポート中のメジャー/LTS 系列（MySQL `5.6` / `5.7` / `8.0` / `8.4` / `9.x`、MariaDB `10.11` / `11.4` / `11.8` / `12.3`、PostgreSQL `17` / `18` / `19`）内で任意のマイナー版を上流から直接解決する。
 
 - **PostgreSQL（PGDG）**: プライマリ（`apt.postgresql.org`）およびアーカイブ（`apt-archive.postgresql.org`）の `<codename>-pgdg(-archive)/InRelease` をバイナリ内包の PGDG PGP 公開鍵（`B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8`）で検証し、`Packages.gz` / `Packages.bz2` / `Packages` の SHA-256 を照合した上で `postgresql-<major>`・`postgresql-client-<major>`・`libpq5` の 3 つの `.deb` の URL・サイズ・SHA-256 を確定する。各ノードの OS（`/etc/os-release` の `ID` と `VERSION_ID`）に合うビルドがないバージョン（例: Ubuntu 26.04 の `18.2` 未満）は互換性理由を明示して拒否する。
 - **MySQL（Oracle 公式 Linux generic tarball）**: `dev.mysql.com/downloads/mysql/` および `downloads.mysql.com/archives/community/` から対象シリーズの配布版・glibc 互換ビルド（`amd64` は `-minimal` 優先、`arm64` は 8.0.31+ の `aarch64`）を取得し、tarball の `.asc` 分離署名を内包した Oracle MySQL Release Engineering 公開鍵（`BCA43417C3B485DD128EC6D4B7B3B788A8D3785C`、`859BE8D7C586F538430B19C2467B942D3A79BD29`、`A4A9406876FCBD3C456770C88C718D3B5072E1F5`）とストリーミング SHA-256 ハッシュで検証して URL・サイズ・SHA-256 を確定する。
+- **MariaDB（MariaDB 公式 Linux generic tarball）**: `downloads.mariadb.org/rest-api/mariadb/` および `archive.mariadb.org` から有効 LTS シリーズ（`10.11`・`11.4`・`11.8`・`12.3`）の GA ビルド（`bintar-linux-systemd-x86_64`、`amd64` のみ）を解決し、`archive.mariadb.org` の `.asc` 分離署名を内包した MariaDB Signing Key（`177F4010FE56CA3336300305F1656F24C74CD1D8`）とストリーミング SHA-256 で検証する。不要な `mariadb-test/`・`sql-bench/` を除外し、`elfcheck` は使用しないオプションプラグイン群のみ除外して実行環境適合性を確認する。なお起動・クローン前には MySQL / MariaDB の datadir マーカー（`mysql.ibd` / `auto.cnf` と `aria_log_control` / `mariadb_upgrade_info` 等）を検査し、別エンジンのデータディレクトリでの起動やクローンを拒否する。
 - **クラスタでの解決と配布**: 上流への問い合わせと検証はリーダー（または要求を受けリーダーへ転送された経路）がクラスタ全ノードの `arch/distro` 向けに一度だけ行い、確定したアーティファクト（`URL` / `SHA256` / `Size`）を Raft（`put_runtime_artifacts`、Protocol 33）へ保存し、フォロワーはリーダーのキャッシュ済みメタデータ・バイナリストリーム（`/internal/v1/artifacts/{engine}/{version}` および `/meta`）から同一バイトを取得して自身の SHA-256 で再検証する。失敗時は新規ファイルと Raft 記録をロールバックし、署名不正（`502 signature_invalid`）・上流到達不能（`502 upstream_unreachable`）・取得検証失敗（`502 download_failed`）・未提供/非対応環境（`422 runtime_unavailable`）・ELF 非互換（`422 runtime_incompatible`）の原因と対処を返す。
 
 ### ベース・ブランチとの関係
@@ -136,7 +138,7 @@ PGDG の .deb はディストリビューションごとにビルドされ、そ
 
 ### エンジンの抽象化
 
-`domain` に `Engine` ポートを定義し、MySQL と PostgreSQL がそれぞれ実装する。
+`domain` に `Engine` ポートを定義し、MySQL（および MariaDB 兼用バックエンド）と PostgreSQL がそれぞれ実装する。MariaDB は現時点で ProxySQL ルーティング・履歴記録（Binary Log）・ブランチマージには非対応であり、対象外操作は明示的なエラーを返す。
 
 - datadir の初期化 / サーバーの起動と停止 / ヘルスチェック
 - SQL の実行（init SQL、ユーザー作成）

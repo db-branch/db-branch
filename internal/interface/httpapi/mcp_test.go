@@ -488,7 +488,7 @@ func TestRuntimesAvailable_登録されたすべてのエンジンを列挙す�
 	for _, it := range body["items"].([]any) {
 		engines = append(engines, it.(map[string]any)["engine"].(string))
 	}
-	if strings.Join(engines, ",") != "clickhouse,mysql,postgres" {
+	if strings.Join(engines, ",") != "clickhouse,mariadb,mysql,postgres" {
 		t.Errorf("engines = %v", engines)
 	}
 }

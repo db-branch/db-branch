@@ -764,4 +764,24 @@ func TestCheckDir_無効化機能のプラグインを除外する(t *testing.T)
 	if !errors.Is(err, domain.ErrRuntimeIncompatible) || !strings.Contains(err.Error(), "libmissing.so.1") {
 		t.Fatalf("expected ErrRuntimeIncompatible for libmissing.so.1, got %v", err)
 	}
+
+	// MariaDB skips unused optional plugins/tools (galera/rocksdb/oqgraph/connect/cracklib/snappy).
+	mdbRT := t.TempDir()
+	writeELF(t, filepath.Join(mdbRT, "bin", "mariadbd"), elfSpec{needed: []string{"libc.so.6"}})
+	writeELF(t, filepath.Join(mdbRT, "bin", "mariadb-ldb"), elfSpec{needed: []string{"libsnappy.so.1"}})
+	if err := os.Symlink("mariadb-ldb", filepath.Join(mdbRT, "bin", "mysql_ldb")); err != nil {
+		t.Fatal(err)
+	}
+	writeELF(t, filepath.Join(mdbRT, "lib", "plugin", "ha_rocksdb.so"), elfSpec{needed: []string{"libsnappy.so.1"}})
+	writeELF(t, filepath.Join(mdbRT, "bin", "garbd"), elfSpec{needed: []string{"libssl.so.1.1"}})
+	mdb := domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}
+	if dirs := elfcheck.EngineExtraLibDirs(domain.MariaDB); len(dirs) != 0 {
+		t.Errorf("expected no extra lib dirs for mariadb, got %v", dirs)
+	}
+	if err := elfcheck.CheckDir(mdb, mdbRT, host, elfcheck.Options{
+		ExtraLibDirs: elfcheck.EngineExtraLibDirs(domain.MariaDB),
+		SkipNames:    elfcheck.EngineSkipNames(domain.MariaDB),
+	}); err != nil {
+		t.Fatalf("expected unused MariaDB plugins to be skipped, got %v", err)
+	}
 }

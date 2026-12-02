@@ -350,7 +350,7 @@ func TestAvailableReport_ContextualCatalogの有無に応じてレポートを�
 		t.Fatalf("plain series AvailableReport = %+v", rep)
 	}
 	repAll := svcPlain.AvailableReport(ctx, "", "", nil)
-	if len(repAll.Items) != 3 {
+	if len(repAll.Items) != 4 {
 		t.Fatalf("plain all AvailableReport = %+v", repAll)
 	}
 	svcPlain.Catalog = nil
@@ -369,6 +369,8 @@ func (plainListCatalog) Available(engine domain.Engine, _ string) []domain.Runti
 	switch engine {
 	case domain.MySQL:
 		return []domain.RuntimeRef{{Engine: domain.MySQL, Version: "8.4.13"}, {Engine: domain.MySQL, Version: "8.0.46"}}
+	case domain.MariaDB:
+		return []domain.RuntimeRef{{Engine: domain.MariaDB, Version: "11.4.14"}}
 	case domain.Postgres:
 		return []domain.RuntimeRef{{Engine: domain.Postgres, Version: "18.6"}}
 	}

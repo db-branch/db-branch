@@ -85,7 +85,7 @@ func TestCapabilities_エンジン別の機能を返す(t *testing.T) {
 	f := newFixture(t)
 	_, body := f.do(t, "GET", "/v1/capabilities", nil)
 	engines, ok := body["engines"].(map[string]any)
-	if !ok || len(engines) != 2 {
+	if !ok || len(engines) != 3 {
 		t.Fatalf("engines = %v", body["engines"])
 	}
 	my := engines["mysql"].(map[string]any)
@@ -103,6 +103,11 @@ func TestCapabilities_エンジン別の機能を返す(t *testing.T) {
 	pg := engines["postgres"].(map[string]any)
 	if pg["collation_bound"] != true || pg["features"].(map[string]any)["history_record"] != false {
 		t.Errorf("postgres = %v", pg)
+	}
+	mdb := engines["mariadb"].(map[string]any)
+	mdbFeat := mdb["features"].(map[string]any)
+	if mdb["display_name"] != "MariaDB" || mdbFeat["query"] != true || mdbFeat["upgrade"] != true || mdbFeat["update_stats"] != true || mdbFeat["history_record"] != false || mdbFeat["branch_merge"] != false {
+		t.Errorf("mariadb = %v", mdb)
 	}
 }
 

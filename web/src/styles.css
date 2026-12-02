@@ -18,6 +18,7 @@
   --shared: #d9dcd8;
   --own: #50565c;
   --mysql: #2d6a87;
+  --mariadb: #a35c2a;
   --postgres: #4d5a95;
   --hover: #eeeeea;
   --radius: 3px;
@@ -44,6 +45,7 @@
     --shared: #30343a;
     --own: #b9bec4;
     --mysql: #6fb0cf;
+    --mariadb: #df9a62;
     --postgres: #8f9ce0;
     --hover: #1f2226;
     color-scheme: dark;
@@ -188,6 +190,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; margin: 0
   font: 500 10px var(--mono); border: 1px solid currentColor; border-radius: 2px;
 }
 .engine-mysql .engine-mark { color: var(--mysql); }
+.engine-mariadb .engine-mark { color: var(--mariadb); }
 .engine-postgres .engine-mark { color: var(--postgres); border-radius: 8px; }
 
 .bar { position: relative; display: inline-block; width: 72px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; vertical-align: middle; }

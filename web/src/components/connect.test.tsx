@@ -5,6 +5,7 @@ import { setLanguage } from "../lib/i18n";
 import { ClientFilePanel } from "./connect";
 
 const mysqlConn = connectionFrom("mysql://alice-feat:p%40ss@192.0.2.10:40001/");
+const mariaConn = connectionFrom("mariadb://alice-feat:p%40ss@192.0.2.10:40003/");
 const pgConn = connectionFrom("postgres://alice-feat:s3cret@192.0.2.11:40002/postgres");
 const proxy = { host: "proxy.example.com", port: 6033, user: "alice-feat" };
 
@@ -33,6 +34,12 @@ describe("ClientFilePanel", () => {
     expect(html).not.toContain("MySQL Workbench (connections.xml)");
     expect(html).not.toContain("ProxySQL");
     expect(html).not.toContain("s3cret");
+  });
+
+  it("hides ProxySQL target for MariaDB until supported", () => {
+    const html = renderToStaticMarkup(<ClientFilePanel branch="mdb-feat" conn={mariaConn} proxy={proxy} reveal={false} />);
+    expect(html).toContain("DBeaver (.dbp)");
+    expect(html).not.toContain("ProxySQL");
   });
 
   it("renders Japanese instructions and warnings when language is ja", () => {

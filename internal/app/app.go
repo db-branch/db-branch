@@ -107,7 +107,16 @@ func loadNode(cfg config.Config) (node, error) {
 
 func artifactHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: 15 * time.Minute,
+		Timeout: 2 * time.Hour,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != "https" {
+				return errors.New("refusing non-https redirect")
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -143,10 +152,15 @@ func New(cfg config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	mariadbUp, err := upstream.NewMariaDBClient(artClient, artDir)
+	if err != nil {
+		return nil, err
+	}
 	cat := &upstream.Catalog{
 		Embedded:  emb,
 		PGDG:      pgdg,
 		MySQL:     mysqlUp,
+		MariaDB:   mariadbUp,
 		HostGLIBC: func() string { return elfcheck.LoadHost(goruntime.GOARCH, distro).MaxVersions["GLIBC"] },
 	}
 	run := execx.Runner{}
@@ -157,6 +171,7 @@ func New(cfg config.Config) (*App, error) {
 		Run: run,
 		Fixups: map[domain.Engine]func(string) error{
 			domain.MySQL:    mysqlFixup,
+			domain.MariaDB:  mysql.MariaDBFixup,
 			domain.Postgres: postgres.Fixup,
 		},
 		// The runtime modules' PrepareRuntime, added when a module is attached.
@@ -216,6 +231,7 @@ func New(cfg config.Config) (*App, error) {
 	queries := sqlquery.Runner{}
 	a.providers = domain.ProviderSet{
 		domain.MySQL:    mysql.NewProvider(mysqlServer, runtimeprovider.Hooks{PrepareRuntime: mysqlFixup, Query: queries.QueryHook(), DumpSource: srcdump.MySQLDump(run.StreamEnv)}),
+		domain.MariaDB:  mysql.NewMariaDBProvider(mysqlServer, runtimeprovider.Hooks{PrepareRuntime: mysql.MariaDBFixup, Query: queries.QueryHook(), DumpSource: srcdump.MariaDBDump(run.StreamEnv)}),
 		domain.Postgres: postgres.NewProvider(postgresServer, runtimeprovider.Hooks{Query: queries.QueryHook(), DumpSource: srcdump.PostgresDump(run.StreamEnv)}),
 	}
 	a.branches = &dbbranch.Service{
@@ -223,6 +239,7 @@ func New(cfg config.Config) (*App, error) {
 		Storage: storage,
 		Servers: map[domain.Engine]domain.DBServer{
 			domain.MySQL:    mysqlServer,
+			domain.MariaDB:  mysqlServer,
 			domain.Postgres: postgresServer,
 		},
 		Runtimes:  store,

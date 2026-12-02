@@ -325,6 +325,12 @@ func checkPostgresPath(_, _ RuntimeRef) error {
 	return nil
 }
 
+// MariaDB supports in-series upgrades as well as direct upgrades across LTS
+// series without requiring intermediate stops.
+func checkMariaDBPath(_, _ RuntimeRef) error {
+	return nil
+}
+
 // IsPGMajorUpgrade reports whether moving from from to to crosses a
 // PostgreSQL major version boundary.
 func IsPGMajorUpgrade(from, to RuntimeRef) bool {

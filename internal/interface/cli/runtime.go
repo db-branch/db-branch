@@ -107,7 +107,7 @@ func (a *App) runtimeCommand() *cobra.Command {
 		}
 	}
 	cmd.AddCommand(
-		&cobra.Command{Use: "available [mysql|postgres] [series]", Short: "List versions that can be installed",
+		&cobra.Command{Use: "available [mysql|mariadb|postgres] [series]", Short: "List versions that can be installed",
 			Args: cobra.MaximumNArgs(2), RunE: availableRuntimes(a)},
 		&cobra.Command{Use: "list", Short: "List installed versions", Args: cobra.NoArgs, RunE: list("/v1/runtimes")},
 		&cobra.Command{Use: "install <engine@version>", Short: "Install a version (in a cluster: on every node, fetched from the leader)", Args: cobra.ExactArgs(1),

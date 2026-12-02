@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **MariaDB runtime / engine (`mariadb@<version>`)**: added `mariadb` as a first-class database engine reusing the shared MySQL-family systemd/server manager while handling MariaDB-specific binaries (`mariadbd`, `mariadb`, `mariadb-admin`, `mariadb-check`, `mariadb-dump`, `mariadb-upgrade`, `mariadb-install-db`), `secure_file_priv` read-only directory handling, `--binary-mode --sandbox`, and data directory engine-mismatch protection:
+  - **Active LTS series & cryptographic verification**: supports non-EOL MariaDB LTS series (`10.11`, `11.4`, `11.8`, `12.3`) on `x86_64` (`amd64`, rejecting `arm64` with `unsupported_arch`), bundling one verified entry per series in `runtimes.json` for air-gap installs (`10.11.20`, `11.4.14`, `11.8.10`, `12.3.4`) and resolving arbitrary GA patch versions via `downloads.mariadb.org/rest-api/mariadb` + `archive.mariadb.org` detached `.asc` verification against the pinned MariaDB Signing Key (`177F4010FE56CA3336300305F1656F24C74CD1D8`).
+  - **Bases, branches, sample data, upgrades, CLI, and Console**: supports empty/dump/external-dump/sample bases (`max_recursive_iterations`), branch create/reset/refresh/connect/SQL runner/in-series and cross-LTS upgrades (`mariadb-upgrade`), and explicit rejection for unsupported ProxySQL routing (`route_user` / `?via=proxy`), binary-log history recording, and branch merge.
+
 ## [0.4.5] - 2026-12-02
 
 Adds arbitrary minor-version runtime resolution from verified upstream catalogs, pre-install ELF compatibility checks, cluster-wide ProxySQL monitoring, point-in-time history restore in the CLI and console, GA audit/auth enhancements, and release checksum/build-from-source documentation.

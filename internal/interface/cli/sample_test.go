@@ -56,4 +56,12 @@ func TestBaseCreateSample_既定値とオプションでサンプルBase作成AP
 	if body["engine"] != "mysql" || body["runtime"] != "mysql@8.4.13" {
 		t.Errorf("explicit body = %v, want engine=mysql runtime=mysql@8.4.13", body)
 	}
+
+	if code, _, errOut := runAPI(t, api, "base", "create-sample", "--engine", "mariadb"); code != 0 {
+		t.Fatalf("create-sample --engine mariadb exit %d: %s", code, errOut)
+	}
+	body = api.bodies["POST /v1/bases/sample"].(map[string]any)
+	if body["engine"] != "mariadb" {
+		t.Errorf("mariadb body = %v, want engine=mariadb", body)
+	}
 }

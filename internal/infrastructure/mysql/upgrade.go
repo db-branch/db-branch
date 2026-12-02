@@ -170,54 +170,56 @@ func (m *Server) CheckUpgrade(ctx context.Context, s domain.Server, to domain.Ru
 	add := func(level domain.FindingLevel, code, msg string) {
 		plan.Findings = append(plan.Findings, domain.Finding{Level: level, Code: code, Message: msg})
 	}
-	series := domain.MySQLSeries(to.Version)
-	from := domain.MySQLSeries(s.Runtime.Version)
-	if !seriesAtLeast(from, "5.7") && seriesAtLeast(series, "5.7") {
-		// 5.7 dropped the pre-4.1 password hashes (mysql_old_password).
-		rows, err := m.query(ctx, s, oldPasswordUsers)
-		if err != nil {
-			return plan, fmt.Errorf("list accounts with old passwords: %w", err)
+	if !isMariaDB(s) {
+		series := domain.MySQLSeries(to.Version)
+		from := domain.MySQLSeries(s.Runtime.Version)
+		if !seriesAtLeast(from, "5.7") && seriesAtLeast(series, "5.7") {
+			// 5.7 dropped the pre-4.1 password hashes (mysql_old_password).
+			rows, err := m.query(ctx, s, oldPasswordUsers)
+			if err != nil {
+				return plan, fmt.Errorf("list accounts with old passwords: %w", err)
+			}
+			if len(rows) > 0 {
+				add(domain.LevelError, domain.CodeOldPassword, fmt.Sprintf("%d account(s) use the old password hash (mysql_old_password), which MySQL 5.7 removed: %s. Give them a new password first: SET PASSWORD FOR ... = PASSWORD('...').", len(rows), accountList(rows)))
+			}
 		}
-		if len(rows) > 0 {
-			add(domain.LevelError, domain.CodeOldPassword, fmt.Sprintf("%d account(s) use the old password hash (mysql_old_password), which MySQL 5.7 removed: %s. Give them a new password first: SET PASSWORD FOR ... = PASSWORD('...').", len(rows), accountList(rows)))
+		if !seriesAtLeast(from, "8.0") && seriesAtLeast(series, "8.0") {
+			rows, err := m.query(ctx, s, partitionedNotInnoDB)
+			if err != nil {
+				return plan, fmt.Errorf("list partitioned tables: %w", err)
+			}
+			if len(rows) > 0 {
+				var names []string
+				for _, r := range rows {
+					names = append(names, fmt.Sprintf("`%s`.`%s`", r[0], r[1]))
+				}
+				add(domain.LevelError, domain.CodePartitionEngine, fmt.Sprintf("%d table(s) are partitioned in an engine other than InnoDB, which MySQL 8.0 does not support: %s. Convert them first: ALTER TABLE ... ENGINE = InnoDB.", len(rows), strings.Join(names, ", ")))
+			}
 		}
-	}
-	if !seriesAtLeast(from, "8.0") && seriesAtLeast(series, "8.0") {
-		rows, err := m.query(ctx, s, partitionedNotInnoDB)
-		if err != nil {
-			return plan, fmt.Errorf("list partitioned tables: %w", err)
-		}
-		if len(rows) > 0 {
-			var names []string
+		if seriesAtLeast(series, "8.4") {
+			rows, err := m.query(ctx, s, nativeUsers)
+			if err != nil {
+				return plan, fmt.Errorf("list accounts: %w", err)
+			}
+			var others [][]string
 			for _, r := range rows {
-				names = append(names, fmt.Sprintf("`%s`.`%s`", r[0], r[1]))
+				if own.User == "" || r[0] != own.User {
+					others = append(others, r)
+				}
 			}
-			add(domain.LevelError, domain.CodePartitionEngine, fmt.Sprintf("%d table(s) are partitioned in an engine other than InnoDB, which MySQL 8.0 does not support: %s. Convert them first: ALTER TABLE ... ENGINE = InnoDB.", len(rows), strings.Join(names, ", ")))
-		}
-	}
-	if seriesAtLeast(series, "8.4") {
-		rows, err := m.query(ctx, s, nativeUsers)
-		if err != nil {
-			return plan, fmt.Errorf("list accounts: %w", err)
-		}
-		var others [][]string
-		for _, r := range rows {
-			if own.User == "" || r[0] != own.User {
-				others = append(others, r)
+			switch {
+			case len(rows) == 0:
+			case seriesAtLeast(series, "9.0"):
+				if len(others) < len(rows) {
+					add(domain.LevelInfo, domain.CodeBranchUser, fmt.Sprintf("The branch's own account '%s' uses mysql_native_password; it is switched to caching_sha2_password (same password) after the upgrade.", own.User))
+				}
+				if len(others) > 0 {
+					add(domain.LevelError, domain.CodeNativePasswordGone, fmt.Sprintf("%d account(s) use mysql_native_password, which MySQL %s removed: %s. Switch them first: ALTER USER ... IDENTIFIED WITH caching_sha2_password BY '...'.", len(others), series, accountList(others)))
+				}
+			default:
+				plan.LegacyAuth = true
+				add(domain.LevelWarning, domain.CodeNativePassword, fmt.Sprintf("%d account(s) use mysql_native_password, which MySQL %s disables by default: %s. db-branch keeps the plugin loaded on this branch so they still work; switch them to caching_sha2_password before moving to MySQL 9.0, which removes it.", len(rows), series, accountList(rows)))
 			}
-		}
-		switch {
-		case len(rows) == 0:
-		case seriesAtLeast(series, "9.0"):
-			if len(others) < len(rows) {
-				add(domain.LevelInfo, domain.CodeBranchUser, fmt.Sprintf("The branch's own account '%s' uses mysql_native_password; it is switched to caching_sha2_password (same password) after the upgrade.", own.User))
-			}
-			if len(others) > 0 {
-				add(domain.LevelError, domain.CodeNativePasswordGone, fmt.Sprintf("%d account(s) use mysql_native_password, which MySQL %s removed: %s. Switch them first: ALTER USER ... IDENTIFIED WITH caching_sha2_password BY '...'.", len(others), series, accountList(others)))
-			}
-		default:
-			plan.LegacyAuth = true
-			add(domain.LevelWarning, domain.CodeNativePassword, fmt.Sprintf("%d account(s) use mysql_native_password, which MySQL %s disables by default: %s. db-branch keeps the plugin loaded on this branch so they still work; switch them to caching_sha2_password before moving to MySQL 9.0, which removes it.", len(rows), series, accountList(rows)))
 		}
 	}
 	plan.Findings = append(plan.Findings, m.validateConfig(ctx, s, to, plan.LegacyAuth)...)
@@ -245,20 +247,23 @@ func (m *Server) validateConfig(ctx context.Context, s domain.Server, to domain.
 		return append(out, domain.Finding{Level: domain.LevelWarning, Code: domain.CodeConfigInvalid, Message: "Could not check the configuration: " + err.Error()})
 	}
 	defer os.Remove(file)
-	// --validate-config exists from 8.0.16; an older mysqld would start the server. Its
-	// --help --verbose reads the options and stops, failing on one it does not know.
+	// --validate-config exists from 8.0.16; an older mysqld or mariadbd uses
+	// --help --verbose, which reads the options and stops, failing on unknown ones.
 	check := []string{"--defaults-file=" + file, "--validate-config", "--user=db-branch"}
-	if !seriesAtLeast(domain.MySQLSeries(to.Version), "8.0") {
+	if isMariaDB(next) || !seriesAtLeast(domain.MySQLSeries(to.Version), "8.0") {
 		check = []string{"--defaults-file=" + file, "--user=db-branch", "--help", "--verbose"}
 	}
 	if _, err := m.Run.Run(ctx, m.bin(next, "mysqld"), check...); err != nil {
 		out = append(out, domain.Finding{Level: domain.LevelError, Code: domain.CodeConfigInvalid,
-			Message: fmt.Sprintf("mysqld %s does not accept the configuration db-branch generates: %s", to.Version, strings.TrimSpace(err.Error()))})
+			Message: fmt.Sprintf("%s %s does not accept the configuration db-branch generates: %s", filepath.Base(m.bin(next, "mysqld")), to.Version, strings.TrimSpace(err.Error()))})
 	}
 	return out
 }
 
-var logLine = regexp.MustCompile(`^\S+\s+\d+\s+\[(\w+)\]\s+\[(MY-\d+)\]\s+\[\w+\]\s+(.*)$`)
+var (
+	logLine      = regexp.MustCompile(`^\S+\s+\d+\s+\[(\w+)\]\s+\[(MY-\d+)\]\s+\[\w+\]\s+(.*)$`)
+	mariaLogLine = regexp.MustCompile(`^\S+(?:\s+\S+)?\s+\d+\s+\[(\w+)\]\s+(.*)$`)
+)
 
 const maxLogFindings = 40
 
@@ -269,22 +274,26 @@ func upgradeFindings(log string) []domain.Finding {
 	seen := map[string]bool{}
 	more := 0
 	for _, line := range strings.Split(log, "\n") {
-		m := logLine.FindStringSubmatch(line)
-		if m == nil {
+		var lvlText, prefix, body string
+		if m := logLine.FindStringSubmatch(line); m != nil {
+			lvlText, prefix, body = m[1], m[2]+": ", strings.TrimSpace(m[3])
+		} else if m := mariaLogLine.FindStringSubmatch(line); m != nil {
+			lvlText, body = m[1], strings.TrimSpace(m[2])
+		} else {
 			continue
 		}
 		level, code := domain.FindingLevel(""), ""
 		switch {
-		case m[1] == "ERROR":
+		case lvlText == "ERROR":
 			level, code = domain.LevelError, domain.CodeLogError
-		case m[1] == "Warning":
+		case lvlText == "Warning":
 			level, code = domain.LevelWarning, domain.CodeLogWarning
-		case strings.Contains(strings.ToLower(m[3]), "upgrade"):
+		case strings.Contains(strings.ToLower(body), "upgrade"):
 			level, code = domain.LevelInfo, domain.CodeLogProgress
 		default:
 			continue
 		}
-		msg := m[2] + ": " + strings.TrimSpace(m[3])
+		msg := prefix + body
 		if seen[msg] {
 			continue
 		}
@@ -320,14 +329,14 @@ func (m *Server) StartUpgraded(ctx context.Context, s domain.Server, own domain.
 	if err != nil {
 		return res, err
 	}
-	if !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "8.0") {
-		// 5.x leaves the system tables as they were: mysql_upgrade brings them up to date, and
-		// the server is restarted so that it runs on the new ones.
+	if isMariaDB(s) || !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "8.0") {
+		// MariaDB and MySQL 5.x upgrade system tables via mariadb-upgrade / mysql_upgrade,
+		// then restart cleanly so the running server reflects the upgraded system tables.
 		if err := m.systemUpgrade(ctx, s); err != nil {
-			return res, fmt.Errorf("mysql_upgrade: %w", err)
+			return res, fmt.Errorf("%s: %w", filepath.Base(m.bin(s, "mysql_upgrade")), err)
 		}
 	}
-	if seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "9.0") {
+	if !isMariaDB(s) && seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "9.0") {
 		if err := m.convertOwn(ctx, s, own); err != nil {
 			return res, fmt.Errorf("switch account %s to caching_sha2_password: %w", own.User, err)
 		}

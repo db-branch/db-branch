@@ -86,6 +86,23 @@ func TestRun_行を文字列で返し上限で打ち切る(t *testing.T) {
 	}
 }
 
+func TestRun_MariaDBもMySQLドライバと構文規則で動く(t *testing.T) {
+	r, dsns := runner(2)
+	res, err := r.Run(ctx, sqlquery.Target{Engine: "mariadb", Host: "192.0.2.10", Port: 40002, User: "x", Password: "p"}, " # comment\nSELECT * FROM `t`", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 2 || res.Affected != nil {
+		t.Errorf("res = %+v", res)
+	}
+	if !strings.HasPrefix((*dsns)[0], "mysql x:p@tcp(192.0.2.10:40002)/") {
+		t.Errorf("dsn %q", (*dsns)[0])
+	}
+	if r2, _ := r.Run(ctx, sqlquery.Target{Engine: "mariadb"}, "/*! SELECT 1 */", 5); r2.Affected != nil {
+		t.Errorf("conditional comment SELECT should return rows: %+v", r2)
+	}
+}
+
 func TestRun_行を返さない文は影響行数を返す(t *testing.T) {
 	r, dsns := runner(0)
 	res, err := r.Run(ctx, sqlquery.Target{Engine: "postgres", Host: "h", Port: 1, User: "u", Password: "p"}, "UPDATE t SET a = 1", 0)

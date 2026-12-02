@@ -17,6 +17,9 @@ describe("matches", () => {
     expect(matches(shop, "  ", "all")).toBe(true);
     expect(matches(shop, "", "postgres")).toBe(false);
     expect(matches(crm, "", "postgres")).toBe(true);
+    const mdb = c("mdb", "mariadb@11.4.14", "MariaDB CRM");
+    expect(matches(mdb, "11.4", "mariadb")).toBe(true);
+    expect(matches(mdb, "", "mysql")).toBe(false);
   });
 });
 

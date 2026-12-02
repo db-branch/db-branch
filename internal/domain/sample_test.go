@@ -33,12 +33,25 @@ func TestSampleSQL_MySQLとPostgreSQLの合成データSQLを返し未知エン�
 		}
 	}
 
+	mariaSQL, ok := domain.SampleSQL(domain.MariaDB)
+	if !ok || mariaSQL == "" {
+		t.Fatalf("SampleSQL(mariadb) = (%q, %v), want non-empty true", mariaSQL, ok)
+	}
+	for _, want := range []string{"CREATE DATABASE IF NOT EXISTS shop", "USE shop", "max_recursive_iterations", "customers", "products", "orders", "order_items", "WITH RECURSIVE"} {
+		if !strings.Contains(mariaSQL, want) {
+			t.Errorf("mariadb sample SQL missing %q", want)
+		}
+	}
+	if strings.Contains(mariaSQL, "cte_max_recursion_depth") {
+		t.Errorf("mariadb sample SQL must not use cte_max_recursion_depth")
+	}
+
 	if _, ok := domain.SampleSQL(domain.Engine("oracle")); ok {
 		t.Errorf("SampleSQL(oracle) unexpectedly succeeded")
 	}
 }
 
-func TestSampleRuntimeSuitable_MySQL5系を除外し8系以上とPostgreSQLを許可する(t *testing.T) {
+func TestSampleRuntimeSuitable_MySQL5系を除外し8系以上とMariaDBとPostgreSQLを許可する(t *testing.T) {
 	cases := []struct {
 		ref  domain.RuntimeRef
 		want bool
@@ -48,6 +61,9 @@ func TestSampleRuntimeSuitable_MySQL5系を除外し8系以上とPostgreSQLを�
 		{domain.RuntimeRef{Engine: domain.MySQL, Version: "9.6.0"}, true},
 		{domain.RuntimeRef{Engine: domain.MySQL, Version: "5.7.44"}, false},
 		{domain.RuntimeRef{Engine: domain.MySQL, Version: "5.6.51"}, false},
+		{domain.RuntimeRef{Engine: domain.MariaDB, Version: "10.11.20"}, true},
+		{domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, true},
+		{domain.RuntimeRef{Engine: domain.MariaDB, Version: "12.3.4"}, true},
 		{domain.RuntimeRef{Engine: domain.Postgres, Version: "19.0"}, true},
 		{domain.RuntimeRef{Engine: domain.Postgres, Version: "17.12"}, true},
 		{domain.RuntimeRef{Engine: domain.Engine("clickhouse"), Version: "25.3.1"}, false},
@@ -59,9 +75,12 @@ func TestSampleRuntimeSuitable_MySQL5系を除外し8系以上とPostgreSQLを�
 	}
 }
 
-func TestSampleDefaultSeriesとRuntimeSeries_MySQL80系とPostgreSQL18系を返す(t *testing.T) {
+func TestSampleDefaultSeriesとRuntimeSeries_MySQL80系とMariaDB114系とPostgreSQL18系を返す(t *testing.T) {
 	if s, ok := domain.SampleDefaultSeries(domain.MySQL); !ok || s != "8.0" {
 		t.Errorf("SampleDefaultSeries(mysql) = (%q, %v), want (8.0, true)", s, ok)
+	}
+	if s, ok := domain.SampleDefaultSeries(domain.MariaDB); !ok || s != "11.4" {
+		t.Errorf("SampleDefaultSeries(mariadb) = (%q, %v), want (11.4, true)", s, ok)
 	}
 	if s, ok := domain.SampleDefaultSeries(domain.Postgres); !ok || s != "18" {
 		t.Errorf("SampleDefaultSeries(postgres) = (%q, %v), want (18, true)", s, ok)
@@ -76,6 +95,7 @@ func TestSampleDefaultSeriesとRuntimeSeries_MySQL80系とPostgreSQL18系を返�
 	}{
 		{domain.RuntimeRef{Engine: domain.MySQL, Version: "8.0.46"}, "8.0"},
 		{domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13-custom"}, "8.4"},
+		{domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, "11.4"},
 		{domain.RuntimeRef{Engine: domain.Postgres, Version: "18.7"}, "18"},
 		{domain.RuntimeRef{Engine: domain.Postgres, Version: "19.0"}, "19"},
 		{domain.RuntimeRef{Engine: domain.Postgres, Version: "9.6.24"}, "9.6"},

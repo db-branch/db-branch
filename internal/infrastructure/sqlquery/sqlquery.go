@@ -58,7 +58,7 @@ func (r Runner) open(t Target) (*sql.DB, error) {
 	}
 	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
 	switch t.Engine {
-	case "mysql":
+	case "mysql", "mariadb":
 		c := mysql.NewConfig()
 		c.User, c.Passwd, c.Net, c.Addr = t.User, t.Password, "tcp", addr
 		c.DBName = t.Database
@@ -132,7 +132,7 @@ func scanSQLTokens(q, engine string) []sqlToken {
 			continue
 		}
 		if !inCondComment && strings.HasPrefix(q[i:], "/*") {
-			if engine == "mysql" && strings.HasPrefix(q[i:], "/*!") {
+			if isMySQLLike(engine) && strings.HasPrefix(q[i:], "/*!") {
 				inCondComment = true
 				i += 3
 				for d := 0; d < 5 && i < len(q) && q[i] >= '0' && q[i] <= '9'; d++ {
@@ -140,7 +140,7 @@ func scanSQLTokens(q, engine string) []sqlToken {
 				}
 				continue
 			}
-			i = skipBlockComment(q, i, engine != "mysql")
+			i = skipBlockComment(q, i, !isMySQLLike(engine))
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {
@@ -180,8 +180,12 @@ func scanSQLTokens(q, engine string) []sqlToken {
 	return out
 }
 
+func isMySQLLike(engine string) bool {
+	return engine == "mysql" || engine == "mariadb"
+}
+
 func isLineCommentDash(q string, i int, engine string) bool {
-	if engine != "mysql" {
+	if !isMySQLLike(engine) {
 		return true
 	}
 	return i+2 >= len(q) || q[i+2] <= ' '
