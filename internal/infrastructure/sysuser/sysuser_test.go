@@ -3,10 +3,12 @@ package sysuser_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -384,12 +386,13 @@ func TestEnsureSystemUser_既存グループ再利用と各種障害や異常ID�
 		}
 
 		// 既定の PasswdPath (/etc/passwd) 読取と既定 Lookup / LookupGroup のフォールバック（コマンドはフェイクで止める）
+		absent := absentRuntimeUser(t)
 		uDefaultPasswd := &sysuser.Users{
 			Lookup: func(string) (*user.User, error) {
-				return &user.User{Username: username, Uid: "980", Gid: "980", HomeDir: "/nonexistent"}, nil
+				return &user.User{Username: absent, Uid: "980", Gid: "980", HomeDir: "/nonexistent"}, nil
 			},
 		}
-		if _, _, _, err := uDefaultPasswd.EnsureSystemUser(context.Background(), username); !errors.Is(err, sysuser.ErrUnsafeUser) {
+		if _, _, _, err := uDefaultPasswd.EnsureSystemUser(context.Background(), absent); !errors.Is(err, sysuser.ErrUnsafeUser) {
 			t.Errorf("default /etc/passwd err = %v, want ErrUnsafeUser", err)
 		}
 
@@ -397,8 +400,32 @@ func TestEnsureSystemUser_既存グループ再利用と各種障害や異常ID�
 		uDefaultLookups := &sysuser.Users{
 			Run: &fakeRunner{onRun: func(string, ...string) ([]byte, error) { return nil, stopErr }},
 		}
-		if _, _, _, err := uDefaultLookups.EnsureSystemUser(context.Background(), "db-branch-rt-nonexistent"); !errors.Is(err, stopErr) {
+		if _, _, _, err := uDefaultLookups.EnsureSystemUser(context.Background(), absent); !errors.Is(err, stopErr) {
 			t.Errorf("default lookups err = %v, want %v", err, stopErr)
 		}
 	})
+}
+
+func absentRuntimeUser(t *testing.T) string {
+	t.Helper()
+	passwdBytes, err := os.ReadFile("/etc/passwd")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("read /etc/passwd: %v", err)
+	}
+	passwdText := string(passwdBytes)
+	for i := 0; i < 100; i++ {
+		name := "db-branch-rt-absent-" + strconv.Itoa(i)
+		if strings.Contains(passwdText, name+":") {
+			continue
+		}
+		if _, err := user.Lookup(name); err == nil {
+			continue
+		}
+		if _, err := user.LookupGroup(name); err == nil {
+			continue
+		}
+		return name
+	}
+	t.Fatal("could not find an absent runtime username")
+	return ""
 }

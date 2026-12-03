@@ -1,0 +1,4 @@
+# Shared runtime socket root for external db-branch engines.
+# Parent dirs stay root:root 0755 so each unprivileged engine user can
+# traverse to its own 0750 instance directory under /run/db-branch-rt/<engine>/<id>.
+d /run/db-branch-rt 0755 root root -

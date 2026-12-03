@@ -45,8 +45,13 @@ type Server struct {
 	// Mkdir makes a directory (and its parents). The module runs as its own
 	// user and cannot make its state and run directories in root's.
 	Mkdir func(path string) error
-	// StateRoot holds the instances' state directories, RuntimeRoot the unpacked runtimes.
-	StateRoot, RuntimeRoot string
+	// MkdirParent makes a shared parent directory (RunRoot, RunRoot/<engine>,
+	// StateRoot) traversable (0755) so unprivileged engine users can reach
+	// their own 0750 instance directory beneath it.
+	MkdirParent func(path string) error
+	// StateRoot holds the instances' state directories, RuntimeRoot the unpacked runtimes,
+	// RunRoot holds per-engine run directories (empty: rtunit.RunRoot).
+	StateRoot, RuntimeRoot, RunRoot string
 	// Bind is the address instances listen on.
 	Bind         string
 	StartTimeout time.Duration
@@ -62,9 +67,16 @@ func unit(s domain.Server) string { return rtunit.UnitName(s.ID) }
 
 func (v *Server) engine() string { return string(v.Engine.Engine) }
 
+func (v *Server) runRoot() string {
+	if v.RunRoot != "" {
+		return v.RunRoot
+	}
+	return rtunit.RunRoot
+}
+
 func (v *Server) stateDir(s domain.Server) string { return v.StateRoot + "/" + s.ID }
 func (v *Server) runDir(s domain.Server) string {
-	return rtunit.RunRoot + "/" + v.engine() + "/" + s.ID
+	return v.runRoot() + "/" + v.engine() + "/" + s.ID
 }
 
 // Instance is what the module is told about s.
@@ -90,6 +102,16 @@ func (v *Server) instance(s domain.Server) domain.InstanceSpec {
 // data directory, to the engine's user: the module runs as that user and
 // writes its configuration and data there.
 func (v *Server) own(s domain.Server) error {
+	if v.MkdirParent != nil {
+		for _, p := range []string{v.StateRoot, v.runRoot(), filepath.Dir(v.runDir(s))} {
+			if p == "" {
+				continue
+			}
+			if err := v.MkdirParent(p); err != nil {
+				return fmt.Errorf("make parent %s: %w", p, err)
+			}
+		}
+	}
 	steps := []struct {
 		path string
 		make bool

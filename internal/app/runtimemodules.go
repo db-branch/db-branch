@@ -62,7 +62,7 @@ func attachRuntimeModules(a *App, cfg config.Config, log *slog.Logger) (loaded m
 			loadProblems[modName] = err.Error()
 			continue
 		}
-		if err := attachEngine(a, cfg, m, p); err != nil {
+		if err := attachEngine(a, cfg, m, p, log); err != nil {
 			stopModule()
 			log.Error("runtime module not loaded", "engine", r.Engine, "err", err)
 			loadProblems[modName] = err.Error()
@@ -196,7 +196,10 @@ func openClusterModuleArtifact(ctx context.Context, store domain.ModuleStore, ca
 // attachEngine registers the engine m declares and gives it a provider and a
 // DBServer. Without a storage (a node not initialised) there is nothing to
 // run on: the engine is then only declared.
-func attachEngine(a *App, cfg config.Config, m domain.RuntimeManifest, p *runtimegrpc.Provider) error {
+func attachEngine(a *App, cfg config.Config, m domain.RuntimeManifest, p *runtimegrpc.Provider, log *slog.Logger) error {
+	if log == nil {
+		log = slog.Default()
+	}
 	spec := m.Spec()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -209,6 +212,26 @@ func attachEngine(a *App, cfg config.Config, m domain.RuntimeManifest, p *runtim
 			defer cancel()
 			return p.CheckUpgradePath(ctx, from.Version, to.Version)
 		}
+	}
+	primaryPort := primaryProtocolName(spec.Protocols)
+	spec.FormatDSN = func(host string, port int, user, password string) string {
+		ports := map[string]int{}
+		if primaryPort != "" {
+			ports[primaryPort] = port
+		}
+		inst := domain.InstanceSpec{
+			Runtime: domain.RuntimeRef{Engine: spec.Engine},
+			Ports:   ports,
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		dsn, err := p.FormatDSN(ctx, inst, host, user, password)
+		if err != nil {
+			log.Warn("runtime FormatDSN failed; falling back to default DSN", "engine", spec.Engine, "err", err)
+		} else if dsn != "" {
+			return dsn
+		}
+		return (domain.EngineSpec{Engine: spec.Engine}).DSN(host, port, user, password)
 	}
 	if err := domain.DefaultRuntimes.Register(spec); err != nil {
 		return err
@@ -231,6 +254,18 @@ func attachEngine(a *App, cfg config.Config, m domain.RuntimeManifest, p *runtim
 	svc.Servers[engine] = rtserver.NewSystem(spec, p, user, cfg.DataDir, cfg.Bind)
 	a.providers[engine] = p
 	return nil
+}
+
+func primaryProtocolName(protocols []domain.ProtocolPort) string {
+	for _, proto := range protocols {
+		if proto.Primary {
+			return proto.Name
+		}
+	}
+	if len(protocols) > 0 {
+		return protocols[0].Name
+	}
+	return ""
 }
 
 // offerModuleRuntimes makes the builds the modules list installable: their

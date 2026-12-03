@@ -251,6 +251,52 @@ func TestPostinst_configure分岐とconfig不在耐性とupgrade時の再起動�
 		}
 	})
 
+	t.Run("既存の/run/db-branch-rtが0750でもconfigure時に0755へ修復する", func(t *testing.T) {
+		s := newScriptEnv(t, true)
+		rtRoot := filepath.Join(s.root, "run", "db-branch-rt")
+		engDir := filepath.Join(rtRoot, "mongodb")
+		symTarget := filepath.Join(s.root, "var", "lib", "secret")
+		if err := os.MkdirAll(engDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(symTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(symTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(engDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(rtRoot, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(symTarget, filepath.Join(rtRoot, "sym")); err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.run("scripts/postinst", []string{
+			"STUB_GROUP_DB_BRANCH=1",
+			"STUB_USER_DB_BRANCH=1",
+			"STUB_GROUP_ADMIN=1",
+			"STUB_ENABLED=1",
+		}, "configure", "0.4.6")
+		if err != nil {
+			t.Fatalf("postinst configure failed: %v\n%s", err, out)
+		}
+		for _, p := range []string{rtRoot, engDir} {
+			st, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Mode().Perm() != 0o755 {
+				t.Errorf("%s perm = %v, want 0755", p, st.Mode().Perm())
+			}
+		}
+		if st, err := os.Stat(symTarget); err != nil || st.Mode().Perm() != 0o700 {
+			t.Errorf("symlink target perm changed to %v, err=%v", st.Mode().Perm(), err)
+		}
+	})
+
 	t.Run("upgrade時は既存アカウントを再作成せず有効化済みならrestartし無効化やmask時は起動しない", func(t *testing.T) {
 		existingEnv := []string{
 			"STUB_GROUP_DB_BRANCH=1",

@@ -79,6 +79,9 @@ func DropIn(u Unit) (string, error) {
 	b.WriteString("ProtectSystem=strict\n")
 	b.WriteString("ProtectHome=yes\n")
 	b.WriteString("PrivateTmp=yes\n")
+	// Only the leaf <id> directory gets 0750; parent dirs (db-branch-rt and
+	// db-branch-rt/<engine>) stay 0755 (enforced by rtserver/tmpfiles) so each
+	// engine user can traverse to its own instances.
 	fmt.Fprintf(&b, "RuntimeDirectory=db-branch-rt/%s/%s\n", u.Engine, u.ID)
 	b.WriteString("RuntimeDirectoryMode=0750\n")
 	// Kept across stops: the module reads sockets and pid files after a stop to verify it was clean.

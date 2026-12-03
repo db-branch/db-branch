@@ -387,8 +387,15 @@ func TestModuleArtifact_クラスター同期用ランタイムモジュール�
 		t.Fatal(err)
 	}
 	open := func(_ context.Context, name, version, arch string) (io.ReadCloser, error) {
-		if name == "rt-clickhouse" && version == "0.2.0" && arch == "amd64" {
-			return io.NopCloser(strings.NewReader("module-tarball-bytes")), nil
+		switch arch {
+		case "amd64":
+			if name == "rt-clickhouse" && version == "0.2.0" {
+				return io.NopCloser(strings.NewReader("module-tarball-bytes")), nil
+			}
+		case "boom":
+			return nil, errors.New("cache disk error")
+		case "abort":
+			return io.NopCloser(&midStreamErrReader{chunk: bytes.Repeat([]byte("x"), 64*1024), err: errors.New("mid-stream read error")}), nil
 		}
 		return nil, domain.ErrNotFound
 	}
@@ -408,6 +415,37 @@ func TestModuleArtifact_クラスター同期用ランタイムモジュール�
 	if _, err := c.OpenModuleArtifact(ctx, a.api, "rt-clickhouse", "0.2.0", "arm64"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing arch = %v, want ErrNotFound", err)
 	}
+	if _, err := c.OpenModuleArtifact(ctx, a.api, "rt-clickhouse", "0.2.0", "boom"); err == nil || errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("500 error = %v, want non-NotFound error", err)
+	}
+	rcAbort, err := c.OpenModuleArtifact(ctx, a.api, "rt-clickhouse", "0.2.0", "abort")
+	if err != nil {
+		t.Fatalf("OpenModuleArtifact(abort) header failed: %v", err)
+	}
+	_, readErr := io.ReadAll(rcAbort)
+	rcAbort.Close()
+	if readErr == nil {
+		t.Fatal("mid-stream aborted read must fail")
+	}
+}
+
+type midStreamErrReader struct {
+	chunk []byte
+	sent  bool
+	err   error
+}
+
+func (e *midStreamErrReader) Read(p []byte) (int, error) {
+	if !e.sent {
+		e.sent = true
+		n := copy(p, e.chunk)
+		e.chunk = e.chunk[n:]
+		if len(e.chunk) > 0 {
+			e.sent = false
+		}
+		return n, nil
+	}
+	return 0, e.err
 }
 
 func TestForward_走っているロールアウトがあればErrRolloutRunningを返す(t *testing.T) {
@@ -901,5 +939,28 @@ func TestResolveArtifact_メンバ証明書付きでメタデータを取得し�
 	}
 	if _, err := c.ResolveArtifact(ctx, "127.0.0.1:1", ref, "amd64"); err == nil {
 		t.Errorf("unreachable addr: want error")
+	}
+}
+
+func TestApply_不正JSONと非メンバーのput_nodeを拒否する(t *testing.T) {
+	ca, _ := clusterpki.InitCA(t.TempDir())
+	a := start(t, ca, "node-a")
+	if err := a.store.Bootstrap([]raft.Server{{ID: "node-a", Address: raft.ServerAddress(a.raft)}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, a.store.IsLeader)
+
+	// Malformed command JSON returns 400.
+	rec := httptest.NewRecorder()
+	(&nodeapi.Server{Store: a.store}).Handler().ServeHTTP(rec, asMember(httptest.NewRequest(http.MethodPost, "/internal/v1/apply", strings.NewReader("{bad"))))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("bad apply JSON status = %d, want 400", rec.Code)
+	}
+
+	// Non-member put_node forwarded to leader returns 404 (surfaced as ErrUnsupported by Forward).
+	n, _ := ca.IssueNode(t.TempDir(), "outsider", nil)
+	_, err := nodeapi.NewClient(n.ClientTLS()).Forward(ctx, a.api, raftstore.PutNode(domain.Node{Name: "outsider"}))
+	if !errors.Is(err, domain.ErrUnsupported) || !strings.Contains(err.Error(), "not a member") {
+		t.Errorf("non-member put_node err = %v, want ErrUnsupported (not a member)", err)
 	}
 }

@@ -64,6 +64,124 @@ func TestNewSystem_親ディレクトリは誰でも通れ末端だけを絞る(
 	}
 }
 
+func TestNewSystem_既存の親ディレクトリが0750でも通過可能な0755へ修復し末端は0750を保つ(t *testing.T) {
+	cur, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	base := t.TempDir()
+	runRoot := filepath.Join(base, "run")
+	engDir := filepath.Join(runRoot, "mongodb")
+	instDir := filepath.Join(engDir, "branch-x")
+	stateRoot := filepath.Join(base, "instances")
+	dataDir := filepath.Join(base, "data")
+	for _, d := range []string{runRoot, engDir, stateRoot} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	e := newEnv(t)
+	srv := rtserver.NewSystem(domain.EngineSpec{Engine: "mongodb", Protocols: []domain.ProtocolPort{{Name: "mongodb", Primary: true}}}, e.prov, cur.Username, base, "127.0.0.1")
+	srv.RunRoot = runRoot
+	srv.StateRoot = stateRoot
+	if err := srv.Initialize(t.Context(), domain.Server{
+		ID:      "branch-x",
+		Runtime: domain.RuntimeRef{Engine: "mongodb", Version: "8.0.38"},
+		DataDir: dataDir,
+		Port:    27017,
+	}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	for _, d := range []string{runRoot, engDir, stateRoot} {
+		st, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o755 {
+			t.Errorf("%s perm = %v, want 0755", d, st.Mode().Perm())
+		}
+	}
+	for _, d := range []string{instDir, filepath.Join(stateRoot, "branch-x")} {
+		st, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o750 {
+			t.Errorf("%s perm = %v, want 0750", d, st.Mode().Perm())
+		}
+	}
+
+	// MakeParentDir が失敗する場合はエラーを返す。
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.RunRoot = filepath.Join(blocker, "run")
+	if err := srv.Initialize(t.Context(), domain.Server{
+		ID:      "branch-x",
+		Runtime: domain.RuntimeRef{Engine: "mongodb", Version: "8.0.38"},
+		DataDir: dataDir,
+		Port:    27017,
+	}); err == nil {
+		t.Fatal("expected error when RunRoot cannot be created")
+	}
+
+	// 既存の過剰許可末端ディレクトリを 0750 に締め、symlink には chmod しない。
+	wideLeaf := filepath.Join(base, "wide-parent", "leaf")
+	if err := os.MkdirAll(wideLeaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wideLeaf, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtserver.MakeDir(wideLeaf); err != nil {
+		t.Fatalf("MakeDir(wideLeaf): %v", err)
+	}
+	if st, err := os.Stat(wideLeaf); err != nil || st.Mode().Perm() != 0o750 {
+		t.Fatalf("wideLeaf perm = %v, err=%v, want 0750", st.Mode().Perm(), err)
+	}
+
+	symTarget := filepath.Join(base, "sym-target")
+	if err := os.MkdirAll(symTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(symTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symLink := filepath.Join(base, "sym-link")
+	if err := os.Symlink(symTarget, symLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := rtserver.MakeParentDir(symLink); err == nil {
+		t.Error("MakeParentDir on symlink must fail")
+	}
+	if err := rtserver.MakeDir(symLink); err == nil {
+		t.Error("MakeDir on symlink must fail")
+	}
+	if st, err := os.Stat(symTarget); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("symlink target perm changed to %v, err=%v", st.Mode().Perm(), err)
+	}
+
+	// 新規ネスト中間ディレクトリも umask に関わらず 0755 になる。
+	nested := filepath.Join(base, "fresh-a", "fresh-b")
+	if err := rtserver.MakeParentDir(nested); err != nil {
+		t.Fatalf("MakeParentDir(nested): %v", err)
+	}
+	for _, d := range []string{filepath.Join(base, "fresh-a"), nested} {
+		if st, err := os.Stat(d); err != nil || st.Mode().Perm() != 0o755 {
+			t.Errorf("%s perm = %v, err=%v, want 0755", d, st.Mode().Perm(), err)
+		}
+	}
+}
+
 func TestNewSystem_ダンプとその親ディレクトリがモジュール所有かを確かめられる(t *testing.T) {
 	cur, err := user.Current()
 	if err != nil {

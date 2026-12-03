@@ -383,7 +383,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 func (s *Server) writeArtifactStream(w http.ResponseWriter, open func() (io.ReadCloser, error)) {
 	rc, err := open()
 	switch {
-	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrExtensionNotFound):
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrExtensionNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	case err != nil:
@@ -431,20 +431,10 @@ func (s *Server) moduleArtifact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name and version are required", http.StatusBadRequest)
 		return
 	}
-	rc, err := s.ModuleArtifact(r.Context(), name, version, r.URL.Query().Get("arch"))
-	switch {
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrRuntimeNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	defer rc.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if _, err := io.Copy(w, rc); err != nil {
-		panic(http.ErrAbortHandler)
-	}
+	arch := r.URL.Query().Get("arch")
+	s.writeArtifactStream(w, func() (io.ReadCloser, error) {
+		return s.ModuleArtifact(r.Context(), name, version, arch)
+	})
 }
 
 type artifactMetaError struct {
