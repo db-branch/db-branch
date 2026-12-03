@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **PostGIS is no longer marked `trusted`**: branch logins can no longer run the PostGIS extension scripts with elevated rights. Runtimes that already carry the old `trusted = true` line in `postgis*.control` are corrected when an instance starts. A PostGIS that was already created on a base keeps working in its branches.
 - **Stricter authorization for cluster-wide runtime module registration**: `POST /v1/modules/runtime` is now accepted only on a node's local socket (root or `db-branch-admin`). Remote API tokens, console sessions and requests forwarded between nodes are refused with `403 socket_only`. Run `sudo db-branch module install github:<owner>/<repo>` on a cluster node; the remote `--server` form now explains this.
 - **MariaDB branch logins are granted data privileges per database instead of `ON *.*`**: MariaDB has no `partial_revokes`, so a branch login could still reach the `mysql` system schema. Branch logins now get their privileges on each existing user database and on a set of name patterns that match every ASCII database name except `mysql`, so the login can still create and use new databases. Starting an existing branch takes back any earlier global grant. MySQL branches are unchanged. A database a login creates with a name that starts with a non-ASCII character is not usable until the login is re-created (restart the branch); the databases that exist at that point are granted individually.
+- Hardened the maintenance connections to PostgreSQL: the queries the node runs at startup, after changes and when listing extensions no longer depend on the `search_path` (or other session settings) configured in a database. They fix these settings at connect time and name catalog objects with their schema.
 
 ### Changed
 
@@ -34,10 +35,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - **MariaDB runtime / engine (`mariadb@<version>`)**: added `mariadb` as a first-class database engine reusing the shared MySQL-family systemd/server manager while handling MariaDB-specific binaries (`mariadbd`, `mariadb`, `mariadb-admin`, `mariadb-check`, `mariadb-dump`, `mariadb-upgrade`, `mariadb-install-db`), `secure_file_priv` read-only directory handling, `--binary-mode --sandbox`, and data directory engine-mismatch protection:
   - **Active LTS series & cryptographic verification**: supports non-EOL MariaDB LTS series (`10.11`, `11.4`, `11.8`, `12.3`) on `x86_64` (`amd64`, rejecting `arm64` with `unsupported_arch`), bundling one verified entry per series in `runtimes.json` for air-gap installs (`10.11.20`, `11.4.14`, `11.8.10`, `12.3.4`) and resolving arbitrary GA patch versions via `downloads.mariadb.org/rest-api/mariadb` + `archive.mariadb.org` detached `.asc` verification against the pinned MariaDB Signing Key (`177F4010FE56CA3336300305F1656F24C74CD1D8`).
   - **Bases, branches, sample data, upgrades, CLI, and Console**: supports empty/dump/external-dump/sample bases (`max_recursive_iterations`), branch create/reset/refresh/connect/SQL runner/in-series and cross-LTS upgrades (`mariadb-upgrade`), and explicit rejection for binary-log history recording and branch merge.
-
-### Security
-
-- Hardened the maintenance connections to PostgreSQL: the queries the node runs at startup, after changes and when listing extensions no longer depend on the `search_path` (or other session settings) configured in a database. They fix these settings at connect time and name catalog objects with their schema.
 
 ## [0.4.5] - 2026-12-02
 
