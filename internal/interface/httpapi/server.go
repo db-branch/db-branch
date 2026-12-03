@@ -716,6 +716,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "upgrade_not_allowed", err.Error())
 	case errors.Is(err, domain.ErrConflict), errors.Is(err, ext.ErrConflict):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, domain.ErrModuleDiscontinued):
+		writeError(w, http.StatusGone, "module_discontinued", err.Error())
 	case errors.Is(err, domain.ErrRuntimeNotInstalled):
 		writeError(w, http.StatusNotFound, "runtime_not_installed", err.Error())
 	case errors.Is(err, domain.ErrSignatureInvalid):

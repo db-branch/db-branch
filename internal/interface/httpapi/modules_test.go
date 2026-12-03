@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -12,15 +13,16 @@ import (
 )
 
 type fakeModules struct {
-	specs     []domain.ModuleSpec
-	available map[string]string
-	err       error
-	forgetErr error
-	availErr  error
-	rtErr     error
-	rtCalls   int
-	lastRT    domain.ModuleSpec
-	lastUpd   bool
+	specs      []domain.ModuleSpec
+	available  map[string]string
+	err        error
+	installErr error
+	forgetErr  error
+	availErr   error
+	rtErr      error
+	rtCalls    int
+	lastRT     domain.ModuleSpec
+	lastUpd    bool
 }
 
 func (f *fakeModules) ListedAvailable(context.Context) (map[string]string, error) {
@@ -31,6 +33,9 @@ func (f *fakeModules) ListedAvailable(context.Context) (map[string]string, error
 }
 
 func (f *fakeModules) Install(_ context.Context, name, version string) (domain.ModuleSpec, error) {
+	if f.installErr != nil {
+		return domain.ModuleSpec{}, f.installErr
+	}
 	if name == "Bad" {
 		return domain.ModuleSpec{}, domain.ErrInvalidModule
 	}
@@ -319,14 +324,14 @@ func TestModules_既定4つ以外はbetaとbeta_availableを返す(t *testing.T)
 		available: map[string]string{
 			"audit":    "Audit trail",
 			"auth":     "Auth",
-			"diff":     "Branch diff",
-			"anon":     "Anonymize",
+			"labs":     "Labs",
+			"extra":    "Extra",
 			"proxysql": "ProxySQL",
 		},
 		specs: []domain.ModuleSpec{
 			{Name: "audit", Version: "1.0", Wanted: true},
-			{Name: "diff", Version: "0.2.0", Wanted: true},
-			{Name: "masking", Version: "0.1.0", Wanted: false},
+			{Name: "labs", Version: "0.2.0", Wanted: true},
+			{Name: "extra", Version: "0.1.0", Wanted: false},
 		},
 	}
 	f.srv.ModuleAdmin = mods
@@ -344,12 +349,12 @@ func TestModules_既定4つ以外はbetaとbeta_availableを返す(t *testing.T)
 	if _, has := byName["audit"]["beta"]; has {
 		t.Errorf("default module audit must not have beta=true: %v", byName["audit"])
 	}
-	if byName["diff"]["beta"] != true || byName["masking"]["beta"] != true {
-		t.Errorf("non-default items must have beta=true: diff=%v masking=%v", byName["diff"], byName["masking"])
+	if byName["labs"]["beta"] != true || byName["extra"]["beta"] != true {
+		t.Errorf("non-default items must have beta=true: labs=%v extra=%v", byName["labs"], byName["extra"])
 	}
 	gotBetaAvail, _ := body["beta_available"].([]any)
-	if len(gotBetaAvail) != 2 || gotBetaAvail[0] != "anon" || gotBetaAvail[1] != "diff" {
-		t.Errorf("beta_available = %v, want [anon diff]", body["beta_available"])
+	if len(gotBetaAvail) != 2 || gotBetaAvail[0] != "extra" || gotBetaAvail[1] != "labs" {
+		t.Errorf("beta_available = %v, want [extra labs]", body["beta_available"])
 	}
 
 	// When only default modules are in available and items, beta_available is omitted.
@@ -628,5 +633,39 @@ func TestRuntimeModules_POST_v1_modulesはRaftにあるspec以外の値を外か
 	if mods.rtCalls > 1 || (mods.rtCalls == 1 && (mods.lastRT.PublicKey != recorded.PublicKey || mods.lastRT.Repo != recorded.Repo ||
 		mods.lastRT.Assets["amd64"].URL != recorded.Assets["amd64"].URL)) {
 		t.Errorf("reinstall used %+v, want only the recorded spec", mods.lastRT)
+	}
+}
+
+func TestModules_提供終了のモジュールはdiscontinuedを付けbetaにしない(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.status = httpapi.ClusterStatus{Mode: "single", Nodes: []httpapi.NodeStatus{{Name: "n1"}}}
+	f.srv.ModuleAdmin = &fakeModules{specs: []domain.ModuleSpec{
+		{Name: "audit", Version: "1.0", Wanted: true},
+		{Name: "masking", Version: "0.2.0", Wanted: true},
+	}}
+	_, body := f.do(t, "GET", "/v1/modules", nil)
+	byName := map[string]map[string]any{}
+	for _, it := range body["items"].([]any) {
+		m := it.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	if byName["masking"]["discontinued"] != true {
+		t.Errorf("masking must be marked discontinued: %v", byName["masking"])
+	}
+	if _, has := byName["masking"]["beta"]; has {
+		t.Errorf("a discontinued module is not beta: %v", byName["masking"])
+	}
+	if _, has := byName["audit"]["discontinued"]; has {
+		t.Errorf("audit is still offered: %v", byName["audit"])
+	}
+}
+
+func TestModules_提供終了のモジュールのインストールは410で断る(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.status = httpapi.ClusterStatus{Mode: "single", Nodes: []httpapi.NodeStatus{{Name: "n1"}}}
+	f.srv.ModuleAdmin = &fakeModules{installErr: fmt.Errorf("%w: gone", domain.ErrModuleDiscontinued)}
+	resp, body := f.do(t, "POST", "/v1/modules", map[string]any{"name": "masking"})
+	if resp.StatusCode != http.StatusGone || body["error"].(map[string]any)["code"] != "module_discontinued" {
+		t.Fatalf("POST /v1/modules = %d %v", resp.StatusCode, body)
 	}
 }

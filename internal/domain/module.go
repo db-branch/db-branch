@@ -63,7 +63,7 @@ const (
 	// runtime modules are synchronized cluster-wide (including SourceGitHub,
 	// Node.RuntimeModules, and mixed-cluster gating). It builds on ProtocolRuntimeExtensions (34).
 	ProtocolRuntimeModuleCluster = 35
-	runtimeModulePrefix  = "rt-"
+	runtimeModulePrefix          = "rt-"
 	// maxRuntimeEngine keeps "db-branch-rt-<engine>" a valid login name (32 characters).
 	maxRuntimeEngine = 19
 
@@ -138,6 +138,9 @@ func FilterListedModules(available map[string]string, listed string) map[string]
 		return out
 	}
 	for name, desc := range available {
+		if IsDiscontinuedModule(name) {
+			continue
+		}
 		if all || names[name] {
 			out[name] = desc
 		}
@@ -195,6 +198,44 @@ func (m ModuleSpec) Package() string { return ModulePackage(m.Name) }
 
 // ModulePackage names the package of module name.
 func ModulePackage(name string) string { return "db-branch-" + name }
+
+// ErrModuleDiscontinued is returned when a module that is no longer offered
+// is asked for. Modules already installed keep working; only a new install is
+// refused.
+var ErrModuleDiscontinued = errors.New("module discontinued")
+
+// DiscontinuedSince is the date the modules in discontinuedModules stopped
+// being offered.
+const DiscontinuedSince = "2026-12-04"
+
+// discontinuedModules are the modules that are no longer offered. Existing
+// installs keep working; no new package is published.
+var discontinuedModules = map[string]bool{
+	"anon": true, "greenmask": true, "greenmask-mysql": true,
+	"masking": true, "diff": true, "fsx": true,
+}
+
+// IsDiscontinuedModule reports whether name is a module that is no longer offered.
+func IsDiscontinuedModule(name string) bool { return discontinuedModules[name] }
+
+// DiscontinuedModules returns the names of the discontinued modules, sorted.
+func DiscontinuedModules() []string {
+	out := make([]string, 0, len(discontinuedModules))
+	for n := range discontinuedModules {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// CheckModuleOffered returns ErrModuleDiscontinued, with the reason, for a
+// module that is no longer offered.
+func CheckModuleOffered(name string) error {
+	if !IsDiscontinuedModule(name) {
+		return nil
+	}
+	return fmt.Errorf("%w: the %s module was discontinued on %s and is no longer offered; installs that already exist keep working, and `db-branch module remove %s` removes it", ErrModuleDiscontinued, name, DiscontinuedSince, name)
+}
 
 // ErrInvalidModule is returned for a module name no package could have.
 var ErrInvalidModule = errors.New("invalid module name")

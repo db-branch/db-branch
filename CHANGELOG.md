@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Removed
+
+- **The `anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff` and `fsx` modules are no longer offered** (2026-12-04). The project now ships the modules that matter most: `audit`, `auth`, `history`, `proxysql` and external runtime modules (ClickHouse, MongoDB). Their packages (`db-branch-anon`, `db-branch-greenmask`, `db-branch-greenmask-mysql`, `db-branch-masking`, `db-branch-diff`, `db-branch-fsx`) are left out of the APT index from the next release (`scripts/apt-discontinued-packages`: `apt-restore-pool.sh` does not bring their published versions back and `apt-repo.sh` never indexes them). A machine that has one installed keeps it and keeps working; `apt update` does not fail. To mask data, load a masked dump (`db-branch base create --dump`); see `docs/masking.md`.
+- The extension points in `pkg/ext` (`Masker`, `MaskPolicy`, `Storage`, ...) and the `license.FeatureMasking` / `license.FeatureDiff` constants stay as part of the 1.0 public contract; no module bundled with the project uses them any more, and the plan descriptions no longer mention them.
+
+### Deprecated
+
+- **New installs of a discontinued module are refused**: `db-branch module install <name>` and `POST /v1/modules` answer `410 module_discontinued` with the reason and record nothing. `db-branch module list` shows `(discontinued)` and the console shows a "Discontinued" badge on an installed one (with no Enable button); a discontinued module never appears in `available`, even when `modules.listed` is `*`. `db-branch module remove <name>` works as before.
+
 ### Fixed
 
 - **An invalid or expired license, or an auth module that stops answering, no longer locks the administrator out**: the built-in `admin` signs in with its password, and reaches License, Modules and Users, whatever the state of the auth module (invalid or expired license, `Configure` failing, process gone or hung, SSO only). Only a module that fails to *answer* is skipped, and only for the built-in `admin`: a module's refusal (SSO only, a domain list, a disabled account) still holds, and module users, SSO users and tokens are never let in by it. The sign-in is audited as `auth.login` on `auth/builtin-fallback`, a warning is logged, and the console shows a banner with a link to the License card. Calls to a module on the sign-in and authorization path now stop after 10 seconds, so a hung module no longer hangs the console. `user.*` actions work for the built-in admin on a node that lacks a module, and replacing the license (`license.write`) is not refused when the audit log cannot record it. See `docs/license-lockout.md`.

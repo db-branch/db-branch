@@ -1,0 +1,11 @@
+# Packages that are no longer offered (discontinued 2026-12-04), one per line.
+# scripts/apt-restore-pool.sh does not bring their published versions back and
+# scripts/apt-repo.sh never indexes them, so the next release drops them from
+# the APT index. A machine that has one installed keeps it; only new installs
+# and upgrades stop. Add a package here to stop offering it.
+db-branch-anon
+db-branch-greenmask
+db-branch-greenmask-mysql
+db-branch-masking
+db-branch-diff
+db-branch-fsx

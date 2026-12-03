@@ -14,7 +14,7 @@ export function planLabel(plan?: string): string {
 }
 
 // moduleLabel is how a module reads in the sidebar and headings; the module name itself is unchanged.
-const moduleLabels: Record<string, string> = { audit: "Audit", auth: "Auth", masking: "Masking", proxysql: "ProxySQL" };
+const moduleLabels: Record<string, string> = { audit: "Audit", auth: "Auth", proxysql: "ProxySQL" };
 export function moduleLabel(name: string): string {
   return moduleLabels[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
 }

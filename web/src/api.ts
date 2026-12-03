@@ -408,6 +408,8 @@ export type LicenseReport = {
 export type ModuleState = {
   requires_license?: boolean;
   beta?: boolean;
+  // discontinued: no longer offered; an existing install keeps working and can be disabled.
+  discontinued?: boolean;
   kind?: string;
   source?: string;
   repo?: string;

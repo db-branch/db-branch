@@ -22,7 +22,9 @@ type moduleView struct {
 	Repo    string `json:"repo,omitempty"`
 	Tag     string `json:"tag,omitempty"`
 	Beta    bool   `json:"beta,omitempty"`
-	Nodes   []struct {
+	// Discontinued: no longer offered; an existing install keeps working.
+	Discontinued bool `json:"discontinued,omitempty"`
+	Nodes        []struct {
 		Node    string `json:"node"`
 		Loaded  string `json:"loaded"`
 		Current bool   `json:"current"`
@@ -284,6 +286,9 @@ func (a *App) printClusterModulesTable(items []moduleView) error {
 		name := m.Name
 		if m.Beta {
 			name += " (beta)"
+		}
+		if m.Discontinued {
+			name += " (discontinued)"
 		}
 		state, done := "enabled", 0
 		if !m.Wanted {

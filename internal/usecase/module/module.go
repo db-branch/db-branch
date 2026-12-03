@@ -111,6 +111,9 @@ func (s *Service) Install(ctx context.Context, name, version string) (domain.Mod
 	if err := domain.ValidModuleName(name); err != nil {
 		return domain.ModuleSpec{}, err
 	}
+	if err := domain.CheckModuleOffered(name); err != nil {
+		return domain.ModuleSpec{}, err
+	}
 	if version == "" {
 		v, err := s.Packages.Candidate(ctx, domain.ModulePackage(name))
 		if err != nil {

@@ -59,6 +59,7 @@ info:
     | 403 | `managed_elsewhere` | A sign-in provider manages this password |
     | 404 | `not_found` | No such resource |
     | 404 | `runtime_not_installed` | The runtime is not installed on that node |
+    | 410 | `module_discontinued` | The module is no longer offered (a new install is refused; an existing install keeps working) |
     | 409 | `already_exists` | The name is taken |
     | 409 | `conflict` | The resource is not in a state that allows this (for example resetting a branch that is not ready) |
     | 409 | `in_use` | Something still uses it (a base with branches, a runtime in use) |
@@ -3230,7 +3231,7 @@ paths:
       x-dbb-action: module.read
       x-dbb-token-scopes: [full]
       description: |-
-        Lists the modules the cluster wants (including any recorded or installed module regardless of `modules.listed`), how far each node has come, and the available modules offered by the package repositories filtered by the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` lists all). Modules outside the default four carry `beta: true` on `items` and are named in `beta_available` when present in `available`. A node whose module reports a problem has a `problem` string.
+        Lists the modules the cluster wants (including any recorded or installed module regardless of `modules.listed`), how far each node has come, and the available modules offered by the package repositories filtered by the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` lists all). Modules outside the default four carry `beta: true` on `items` and are named in `beta_available` when present in `available`. A module that is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`, `fsx`) carries `discontinued: true` on `items` while it stays installed, and is never in `available`. A node whose module reports a problem has a `problem` string.
 
         **Action:** `module.read`. Needs a console session, the local socket, or a `full` token.
       responses:
@@ -3283,6 +3284,11 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '410':
+          description: 'module_discontinued: the module is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`, `fsx`). Nothing is recorded. An existing install keeps working and `DELETE /v1/modules/{name}` still removes it.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
         '503':
           description: not_initialized.
           content:
@@ -5769,6 +5775,7 @@ components:
           description: Trusted signing key ID for a cluster-synced runtime module.
         requires_license: {type: boolean, description: The module works only under a license key (after the trial).}
         beta: {type: boolean, description: 'True when the module is outside the default listed set (`audit`, `auth`, `history`, `proxysql`). Omitted otherwise.'}
+        discontinued: {type: boolean, description: 'True when the module is no longer offered. An existing install keeps working; a new install is refused with `410 module_discontinued`. Omitted otherwise.'}
         nodes:
           type: array
           items:

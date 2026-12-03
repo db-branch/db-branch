@@ -685,6 +685,18 @@ func TestCLI_module_listはbetaモジュールにbeta表記を付ける(t *testi
 	}
 }
 
+func TestCLI_module_listは提供終了のモジュールにdiscontinued表記を付ける(t *testing.T) {
+	api := newFakeAPI()
+	api.answers["GET /v1/modules"] = map[string]any{"items": []any{
+		map[string]any{"name": "proxysql", "version": "1.0", "wanted": true, "nodes": []any{map[string]any{"node": "n1", "loaded": "1.0", "current": true}}},
+		map[string]any{"name": "masking", "version": "0.2.0", "wanted": true, "discontinued": true, "nodes": []any{map[string]any{"node": "n1", "loaded": "0.2.0", "current": true}}},
+	}}
+	code, out, errOut := runAPI(t, api, "module", "list")
+	if code != 0 || errOut != "" || !strings.Contains(out, "masking (discontinued)") || strings.Contains(out, "proxysql (discontinued)") {
+		t.Fatalf("module list: code=%d err=%q out:\n%s", code, errOut, out)
+	}
+}
+
 func TestCLI_module_forgetは記録を消して出力しエラーに応じた終了コードを返す(t *testing.T) {
 	api := newFakeAPI()
 	api.answers["POST /v1/modules/audit/forget"] = nil

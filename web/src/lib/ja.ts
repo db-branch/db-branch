@@ -379,6 +379,9 @@ export const ja: Record<string, string> = {
   "Comma-separated module names shown on the Modules page, or * for every module offered by the package repositories. Installed or recorded modules are always shown, and CLI commands still accept any module name. Empty restores the default.":
     "Modules 画面に表示するモジュール名（カンマ区切り）です。* でパッケージリポジトリにある全モジュールを表示します。導入済み・記録済みのモジュールは常に表示され、CLI では引き続き任意のモジュール名を指定できます。空にすると既定値に戻ります。",
   Beta: "ベータ",
+  Discontinued: "提供終了",
+  "No longer offered. It keeps working where it is installed; Disable removes it, and it cannot be enabled again.":
+    "提供を終了しました。導入済みの環境ではそのまま動きます。Disable で削除でき、再び有効にはできません。",
   // Roles and console access
   "Manage bases and users": "ベースとユーザーの管理",
   ", who is not an administrator or maintainer.": "（管理者でもメンテナーでもありません）",
