@@ -666,6 +666,7 @@ export const ja: Record<string, string> = {
   "Authentication is required. Sign in again.": "認証が必要です。再度サインインしてください。",
   "The server did not shut down cleanly.": "前回の停止が正常に完了していません。",
   "Content-Type must be application/json.": "Content-Type には application/json を指定してください。",
+  "This module is no longer offered, so it cannot be installed.": "このモジュールは提供を終了したため、導入できません。",
   "This upgrade path is not allowed.": "このアップグレード経路は許可されていません。",
   "The password is too weak. Use at least 12 characters.": "パスワードが短すぎるか脆弱です。12 文字以上にしてください。",
 

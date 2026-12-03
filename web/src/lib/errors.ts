@@ -27,6 +27,7 @@ export const ERROR_CODES: Record<string, string> = {
   conflict: "This action conflicts with the current state.",
   csrf_failed: "Request verification failed. Reload the page and try again.",
   download_failed: "Downloading or verifying the runtime archive failed.",
+  module_discontinued: "This module is no longer offered, so it cannot be installed.",
   feature_not_supported: "This feature is not supported.",
   forbidden: "You do not have permission to do this.",
   in_progress: "Another operation is already in progress.",
