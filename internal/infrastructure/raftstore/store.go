@@ -243,6 +243,33 @@ func (s *Store) RemoveServer(_ context.Context, id string) error {
 // IsLeader reports whether this node currently leads.
 func (s *Store) IsLeader() bool { return s.raft.State() == raft.Leader }
 
+// caughtUpContact is how recently a follower must have heard from the leader
+// to be taken as up to date.
+const caughtUpContact = 2 * time.Second
+
+// CaughtUp reports whether this node's copy of the state has caught up with the
+// cluster's log. Just after a start the copy is the last snapshot: older than
+// the cluster's decisions until the leader has been heard from and the log
+// applied. The leader is caught up once everything before now is applied; a
+// follower once it hears the leader and has applied what the leader committed
+// (it learns the newest commit with the next heartbeat, so it may lag the
+// leader by that much, never by a whole snapshot).
+func (s *Store) CaughtUp(ctx context.Context) bool {
+	switch s.raft.State() {
+	case raft.Leader:
+		return s.raft.Barrier(barrierTimeout(ctx)).Error() == nil
+	case raft.Follower:
+		if t := s.raft.LastContact(); t.IsZero() || time.Since(t) > caughtUpContact {
+			return false
+		}
+		st := s.raft.Stats()
+		commit, err1 := strconv.ParseUint(st["commit_index"], 10, 64)
+		applied, err2 := strconv.ParseUint(st["applied_index"], 10, 64)
+		return err1 == nil && err2 == nil && applied >= commit
+	}
+	return false
+}
+
 // Leader returns the current leader's ID and Raft address ("" if unknown).
 func (s *Store) Leader() (id, raftAddr string) {
 	addr, sid := s.raft.LeaderWithID()

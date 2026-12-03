@@ -824,3 +824,33 @@ func TestInstallRuntimeGitHub_異常系とダウングレード防止と混在�
 		t.Fatalf("nil RuntimeSync sync: res=%+v err=%v", res, err)
 	}
 }
+
+// A node that has just started reads the cluster record before it has caught
+// up with the log, so the record is stale: acting on it installs or removes a
+// package, which restarts the agent before it can catch up (a restart loop).
+func TestSync_ログに追いつくまでaptに触れずAdoptも記録を書かない(t *testing.T) {
+	s, apt := newService(t)
+	_, _ = s.Install(ctx, "proxysql", "1.0")
+	apt.ran = nil
+	apt.installed["db-branch-auth"] = "0.1.6" // installed, and not (yet) in the stale record
+	ready := false
+	s.Ready = func(context.Context) bool { return ready }
+
+	if res, err := s.SyncReport(ctx); !res.Skipped || res.Changed || err != nil || len(apt.ran) != 0 {
+		t.Errorf("sync before catching up: %+v %v %v", res, err, apt.ran)
+	}
+	if err := s.Adopt(ctx); !errors.Is(err, module.ErrNotCaughtUp) {
+		t.Errorf("adopt before catching up = %v, want ErrNotCaughtUp", err)
+	}
+	if list, _ := s.List(ctx); len(list) != 1 {
+		t.Errorf("adopt wrote a record from a stale view: %+v", list)
+	}
+
+	ready = true
+	if _, err := s.Sync(ctx); err != nil || len(apt.ran) != 1 {
+		t.Errorf("sync after catching up: %v %v", err, apt.ran)
+	}
+	if err := s.Adopt(ctx); err != nil {
+		t.Errorf("adopt after catching up: %v", err)
+	}
+}
