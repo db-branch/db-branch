@@ -80,6 +80,7 @@ func FailingSys(kind string, nth int, err error, calls *int) SysCalls {
 	case "names":
 		s.names = func(fd int) ([]string, error) {
 			if hit() {
+				_ = unix.Close(fd) // names owns fd
 				return nil, err
 			}
 			return realSys.names(fd)
@@ -104,3 +105,6 @@ func WrapFstatat(s SysCalls, after func(name string)) SysCalls {
 	}
 	return s
 }
+
+// RealSysForTest is the real system calls, to be wrapped.
+func RealSysForTest() SysCalls { return realSys }

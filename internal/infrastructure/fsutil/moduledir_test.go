@@ -116,6 +116,7 @@ func TestEnsureModuleDir_シンボリックリンクは辿らずリンク自体�
 
 func TestEnsureModuleDir_走査の途中でディレクトリをリンクにすり替えられても外へ出ない(t *testing.T) {
 	// 攻撃: 付け替え中に、まだ見ていない兄弟のディレクトリを、外を指すリンクに替える。
+	// (一覧の順序は決まっていないので、最初に処理したほうの兄弟を残し、もう一方を替える。)
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "shadow"), []byte("root:x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,28 +127,33 @@ func TestEnsureModuleDir_走査の途中でディレクトリをリンクにす�
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "b", "shadow"), nil, 0o600); err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(filepath.Join(dir, d, "inner"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	swapped := false
 	c := &rec{after: func(rel string) {
-		if rel == "a" && !swapped { // "b" is in the listing but not looked at yet
-			swapped = true
-			_ = os.RemoveAll(filepath.Join(dir, "b"))
-			_ = os.Symlink(outside, filepath.Join(dir, "b"))
+		if swapped || rel == "." || strings.Contains(rel, "/") {
+			return
 		}
+		swapped = true
+		other := "a"
+		if rel == "a" {
+			other = "b"
+		}
+		_ = os.RemoveAll(filepath.Join(dir, other))
+		_ = os.Symlink(outside, filepath.Join(dir, other))
 	}}
 	if err := ensure(t, root, "x", os.Getuid()+1, c); err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range c.calls {
-		if strings.Contains(call, "shadow") {
-			t.Errorf("reached through the swapped link: %v", c.calls)
-		}
-	}
 	if !swapped {
 		t.Fatal("the swap did not happen")
+	}
+	for _, call := range c.calls {
+		if strings.HasSuffix(call, "shadow") {
+			t.Errorf("reached the outside file through the swapped link: %v", c.calls)
+		}
 	}
 }
 
@@ -402,7 +408,7 @@ func TestEnsureModuleDir_見失ったエントリは無視する(t *testing.T) {
 }
 
 func TestEnsureModuleDir_差し替えを検出する(t *testing.T) {
-	// 付け替え中に、見る前のファイル・ディレクトリを別の同種のものに替えられたら、拒否する。
+	// 付け替え中に、lstat した直後のファイル・ディレクトリを別の同種のものに替えられたら、拒否する。
 	for _, kind := range []string{"file", "dir"} {
 		root := filepath.Join(t.TempDir(), "modules")
 		dir := filepath.Join(root, "x")
@@ -418,24 +424,22 @@ func TestEnsureModuleDir_差し替えを検出する(t *testing.T) {
 		}
 		mk("a")
 		mk("b")
-		var calls int
-		sys := fsutil.FailingSys("openat", 1<<30, unix.EIO, &calls) // counts only
-		real := sys
 		swapped := false
-		sys = fsutil.WrapFstatat(real, func(name string) {
-			// "b" is about to be looked at (lstat): swap it before the open.
-			if name == "b" && !swapped {
-				swapped = true
-				_ = os.RemoveAll(filepath.Join(dir, "b"))
-				mk("b") // same kind, new inode
+		sys := fsutil.WrapFstatat(fsutil.RealSysForTest(), func(name string) {
+			if swapped {
+				return
 			}
+			swapped = true
+			// The old one stays (renamed), so the new one cannot reuse its inode number.
+			_ = os.Rename(filepath.Join(dir, name), filepath.Join(dir, name+".old"))
+			mk(name)
 		})
 		err := fsutil.EnsureModuleDirSys(root, "x", os.Getuid()+1, os.Getgid(), &rec{}, sys)
-		if swapped && err == nil {
-			t.Errorf("%s: a replaced entry was accepted", kind)
-		}
 		if !swapped {
 			t.Fatalf("%s: the swap did not happen", kind)
+		}
+		if !errors.Is(err, fsutil.ErrUnsafeTree) {
+			t.Errorf("%s: a replaced entry: err = %v, want ErrUnsafeTree", kind, err)
 		}
 	}
 }

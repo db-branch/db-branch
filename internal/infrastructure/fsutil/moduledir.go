@@ -42,15 +42,17 @@ type sysCalls struct {
 	fstat   func(fd int, st *unix.Stat_t) error
 	fstatat func(dirfd int, path string, st *unix.Stat_t, flags int) error
 	fchmod  func(fd int, mode uint32) error
-	names   func(fd int) ([]string, error)
+	// names lists the directory open as fd and closes fd.
+	names func(fd int) ([]string, error)
 }
 
 var realSys = sysCalls{
 	open: unix.Open, mkdirat: unix.Mkdirat, openat: unix.Openat, fstat: unix.Fstat,
 	fstatat: unix.Fstatat, fchmod: unix.Fchmod,
 	names: func(fd int) ([]string, error) {
-		f := os.NewFile(uintptr(fd), "")
-		return f.Readdirnames(-1) // the caller closes fd
+		f := os.NewFile(uintptr(fd), "") // owns fd now
+		defer f.Close()
+		return f.Readdirnames(-1)
 	},
 }
 
@@ -141,7 +143,6 @@ func walk(sys sysCalls, fd int, rel string, rootDev uint64, uid, gid int, c chow
 		return err
 	}
 	names, err := sys.names(listing)
-	_ = unix.Close(listing)
 	if err != nil {
 		return err
 	}
