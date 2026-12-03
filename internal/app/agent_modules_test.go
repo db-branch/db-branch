@@ -212,7 +212,7 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 		"db-branch-masking":  "Masking",
 	}}}
 
-	// Default listed: 4 modules; Available (for licensing) still sees all 6.
+	// Default listed: 4 modules; Available (for licensing) still sees all 6 (a discontinued module is dropped from the list shown).
 	listed, err := mgr.ListedAvailable(ctx)
 	if err != nil || len(listed) != 4 || listed["diff"] != "" {
 		t.Fatalf("default ListedAvailable = %v %v", listed, err)
@@ -223,11 +223,11 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 	}
 
 	// Updating modules.listed takes effect immediately.
-	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: "audit, diff"}); err != nil {
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: "audit, history, diff"}); err != nil {
 		t.Fatalf("Put custom modules.listed: %v", err)
 	}
 	listed, err = mgr.ListedAvailable(ctx)
-	if err != nil || len(listed) != 2 || listed["audit"] == "" || listed["diff"] == "" {
+	if err != nil || len(listed) != 2 || listed["audit"] == "" || listed["history"] == "" || listed["diff"] != "" {
 		t.Fatalf("custom ListedAvailable = %v %v", listed, err)
 	}
 
@@ -236,7 +236,7 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 		t.Fatalf("Put wildcard modules.listed: %v", err)
 	}
 	listed, err = mgr.ListedAvailable(ctx)
-	if err != nil || len(listed) != 6 {
+	if err != nil || len(listed) != 4 {
 		t.Fatalf("wildcard ListedAvailable = %v %v", listed, err)
 	}
 
