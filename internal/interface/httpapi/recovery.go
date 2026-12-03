@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +36,24 @@ func answered(err error) bool {
 
 func isBuiltinAdmin(id string) bool { return id == domain.AdminUserID }
 
+// isAdminName: the name core signs the built-in admin in under (exactly
+// "admin"; core accepts no other spelling).
+func isAdminName(name string) bool { return name == domain.AdminUserID }
+
+// isAdminSession: the built-in admin signed in, not a token of it (a token
+// carries a scope role and is the module's to judge).
+func isAdminSession(p ext.Principal) bool {
+	if !isBuiltinAdmin(p.ID) {
+		return false
+	}
+	for _, r := range p.Roles {
+		if strings.HasPrefix(r, "scope:") {
+			return false
+		}
+	}
+	return true
+}
+
 // fallbackKey carries a note a sign-in fills when a module was skipped.
 type fallbackKey struct{}
 
@@ -45,18 +64,21 @@ func withFallbackNote(ctx context.Context) (context.Context, *fallbackNote) {
 	return context.WithValue(ctx, fallbackKey{}, n), n
 }
 
-// moduleDownLogInterval limits how often a module failure is logged: every
-// request of a signed-in admin hits it.
+// moduleDownLogInterval limits how often a module failure is logged on the
+// per-request steps: every request of a signed-in admin hits them.
 const moduleDownLogInterval = time.Minute
 
-func (s *Server) warnModuleDown(what string, err error) {
+// throttled: the per-request steps are logged once a minute; a sign-in always.
+func (s *Server) warnModuleDown(what string, err error, throttled bool) {
 	if s.Log == nil {
 		return
 	}
-	now := time.Now().UnixNano()
-	last := s.moduleDownLogged.Load()
-	if now-last < int64(moduleDownLogInterval) || !s.moduleDownLogged.CompareAndSwap(last, now) {
-		return
+	if throttled {
+		now := time.Now().UnixNano()
+		last := s.moduleDownLogged.Load()
+		if now-last < int64(moduleDownLogInterval) || !s.moduleDownLogged.CompareAndSwap(last, now) {
+			return
+		}
 	}
 	s.Log.Warn("a module did not answer; the built-in admin is let through on its own password", "step", what, "err", err)
 }
@@ -70,10 +92,10 @@ type recoveringAuthenticator struct {
 
 func (r recoveringAuthenticator) Authenticate(ctx context.Context, c ext.Credentials) (ext.Principal, error) {
 	p, err := r.next.Authenticate(ctx, c)
-	if err == nil || answered(err) || c.Token != "" || !isBuiltinAdmin(c.Username) {
+	if err == nil || answered(err) || ctx.Err() != nil || c.Token != "" || !isAdminName(c.Username) {
 		return p, err
 	}
-	r.s.warnModuleDown("sign-in", err)
+	r.s.warnModuleDown("sign-in", err, false)
 	if n, ok := ctx.Value(fallbackKey{}).(*fallbackNote); ok {
 		n.skipped.Store(true)
 	}
@@ -89,10 +111,10 @@ type recoveringAuthorizer struct {
 
 func (r recoveringAuthorizer) Authorize(ctx context.Context, p ext.Principal, action string, res ext.Resource) error {
 	err := r.next.Authorize(ctx, p, action, res)
-	if err == nil || answered(err) || !isBuiltinAdmin(p.ID) {
+	if err == nil || answered(err) || ctx.Err() != nil || !isAdminSession(p) {
 		return err
 	}
-	r.s.warnModuleDown("authorization", err)
+	r.s.warnModuleDown("authorization", err, true)
 	return nil
 }
 
@@ -100,9 +122,9 @@ func (r recoveringAuthorizer) Authorize(ctx context.Context, p ext.Principal, ac
 // built-in admin.
 func (s *Server) resolveWithModules(ctx context.Context, p ext.Principal) (ext.Principal, error) {
 	out, err := s.Ext.PrincipalResolver.ResolvePrincipal(ctx, p)
-	if err == nil || answered(err) || !isBuiltinAdmin(p.ID) {
+	if err == nil || answered(err) || ctx.Err() != nil || !isAdminSession(p) {
 		return out, err
 	}
-	s.warnModuleDown("session check", err)
+	s.warnModuleDown("session check", err, true)
 	return p, nil
 }
