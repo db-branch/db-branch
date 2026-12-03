@@ -580,6 +580,7 @@ GET  /v1/runtimes/available?engine=mysql&series=8.0
 - インストールはリーダーが上流の署名（PGDG `InRelease` / Oracle MySQL `.asc`）と SHA-256 を検証して解決したアーティファクト一覧を Raft（Protocol 33 `put_runtime_artifacts`）へ共有し、各ノードがリーダー経由で取得する（エアギャップ時は組み込みカタログをオフライン利用）。導入前の解決失敗や展開後の ELF 互換性検証失敗時は理由とノード名を返し、展開物・Raft 記録を残さず取り消す
 - 削除は全ノードから消す。ベースやブランチが使っていれば `409 in_use`
 - PostgreSQL ランタイム拡張機能（`pgvector`, `postgis`, `pg_cron`, `pg_partman`, `pgaudit`, `hypopg`, `pg_repack`, `timescaledb`）も同様にリーダー解決＋Raft（Protocol 34 `add_runtime_extension` / `put_runtime_extension_artifacts`）で全ノードに配布され、共有シンボル・依存ライブラリを検証する。`shared_preload_libraries` が必要な拡張では稼働中インスタンス一覧を `result.restart_required` に返し、利用中の削除は全ノード事前検査のうえ `409 in_use` で拒否する
+- 拡張を導入しても `CREATE EXTENSION` は自動では走らない。ブランチのログインは superuser ではないので、`trusted` な拡張（`pgvector`・`hypopg`）だけ自分で `CREATE EXTENSION` できる。PostGIS を含むそれ以外（`postgis`・`pg_cron`・`pg_partman`・`pgaudit`・`pg_repack`・`timescaledb`）は、管理者が **ベース** で `CREATE EXTENSION` する（`POST /v1/bases/{name}/sql` は superuser として実行する。DB を選ぶには先頭に `\connect <db>` を書く）。その後に作るブランチは、ベースのスナップショットとして拡張を引き継ぐ。PostGIS は上流が trusted にしておらず、スクリプトが superuser で動くことを前提に監査されていないため、db-branch も trusted にしない。以前の版が `postgis*.control` に足した `trusted = true` は、インスタンスの起動時に取り除く。すでにベースで作った PostGIS はそのまま使える（trusted が効くのは `CREATE EXTENSION` の時だけ）
 
 ### 5.4 クラスタとノード
 

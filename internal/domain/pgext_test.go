@@ -107,8 +107,8 @@ func TestPGExtensionSpec_パッケージ名とプリロードと信頼設定(t *
 	if len(pkgs) != 2 || pkgs[0] != "postgresql-18-postgis-3" || pkgs[1] != "postgresql-18-postgis-3-scripts" {
 		t.Fatalf("postgis PackageNames(18) = %v", pkgs)
 	}
-	if !pgis.TrustedByInstall || len(pgis.TrustedControlFiles) == 0 {
-		t.Fatalf("postgis should mark vetted control files trusted on install")
+	if pgis.TrustedByInstall || len(pgis.TrustedControlFiles) != 0 {
+		t.Fatalf("postgis must NOT be trusted: its scripts run as the bootstrap superuser")
 	}
 
 	cron, _ := domain.LookupPGExtension("pg_cron")

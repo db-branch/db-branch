@@ -658,7 +658,7 @@ export function RuntimeExtensionsDrawer({
 }) {
   return (
     <Drawer title={t("Extensions for {runtime}", { runtime })} onClose={onClose}>
-      <p className="muted">{t("Installed across cluster nodes for CREATE EXTENSION on bases and branches.")}</p>
+      <p className="muted">{t("Installed across cluster nodes. Except for pgvector and hypopg, an admin must run CREATE EXTENSION on the base (Base SQL); branches inherit it.")}</p>
       <ErrorLine error={error} />
       {failedOps.length > 0 && <RuntimeInstallFailures ops={failedOps} nodes={[]} dismissed={[]} onDismiss={(id) => onDismissFailure?.(id)} />}
       {warnings.map((w, i) => (

@@ -33,7 +33,7 @@ type PGExtensionSpec struct {
 	Packages            []string // templates taking PostgreSQL major (e.g. "postgresql-%s-pgvector")
 	SQLNames            []string // CREATE EXTENSION names associated with this package
 	PreloadLibs         []string // shared_preload_libraries entries required/used by this extension
-	TrustedByInstall    bool     // safe for non-superuser branch logins (marked trusted = true in .control)
+	TrustedByInstall    bool     // marked trusted = true in .control so non-superuser branch logins can CREATE EXTENSION; only for audited, side-effect-free extensions (never PostGIS)
 	TrustedControlFiles []string // .control basenames to mark trusted = true when TrustedByInstall is true
 	License             string
 	Description         string
@@ -70,14 +70,12 @@ var supportedPGExtensions = []PGExtensionSpec{
 		Description:         "Vector similarity search (ivfflat and HNSW indexes)",
 	},
 	{
-		Name:                "postgis",
-		Aliases:             []string{"postgis-3"},
-		Packages:            []string{"postgresql-%s-postgis-3", "postgresql-%s-postgis-3-scripts"},
-		SQLNames:            []string{"postgis", "postgis_topology", "postgis_raster", "postgis_sfcgal"},
-		TrustedByInstall:    true,
-		TrustedControlFiles: []string{"postgis-3.control", "postgis_topology-3.control"},
-		License:             "GPL-2.0+",
-		Description:         "Spatial and geographic objects, indexes, and topology",
+		Name:        "postgis",
+		Aliases:     []string{"postgis-3"},
+		Packages:    []string{"postgresql-%s-postgis-3", "postgresql-%s-postgis-3-scripts"},
+		SQLNames:    []string{"postgis", "postgis_topology", "postgis_raster", "postgis_sfcgal"},
+		License:     "GPL-2.0+",
+		Description: "Spatial and geographic objects, indexes, and topology",
 	},
 	{
 		Name:        "pg_cron",
