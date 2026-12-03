@@ -29,6 +29,11 @@ type Runner interface {
 // systemd template, so they outlive agent restarts and log to journald.
 type Server struct {
 	Run Runner
+	// ClientRun runs the mysql client that is fed text an administrator or an
+	// outside source wrote (Exec, Load): the client runs the commands in its
+	// input, so it must not be root. Production sets execx.AsUser of the
+	// service user. When nil those calls fail instead of running as the agent.
+	ClientRun Runner
 	// RuntimeDir returns the unpacked runtime for a version.
 	RuntimeDir func(domain.RuntimeRef) string
 	// StateRoot holds per-instance my.cnf, env and error.log (outside the dataset,
@@ -519,7 +524,16 @@ func (m *Server) Admin(s domain.Server) domain.AdminAccess {
 // Exec runs sql as root over the local socket, passing the SQL on stdin so
 // passwords or large statements never appear on the command line or in errors.
 func (m *Server) Exec(ctx context.Context, s domain.Server, sql string) error {
-	_, err := m.Run.RunInput(ctx, strings.NewReader(sql), m.bin(s, "mysql"), "--socket="+m.socket(s), "-uroot", "--batch")
+	return m.runUserSQL(ctx, s, strings.NewReader(sql))
+}
+
+// runUserSQL feeds in to the mysql client as the service user (ClientRun), never
+// as the agent's user.
+func (m *Server) runUserSQL(ctx context.Context, s domain.Server, in io.Reader) error {
+	if m.ClientRun == nil {
+		return errors.New("mysql: no unprivileged runner for user SQL")
+	}
+	_, err := m.ClientRun.RunInput(ctx, in, m.bin(s, "mysql"), "--socket="+m.socket(s), "-uroot", "--batch")
 	return err
 }
 
@@ -700,8 +714,7 @@ func (m *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 		defer gz.Close()
 		in = gz
 	}
-	_, err = m.Run.RunInput(ctx, in, m.bin(s, "mysql"), "--socket="+m.socket(s), "-uroot", "--batch")
-	return err
+	return m.runUserSQL(ctx, s, in)
 }
 
 // Remove stops the unit and deletes the instance configuration and logs.

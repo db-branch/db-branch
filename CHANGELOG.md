@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security
+
+- **SQL loaded into or run on a base now runs as the database service user**: loading a dump (`base create --dump`, source dumps) and running SQL on a base (`POST /v1/bases/{name}/sql`, `base create-sample`) now use a `psql` / `mysql` client that runs as the `db-branch` service user instead of the agent's root. If that user cannot be resolved, the operation fails instead of falling back to root.
+
 ## [0.4.6] - 2026-12-03
 
 Adds MariaDB LTS runtime, branching, and ProxySQL routing support, PostgreSQL runtime add-on extensions, cluster-wide synchronization and capability-driven console support for external runtime modules, security hardening for PostgreSQL/MariaDB/external runtime modules, and runtime socket/DSN fixes for external engines.

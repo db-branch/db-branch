@@ -126,12 +126,35 @@ func (f *fakeSystem) called(sub string) bool {
 	return false
 }
 
+// asServiceUser plays execx.AsUser{User: "db-branch"}: it records what ran as
+// the service user and delegates to the same fake system.
+type asServiceUser struct {
+	sys  *fakeSystem
+	ran  []string
+	fail error
+}
+
+func (a *asServiceUser) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return a.RunInput(ctx, nil, name, args...)
+}
+
+func (a *asServiceUser) RunInput(ctx context.Context, in io.Reader, name string, args ...string) ([]byte, error) {
+	if a.fail != nil {
+		return nil, a.fail
+	}
+	before := len(a.sys.calls)
+	out, err := a.sys.RunInput(ctx, in, name, args...)
+	a.ran = append(a.ran, a.sys.calls[before:]...)
+	return out, err
+}
+
 type fixture struct {
-	srv   *postgres.Server
-	sys   *fakeSystem
-	spec  domain.Server
-	state string
-	rt    string
+	srv    *postgres.Server
+	sys    *fakeSystem
+	client *asServiceUser
+	spec   domain.Server
+	state  string
+	rt     string
 }
 
 var pg18 = domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"}
@@ -140,6 +163,7 @@ func newFixture(t *testing.T) fixture {
 	t.Helper()
 	root := t.TempDir()
 	f := fixture{sys: &fakeSystem{stopResult: "success", state: "shut down"}, state: filepath.Join(root, "instances"), rt: filepath.Join(root, "rt")}
+	f.client = &asServiceUser{sys: f.sys}
 	data := filepath.Join(root, "data")
 	_ = os.MkdirAll(data, 0o755)
 	f.sys.initdb = func(string) {
@@ -147,7 +171,7 @@ func newFixture(t *testing.T) fixture {
 	}
 	var chowned []string
 	f.srv = &postgres.Server{
-		Run: f.sys, RuntimeDir: func(domain.RuntimeRef) string { return f.rt },
+		Run: f.sys, ClientRun: f.client, RuntimeDir: func(domain.RuntimeRef) string { return f.rt },
 		StateRoot: f.state, RunRoot: "/run/db-branch-postgres", Bind: "0.0.0.0", User: "db-branch",
 		Chown:        func(p string) error { chowned = append(chowned, p); return nil },
 		StartTimeout: 100 * time.Millisecond, PollInterval: time.Millisecond,
