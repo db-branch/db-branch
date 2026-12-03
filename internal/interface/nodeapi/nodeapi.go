@@ -115,6 +115,8 @@ var socketOnlyRoutes = map[string]bool{
 	"POST /v1/auth/reset":      true,
 	"POST /v1/backups/restore": true,
 	"POST /v1/cluster/token":   true,
+	// Records a spec every node installs as root and trusts the key of.
+	"POST /v1/modules/runtime": true,
 }
 
 // forwardedAPI ensures requests reaching /internal/v1/api/ over mTLS carry both

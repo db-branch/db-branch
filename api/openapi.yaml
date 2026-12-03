@@ -36,7 +36,7 @@ info:
 
     **Without credentials** only a few calls work: creating a branch from a public snapshot, reading and connecting to an `open` branch, reading an operation, and listing public bases (operations marked as allowing anonymous access). `/healthz`, `/readyz`, `/tls.pem`, `POST /v1/auth/login` and `GET /v1/auth/methods` need no login at all.
 
-    **Socket only.** `POST /v1/auth/reset`, `POST /v1/cluster/token` and `POST /v1/backups/restore` work only over the local socket and answer `403 socket_only` over HTTPS.
+    **Socket only.** `POST /v1/auth/reset`, `POST /v1/cluster/token`, `POST /v1/backups/restore` and `POST /v1/modules/runtime` work only over the local socket and answer `403 socket_only` over HTTPS.
 
     # Errors
 
@@ -3298,7 +3298,9 @@ paths:
       description: |-
         Records a signed GitHub-released runtime module in the cluster so every node installs the verified release archive and loads the engine. Refuses while older cluster nodes (0.4.5 or earlier) are still present.
 
-        **Action:** `module.install`. Needs a console session of an admin, the local socket, or a `full` token.
+        Works only over a node's local socket (`sudo db-branch module install github:<owner>/<repo>` on a cluster node): the publisher's key is approved on that node, and every node then trusts it. Over HTTPS or node-to-node forwarding it answers `403 socket_only`.
+
+        **Action:** `module.install`. Needs the local socket (root or `db-branch-admin`).
       requestBody:
         required: true
         content:
@@ -3316,7 +3318,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
-        '403': {$ref: '#/components/responses/Forbidden'}
+        '403':
+          description: socket_only (or forbidden).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
         '404':
           description: 'not_found: upgrade requested for an uninstalled runtime module.'
           content:

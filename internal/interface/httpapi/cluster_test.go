@@ -207,6 +207,7 @@ func TestSocketOnly_ノード間転送ヘッダ付きではsocketOnlyエンド�
 		{"/v1/cluster/token", nil},
 		{"/v1/auth/reset", nil},
 		{"/v1/backups/restore", map[string]any{}},
+		{"/v1/modules/runtime", map[string]any{}},
 	} {
 		resp, body := send(t, h, "POST", tc.path, tc.body, func(r *http.Request) {
 			r.Header.Set("X-Db-Branch-Forwarded", "n2")

@@ -8,6 +8,7 @@ import (
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
+	"github.com/db-branch/db-branch/pkg/ext"
 )
 
 type fakeModules struct {
@@ -520,5 +521,112 @@ func TestActiveRuntimeModules_単一ノードでclusterとmodulesに反映され
 	gotRT := cluster["nodes"].([]any)[0].(map[string]any)["runtime_modules"].([]any)
 	if len(gotRT) != 1 || gotRT[0] != "rt-clickhouse 0.1.0" {
 		t.Errorf("/v1/cluster runtime_modules = %v", gotRT)
+	}
+}
+
+// attackerSpec is a runtime module spec signed by a key the nodes never
+// approved, pointing at a URL the attacker controls.
+func attackerSpec() domain.ModuleSpec {
+	return domain.ModuleSpec{
+		Name: "rt-evil", Version: "6.6.6", Wanted: true,
+		Kind: domain.ModuleKindRuntime, Source: domain.SourceGitHub,
+		Repo: "attacker/rt-evil", Tag: "v6.6.6", KeyID: "evil",
+		KeyFingerprint: "SHA256:evil", PublicKey: "ssh-ed25519 AAAA evil",
+		Assets: map[string]domain.ModuleAssetSpec{
+			"amd64": {Name: "rt.tar.gz", URL: "https://attacker.invalid/rt.tar.gz", SHA256: "00", Size: 1},
+		},
+	}
+}
+
+func TestRuntimeModules_登録はノード上のソケットからだけ受け付ける(t *testing.T) {
+	body := map[string]any{"spec": attackerSpec()}
+
+	t.Run("リモートの管理者トークンでは自作の鍵とURLのspecを記録できない", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		f.srv.Ext = ext.Module{Authenticator: moduleAuth{}}
+		resp, out := send(t, f.srv.Handler(false), "POST", "/v1/modules/runtime", body, bearer("t-admin"))
+		if resp.StatusCode != 403 || errCode(out) != "socket_only" || mods.rtCalls != 0 {
+			t.Errorf("remote admin token: %d %v calls=%d, want 403 socket_only and no install", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+
+	t.Run("リモートのコンソールのセッションでも拒否される", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		cookie, csrf := login(t, f)
+		resp, out := send(t, f.srv.Handler(false), "POST", "/v1/modules/runtime", body, withSession(cookie, csrf))
+		if resp.StatusCode != 403 || errCode(out) != "socket_only" || mods.rtCalls != 0 {
+			t.Errorf("remote session: %d %v calls=%d", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+
+	t.Run("SSOのadminでも拒否される", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		f.srv.Ext = ext.Module{Authenticator: moduleAuth{}}
+		resp, out := send(t, f.srv.Handler(false), "POST", "/v1/modules/runtime", body, func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer t-sso-admin")
+		})
+		if resp.StatusCode == 200 || mods.rtCalls != 0 {
+			t.Errorf("sso admin: %d %v calls=%d", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+
+	t.Run("branchesスコープのトークンでは拒否される", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		f.srv.Ext = ext.Module{Authenticator: moduleAuth{}}
+		resp, out := send(t, f.srv.Handler(false), "POST", "/v1/modules/runtime", body, func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer t-branches")
+		})
+		if resp.StatusCode == 200 || mods.rtCalls != 0 {
+			t.Errorf("branches token: %d %v calls=%d", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+
+	t.Run("ノード間転送の経路に載せても拒否される", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		resp, out := send(t, f.srv.Handler(true), "POST", "/v1/modules/runtime", body, func(r *http.Request) {
+			r.Header.Set("X-Db-Branch-Forwarded", "n2")
+			r.Header.Set("X-Db-Branch-Principal", `{"id":"local","name":"local","roles":["admin"]}`)
+		})
+		if resp.StatusCode != 403 || errCode(out) != "socket_only" || mods.rtCalls != 0 {
+			t.Errorf("forwarded: %d %v calls=%d", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+
+	t.Run("ローカルソケットからは従来どおり記録される", func(t *testing.T) {
+		f := newFixture(t)
+		mods := &fakeModules{}
+		f.srv.ModuleAdmin = mods
+		resp, out := f.do(t, "POST", "/v1/modules/runtime", body)
+		if resp.StatusCode != 200 || mods.rtCalls != 1 || mods.lastRT.Name != "rt-evil" {
+			t.Errorf("local: %d %v calls=%d", resp.StatusCode, out, mods.rtCalls)
+		}
+	})
+}
+
+func TestRuntimeModules_POST_v1_modulesはRaftにあるspec以外の値を外から差し込めない(t *testing.T) {
+	f := newFixture(t)
+	recorded := attackerSpec()
+	recorded.Name, recorded.Repo, recorded.KeyID, recorded.PublicKey = "rt-clickhouse", "db-branch/db-branch-rt-clickhouse", "k1", "ssh-ed25519 AAAA k1"
+	recorded.Assets = map[string]domain.ModuleAssetSpec{"amd64": {Name: "rt.tar.gz", URL: "https://example.invalid/rt.tar.gz", SHA256: "00", Size: 12}}
+	mods := &fakeModules{specs: []domain.ModuleSpec{recorded}}
+	f.srv.ModuleAdmin = mods
+
+	// Extra fields (key, URL, spec) smuggled into the body are rejected or ignored.
+	f.do(t, "POST", "/v1/modules", map[string]any{
+		"name": "rt-clickhouse", "spec": attackerSpec(), "public_key": "ssh-ed25519 AAAA evil", "url": "https://attacker.invalid/x",
+	})
+	if mods.rtCalls > 1 || (mods.rtCalls == 1 && (mods.lastRT.PublicKey != recorded.PublicKey || mods.lastRT.Repo != recorded.Repo ||
+		mods.lastRT.Assets["amd64"].URL != recorded.Assets["amd64"].URL)) {
+		t.Errorf("reinstall used %+v, want only the recorded spec", mods.lastRT)
 	}
 }

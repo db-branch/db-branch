@@ -28,7 +28,7 @@ def Endpoint.isPublicExt : Endpoint → Bool
   | _ => false
 
 def Endpoint.isSocketOnly : Endpoint → Bool
-  | .authReset | .clusterToken | .backupRestore => true
+  | .authReset | .clusterToken | .backupRestore | .moduleRuntimeInstall => true
   | _ => false
 
 /-- Action name as registered in server.go routes() and ext.go (origin/main). -/

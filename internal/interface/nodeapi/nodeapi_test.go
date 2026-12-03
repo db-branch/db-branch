@@ -510,7 +510,7 @@ func TestProxy_ノード間API経由のsocketOnlyエンドポイントは拒否�
 	n, _ := ca.IssueNode(t.TempDir(), "node-b", nil)
 	proxy := nodeapi.NewClient(n.ClientTLS()).Proxy(a.api)
 
-	for _, path := range []string{"/v1/backups/restore", "/v1/auth/reset", "/v1/cluster/token", "/v1/backups/restore/"} {
+	for _, path := range []string{"/v1/backups/restore", "/v1/auth/reset", "/v1/cluster/token", "/v1/modules/runtime", "/v1/backups/restore/"} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set("X-Db-Branch-Forwarded", "node-b")
 		req.Header.Set("X-Db-Branch-Principal", `{"id":"local","name":"local","roles":["admin"]}`)

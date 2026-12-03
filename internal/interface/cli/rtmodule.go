@@ -245,6 +245,10 @@ func (a *App) runClusterRuntimeModuleInstall(ctx context.Context, c Client, node
 		if errors.As(err, &apiErr) && apiErr.Status == 409 {
 			return exitError(exitCodeConflict, err)
 		}
+		if errors.As(err, &apiErr) && apiErr.Code == "socket_only" {
+			return fmt.Errorf("cluster-wide runtime module install is only accepted on a node's local socket (the key is approved on the node): "+
+				"run `sudo db-branch module install github:%s/%s` on a cluster node, without --server", ref.Owner, ref.Repo)
+		}
 		return err
 	}
 	if a.output == "json" {
