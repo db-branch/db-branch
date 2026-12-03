@@ -255,7 +255,7 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 		}
 		target.name = res.Name
 		r = r.WithContext(context.WithValue(r.Context(), resourceKey{}, target))
-		if pending := s.pending(); len(pending) > 0 && !moduleExempt(action) && !forwardedIn && p.ID != LocalPrincipal.ID {
+		if pending := s.pending(); len(pending) > 0 && !moduleExempt(action) && !recoveryExempt(p, action) && !forwardedIn && p.ID != LocalPrincipal.ID {
 			writeError(w, http.StatusServiceUnavailable, "modules_pending",
 				"this node does not run every module the cluster requires yet ("+strings.Join(pending, ", ")+"); use another node or wait")
 			return
@@ -268,7 +268,10 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() && !failsOpen(action) {
+		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() && failsOpen(action) {
+			// Recorded where it can be; never refused for want of a trail.
+			_ = s.record(r, p, action, res, ext.OutcomeAttempt, 0)
+		} else if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() {
 			if s.auditModuleUnavailable() {
 				s.requests.add(action, ext.OutcomeFailed)
 				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
