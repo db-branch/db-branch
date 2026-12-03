@@ -286,8 +286,8 @@ func (s *Service) checkMariaDBLogin(ctx context.Context, b domain.Branch, user s
 		return fmt.Errorf("check the login plugin of %q on %s: %w", user, b.Name, err)
 	}
 	for _, p := range plugins {
-		if p != "mysql_native_password" {
-			return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("user %q on MariaDB branch %s uses the %s plugin, which ProxySQL cannot log in with (it supports mysql_native_password only); switch it with ALTER USER %s IDENTIFIED VIA mysql_native_password USING PASSWORD('...') on the base first", user, b.Name, p, user))
+		if p != "" && p != "mysql_native_password" {
+			return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("user %q on MariaDB branch %s uses the %s plugin, which ProxySQL cannot log in with (it supports mysql_native_password only); switch it with ALTER USER %s IDENTIFIED VIA mysql_native_password USING PASSWORD('...') on the base first (this replaces the account's other authentication methods)", user, b.Name, p, user))
 		}
 	}
 	return nil

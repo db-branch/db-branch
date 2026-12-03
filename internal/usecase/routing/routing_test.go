@@ -418,6 +418,7 @@ func TestAddUser_MariaDBのユーザーがnativeか未登録なら通し確認�
 	cases := map[string]*fakeAuth{
 		"native":  {plugins: []string{"mysql_native_password"}},
 		"unknown": {},
+		"empty":   {plugins: []string{""}},
 	}
 	for label, a := range cases {
 		s, st, _ := newService(t)
