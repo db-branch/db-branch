@@ -17,16 +17,11 @@ const pinned = "PGOPTIONS=-c search_path=pg_catalog,pg_temp"
 
 func Testメンテナンスのpsqlとvacuumdbは接続時に検索パスを固定する(t *testing.T) {
 	f := newFixture(t)
-	dump := filepath.Join(t.TempDir(), "d.sql")
-	if err := os.WriteFile(dump, []byte("SELECT 1;"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for name, run := range map[string]func() error{
 		"UpdateStats":        func() error { return f.srv.UpdateStats(ctx, f.spec) },
 		"CreateUser":         func() error { return f.srv.CreateUser(ctx, f.spec, "feature-x", "pw1") },
 		"DropUser":           func() error { return f.srv.DropUser(ctx, f.spec, "feature-x") },
 		"UpdateMissingStats": func() error { return f.srv.UpdateMissingStats(ctx, f.spec) },
-		"Load":               func() error { return f.srv.Load(ctx, f.spec, dump) },
 	} {
 		f.sys.calls = nil
 		if err := run(); err != nil {
@@ -44,6 +39,40 @@ func Testメンテナンスのpsqlとvacuumdbは接続時に検索パスを固�
 		}
 		if seen == 0 {
 			t.Errorf("%s: no client call seen: %q", name, f.sys.calls)
+		}
+	}
+}
+
+func TestLoadとExecはユーザーのSQL向けにsearch_pathをpg_catalogへ固定しない(t *testing.T) {
+	f := newFixture(t)
+	dump := filepath.Join(t.TempDir(), "d.sql")
+	if err := os.WriteFile(dump, []byte("CREATE TABLE customers (id int);"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func() error{
+		"Load": func() error { return f.srv.Load(ctx, f.spec, dump) },
+		"Exec": func() error { return f.srv.Exec(ctx, f.spec, "CREATE TABLE t (id int);") },
+	} {
+		f.sys.calls = nil
+		if err := run(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var psqlCalls []string
+		for _, c := range f.sys.calls {
+			if strings.Contains(c, " psql ") {
+				psqlCalls = append(psqlCalls, c)
+			}
+		}
+		if len(psqlCalls) < 2 {
+			t.Fatalf("%s: want user psql + RecordExtensions psql calls, got %q", name, f.sys.calls)
+		}
+		if strings.Contains(psqlCalls[0], "PGOPTIONS=") || strings.Contains(psqlCalls[0], "search_path=pg_catalog") {
+			t.Errorf("%s: first psql call must not pin search_path to pg_catalog: %q", name, psqlCalls[0])
+		}
+		for _, c := range psqlCalls[1:] {
+			if !strings.Contains(c, pinned+" ") {
+				t.Errorf("%s: follow-up maintenance call must pin search_path: %q", name, c)
+			}
 		}
 	}
 }
