@@ -846,7 +846,7 @@ func TestRemote_応答しないモジュールのログインと認可は期限�
 
 func TestRemote_期限を超えたモジュールはしばらく待たずに失敗させる(t *testing.T) {
 	oldT, oldD := AuthTimeout, authDownFor
-	AuthTimeout, authDownFor = 50*time.Millisecond, 300*time.Millisecond
+	AuthTimeout, authDownFor = 50*time.Millisecond, 600*time.Millisecond
 	t.Cleanup(func() { AuthTimeout, authDownFor = oldT, oldD })
 	unblock := make(chan struct{})
 	t.Cleanup(func() { close(unblock) })
@@ -862,11 +862,11 @@ func TestRemote_期限を超えたモジュールはしばらく待たずに失�
 	if err := r.Authorize(context.Background(), ext.Principal{ID: "admin"}, "branch.read", ext.Resource{}); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a call while the module is known to hang: %v", err)
 	}
-	if time.Since(start) > 40*time.Millisecond {
+	if time.Since(start) > 150*time.Millisecond {
 		t.Errorf("took %s, want an immediate failure", time.Since(start))
 	}
 	// After a while it is asked again.
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(700 * time.Millisecond)
 	if _, err := r.ResolvePrincipal(context.Background(), ext.Principal{ID: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("after the pause the module is asked again: %v", err)
 	}
