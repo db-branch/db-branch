@@ -1346,3 +1346,36 @@ func TestStore_ModuleDataStampとUsersStampが変更とレプリケーション�
 		t.Fatalf("follower UsersStamp = %q, want %q", fStamp, u3)
 	}
 }
+
+func TestCaughtUp_リーダーは自分のログを適用し終えたら真でフォロワーは追いついたら真(t *testing.T) {
+	c := newCluster(t, 3)
+	l := c.leader(t)
+	if err := l.PutModule(ctx, domain.ModuleSpec{Name: "auth", Version: "1", Wanted: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return l.CaughtUp(ctx) })
+	for _, s := range c.stores {
+		s := s
+		eventually(t, func() bool { return s.CaughtUp(ctx) })
+		if mods, _ := s.ListModules(ctx); len(mods) != 1 {
+			t.Errorf("a store that reports it has caught up lacks the record: %+v", mods)
+		}
+	}
+}
+
+func TestCaughtUp_リーダーに会えていないノードは偽(t *testing.T) {
+	c := newCluster(t, 3)
+	l := c.leader(t)
+	eventually(t, func() bool { return l.CaughtUp(ctx) })
+	var f *raftstore.Store
+	for _, s := range c.stores {
+		if s != l {
+			f = s
+		}
+	}
+	for _, tr := range c.trans {
+		tr.DisconnectAll()
+	}
+	// Without the leader's heartbeats, the node cannot know it is up to date.
+	eventually(t, func() bool { return !f.CaughtUp(ctx) })
+}

@@ -46,6 +46,10 @@ type UsageChecker interface {
 	InUse(ctx context.Context, engine domain.Engine) (bases []string, branches []string, err error)
 }
 
+// ErrNotCaughtUp: this node has not caught up with the cluster's log yet, so its
+// copy of the module record cannot be trusted.
+var ErrNotCaughtUp = errors.New("this node has not caught up with the cluster yet")
+
 // Service records wanted modules and applies them to this node.
 type Service struct {
 	Store       domain.ModuleStore
@@ -62,6 +66,12 @@ type Service struct {
 	// Busy reports that an update rollout is running: Sync then leaves the
 	// packages to it, so apt and dpkg are not used by both. Optional.
 	Busy func(ctx context.Context) bool
+	// Ready reports that this node's copy of the cluster record has caught up
+	// with the log. Until then the record may be older than the cluster's
+	// decision (a node that has just started), and acting on it would install
+	// or remove a package, which restarts the agent before it can catch up.
+	// Sync waits and Adopt writes nothing. Optional: nil means always ready.
+	Ready func(ctx context.Context) bool
 	// Nodes lists the cluster's nodes, for features that wait until every node
 	// speaks a protocol (runtime modules). Nil: a single node.
 	Nodes func(ctx context.Context) ([]domain.Node, error)
@@ -401,6 +411,9 @@ func (s *Service) List(ctx context.Context) ([]domain.ModuleSpec, error) {
 // Adopt records module packages installed on this node by hand (before the
 // cluster managed modules) as wanted, unless the cluster already decided.
 func (s *Service) Adopt(ctx context.Context) error {
+	if s.Ready != nil && !s.Ready(ctx) {
+		return ErrNotCaughtUp
+	}
 	installed, err := s.Packages.Installed(ctx, prefix)
 	if err != nil {
 		return err
@@ -464,6 +477,9 @@ func (s *Service) SyncReport(ctx context.Context) (SyncResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Busy != nil && s.Busy(ctx) {
+		return SyncResult{Skipped: true}, nil
+	}
+	if s.Ready != nil && !s.Ready(ctx) {
 		return SyncResult{Skipped: true}, nil
 	}
 	list, err := s.Store.ListModules(ctx)
