@@ -98,3 +98,17 @@ func TestBranch_プロキシ経由の接続先を示す(t *testing.T) {
 		t.Errorf("legacy: %d", resp.StatusCode)
 	}
 }
+
+func TestBranch_MariaDBのブランチもMySQLのプロキシポートで振り分ける(t *testing.T) {
+	f := newFixture(t)
+	f.srv.ProxyPorts = map[domain.Engine]int{domain.MySQL: 6033, domain.Postgres: 6133}
+	f.branches.branches["maria-x"] = domain.Branch{Name: name("maria-x"), Runtime: domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, Status: domain.BranchReady, Port: 40020, User: "maria-x", Password: "pw"}
+	_, body := f.do(t, "GET", "/v1/branches/maria-x", nil)
+	if p, _ := body["proxy"].(map[string]any); p == nil || p["port"] != 6033.0 || p["user"] != "maria-x" {
+		t.Errorf("proxy = %v", body["proxy"])
+	}
+	resp, body := f.do(t, "GET", "/v1/branches/maria-x/dsn?via=proxy", nil)
+	if dsn, _ := body["dsn"].(string); resp.StatusCode != 200 || !strings.Contains(dsn, "@192.0.2.10:6033/") {
+		t.Errorf("dsn = %d %v", resp.StatusCode, body)
+	}
+}

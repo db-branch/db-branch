@@ -396,3 +396,21 @@ func (s *Service) Adopt(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// RouteUserPlugins names the login plugins user has on branch b's server,
+// when its engine can say (none otherwise). The branch must be on this node.
+func (s *Service) RouteUserPlugins(ctx context.Context, b domain.Branch, user string) ([]string, error) {
+	srv, err := s.server(b.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := srv.(domain.LoginPluginReader)
+	if !ok {
+		return nil, nil
+	}
+	spec, err := s.branchSpec(ctx, b, s.branchDataset(b.Name), false, false)
+	if err != nil {
+		return nil, err
+	}
+	return r.LoginPlugins(ctx, spec, user)
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionFrom, hostPort, proxyWays, snippets } from "./connect";
+import { connectionFrom, hostPort, proxyWays, snippets, supportsProxy } from "./connect";
 
 const mysql = connectionFrom("mysql://feature-x:p%40ss@192.0.2.10:40001/");
 const pg = connectionFrom("postgres://feature-x:s3cret@192.0.2.11:40002/postgres");
@@ -40,6 +40,9 @@ describe("proxyWays", () => {
     const w = proxyWays(p, "feature-x", "mysql");
     expect(w.command).toBe("mysql -h proxy -P 6033 -u app.feature-x -p");
     expect(w.comment).toBe("/*db_branch='feature-x'*/");
+    expect(proxyWays(p, "feature-x", "mariadb").command).toBe("mariadb -h proxy -P 6033 -u app.feature-x -p");
+    expect(supportsProxy("mariadb")).toBe(true);
+    expect(snippets(connectionFrom("mariadb://m:p@192.0.2.10:40003/"), false).command.copy).toBe("mariadb -h 192.0.2.10 -P 40003 -u m -p");
     expect(proxyWays(p, "feature-x", "postgres").command).toBe("psql -h proxy -p 6033 -U app.feature-x");
   });
 });

@@ -91,6 +91,8 @@ func proxyRouting(a *App, cl *clusterRuntime, node, host string, router ext.Rout
 	rt := &routing.Service{
 		Store: svc.Store, Users: users, Node: node, Host: host,
 		Admin: routerAdmin{router},
+		// MariaDB route users must log in by a plugin ProxySQL speaks.
+		Auth: svc,
 	}
 	if cl != nil {
 		rt.Nodes = cl.store
