@@ -175,6 +175,7 @@ Team and Business are not on sale yet and have no price. If you are interested, 
 - Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Commits need a DCO sign-off (`git commit -s`).
 - Security issues: see [SECURITY.md](SECURITY.md). Please use private vulnerability reporting, not public issues.
 - Support: see [SUPPORT.md](SUPPORT.md). No support is promised; Issues are read when possible.
+- X: [@db_branch1](https://x.com/db_branch1)
 - Sponsor: if db-branch is useful to you, you can support its development on [GitHub Sponsors](https://github.com/sponsors/MaSuCcHI). It is optional and does not buy support or paid modules.
 - Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -189,5 +190,7 @@ db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブ�
 APT 公開鍵の指紋（`3F404C4E5D49FA653F8385692C6E89E341D4D7A5`）は `gpg --show-keys` で照合でき、[GitHub Releases](https://github.com/db-branch/db-branch/releases) に添付される `.deb` と `SHA256SUMS`（`sha256sum -c`）の検証、またはソースからのビルド（`make build` / `make deb-oss`）も利用できます。手順は [Install](#install) を参照してください。
 
 Mac / Windows では、Multipass のコマンド1つで試せます: <https://db-branch.com/ja/docs/getting-started/#multipass-ですぐ試す>。日本語のサイトは <https://db-branch.com/ja/>、設計ドキュメントは [docs/](docs/) にあります（日本語）。
+
+X: [@db_branch1](https://x.com/db_branch1)
 
 開発を支援する場合は、[GitHub Sponsors](https://github.com/sponsors/MaSuCcHI) から行えます（任意です。サポートや有償モジュールの提供は伴いません）。
