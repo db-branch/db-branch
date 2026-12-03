@@ -30,10 +30,11 @@ type RuntimeModuleInstaller interface {
 }
 
 // moduleExempt actions work while modules are pending, so a node can be
-// inspected and its modules fixed.
+// inspected and its modules fixed: the screens to repair a licence, the
+// modules and the users (core's own, which are not a module's).
 func moduleExempt(action string) bool {
 	switch {
-	case strings.HasPrefix(action, "auth."), strings.HasPrefix(action, "module."), strings.HasPrefix(action, "setting."), strings.HasPrefix(action, "license."):
+	case strings.HasPrefix(action, "auth."), strings.HasPrefix(action, "module."), strings.HasPrefix(action, "setting."), strings.HasPrefix(action, "license."), strings.HasPrefix(action, "user."):
 		return true
 	}
 	switch action {

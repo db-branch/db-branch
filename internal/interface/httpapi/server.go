@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -132,6 +133,9 @@ type ClusterExtensionStore interface {
 
 // Server holds the API's dependencies.
 type Server struct {
+	// moduleDownLogged is when a module's failure to answer was last logged.
+	moduleDownLogged atomic.Int64
+
 	// branchAudiences remembers who sees each branch (name -> Audience) from
 	// its last event, to address the event that tells it was deleted or made
 	// private. branchSeed fills it from the branch list on the first stream.
@@ -514,7 +518,7 @@ func (s *Server) resolvePrincipal(ctx context.Context, p ext.Principal) (ext.Pri
 	if s.Ext.PrincipalResolver == nil {
 		return p, nil
 	}
-	return s.Ext.PrincipalResolver.ResolvePrincipal(ctx, p)
+	return s.resolveWithModules(ctx, p)
 }
 
 func (s *Server) requireSession(next http.Handler) http.Handler {

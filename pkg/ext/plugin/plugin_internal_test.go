@@ -798,3 +798,45 @@ func TestRemote_呼び出し期限を過ぎたStartとConfigureは即座にタ�
 		t.Errorf("Configure err = %v, want DeadlineExceeded", err)
 	}
 }
+
+// hungAuth never answers, like a module whose process is stuck.
+type hungAuth struct{ unblock chan struct{} }
+
+func (h hungAuth) Authenticate(context.Context, ext.Credentials) (ext.Principal, error) {
+	<-h.unblock
+	return ext.Principal{}, nil
+}
+func (h hungAuth) Authorize(context.Context, ext.Principal, string, ext.Resource) error {
+	<-h.unblock
+	return nil
+}
+func (h hungAuth) ResolvePrincipal(context.Context, ext.Principal) (ext.Principal, error) {
+	<-h.unblock
+	return ext.Principal{}, nil
+}
+
+func TestRemote_応答しないモジュールのログインと認可は期限で打ち切られる(t *testing.T) {
+	old := authTimeout
+	authTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { authTimeout = old })
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+	h := hungAuth{unblock}
+	r := remoteFor(t, ext.Module{Name: "hung", Authenticator: h, Authorizer: h, PrincipalResolver: h})
+
+	// A caller with no deadline of its own (a request that never ends) is not
+	// left waiting for ever: sign-in and every request pass through these.
+	start := time.Now()
+	if _, err := r.Authenticate(context.Background(), ext.Credentials{Username: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Authenticate err = %v, want DeadlineExceeded", err)
+	}
+	if err := r.Authorize(context.Background(), ext.Principal{ID: "admin"}, "branch.read", ext.Resource{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Authorize err = %v, want DeadlineExceeded", err)
+	}
+	if _, err := r.ResolvePrincipal(context.Background(), ext.Principal{ID: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("ResolvePrincipal err = %v, want DeadlineExceeded", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("took %s", time.Since(start))
+	}
+}

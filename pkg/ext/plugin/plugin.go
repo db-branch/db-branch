@@ -53,7 +53,15 @@ var (
 	// ControlTimeout limits module lifecycle RPCs (Info, Start, Configure) when
 	// the caller passes a context without a deadline.
 	ControlTimeout = 10 * time.Second
+	// AuthTimeout limits the calls every sign-in and request goes through
+	// (Authenticate, ResolvePrincipal, Authorize) when the caller passes a
+	// context without a deadline: a module that hangs must not hang the
+	// console with it.
+	AuthTimeout = 10 * time.Second
 )
+
+// authTimeout is AuthTimeout; tests shorten it.
+var authTimeout = AuthTimeout
 
 // HostStreamMask identifies which brokered host services in StartArgs a
 // module binary knows how to dial. Older modules (built before this field
@@ -969,6 +977,8 @@ func (r *Remote) Info() (Info, error) {
 }
 
 func (r *Remote) Authenticate(ctx context.Context, c ext.Credentials) (ext.Principal, error) {
+	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
+	defer cancel()
 	var out AuthenticateReply
 	if err := r.call(ctx, "Plugin.Authenticate", c, &out); err != nil {
 		return ext.Principal{}, err
@@ -989,6 +999,8 @@ func (r passwordRemote) ChangePassword(ctx context.Context, p ext.Principal, cur
 
 // ResolvePrincipal implements ext.PrincipalResolver over RPC.
 func (r *Remote) ResolvePrincipal(ctx context.Context, p ext.Principal) (ext.Principal, error) {
+	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
+	defer cancel()
 	var out AuthenticateReply
 	if err := r.call(ctx, "Plugin.ResolvePrincipal", p, &out); err != nil {
 		return ext.Principal{}, err
@@ -1058,6 +1070,8 @@ func (r fullPolicyRemote) SharesBranches(ctx context.Context, p ext.Principal, o
 }
 
 func (r *Remote) Authorize(ctx context.Context, p ext.Principal, action string, res ext.Resource) error {
+	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
+	defer cancel()
 	var out RPCError
 	if err := r.call(ctx, "Plugin.Authorize", AuthorizeArgs{Principal: p, Action: action, Resource: res}, &out); err != nil {
 		return err

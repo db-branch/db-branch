@@ -126,7 +126,7 @@ func (s *Server) pending() []string {
 func (s *Server) authorizer() ext.Authorizer {
 	all := ext.AllOf{ext.AllowAuthenticated{}, token.Scoped{}, ownership{s}}
 	if s.Ext.Authorizer != nil {
-		all = append(all, legacyActionAuthorizer{s.Ext.Authorizer})
+		all = append(all, legacyActionAuthorizer{recoveringAuthorizer{s.Ext.Authorizer, s}})
 	}
 	return all
 }
@@ -162,7 +162,7 @@ func (a legacyActionAuthorizer) Authorize(ctx context.Context, p ext.Principal, 
 func (s *Server) authenticator() ext.Authenticator {
 	var chain ext.Chain
 	if s.Ext.Authenticator != nil {
-		chain = append(chain, s.Ext.Authenticator)
+		chain = append(chain, recoveringAuthenticator{s.Ext.Authenticator, s})
 	}
 	if s.TokenAuth != nil {
 		chain = append(chain, s.TokenAuth)
@@ -268,7 +268,7 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() {
+		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() && !failsOpen(action) {
 			if s.auditModuleUnavailable() {
 				s.requests.add(action, ext.OutcomeFailed)
 				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
@@ -371,6 +371,12 @@ func (s *Server) auditModuleUnavailable() bool {
 	}
 	return false
 }
+
+// failsOpen: changes that are never refused for want of an audit trail, because
+// the audit log can itself be closed by the licence they repair (the audit
+// module does not record under an invalid licence). They are still recorded
+// where a sink works, and always in the agent's log.
+func failsOpen(action string) bool { return action == "license.write" }
 
 func (s *Server) auditFailClosed() bool { return s.AuditFailClosed != nil && s.AuditFailClosed() }
 
