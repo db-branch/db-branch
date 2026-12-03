@@ -27,7 +27,12 @@ func TestIntegration_MariaDBのブランチのログインはmysqlスキーマ�
 		t.Skip("DB_BRANCH_TEST_MARIADB_DIR is not set")
 	}
 	ctx := context.Background()
-	root := t.TempDir()
+	// A short path: a unix socket path is limited to about 100 bytes, and t.TempDir() carries the test name.
+	root, err := os.MkdirTemp("", "mg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	srvSpec := domain.Server{
 		ID:      "mariagrant",
 		Runtime: domain.RuntimeRef{Engine: domain.MariaDB, Version: filepath.Base(rt)},
