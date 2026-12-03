@@ -4,3 +4,9 @@ package postgres
 var SplitScript = splitScript
 
 type ScriptPart = scriptPart
+
+const (
+	OwnSQL                 = ownSQL
+	InstalledExtensionsSQL = installedExtensionsSQL
+	ExtensionVersionsSQL   = extensionVersionsSQL
+)

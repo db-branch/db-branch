@@ -18,37 +18,39 @@ const OwnerRole = "db_branch_owner"
 
 // ownSQL hands the user objects of the current database to OwnerRole (the
 // objects it owns already are left alone, so a second run does almost
-// nothing). It runs as the local superuser. An object that cannot change
+// nothing). It runs as the local superuser, so it fixes search_path itself
+// and names every catalog object and function with its schema. An object that cannot change
 // hands (say, one an extension owns) is reported and skipped.
-const ownSQL = `DO $$
+const ownSQL = `SET search_path = pg_catalog, pg_temp;
+DO $$
 DECLARE
   r record;
   o text := 'db_branch_owner';
-  oid_o oid := (SELECT oid FROM pg_roles WHERE rolname = 'db_branch_owner');
+  oid_o oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'db_branch_owner');
 BEGIN
-  IF (SELECT datdba FROM pg_database WHERE datname = current_database()) <> oid_o THEN
-    EXECUTE format('ALTER DATABASE %I OWNER TO %I', current_database(), o);
+  IF (SELECT datdba FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()) <> oid_o THEN
+    EXECUTE pg_catalog.format('ALTER DATABASE %I OWNER TO %I', pg_catalog.current_database(), o);
   END IF;
   FOR r IN
-    SELECT n.nspname FROM pg_namespace n
+    SELECT n.nspname FROM pg_catalog.pg_namespace n
     WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND n.nspowner <> oid_o
-      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
   LOOP
     BEGIN
-      EXECUTE format('ALTER SCHEMA %I OWNER TO %I', r.nspname, o);
+      EXECUTE pg_catalog.format('ALTER SCHEMA %I OWNER TO %I', r.nspname, o);
     EXCEPTION WHEN others THEN RAISE NOTICE 'schema %: %', r.nspname, SQLERRM;
     END;
   END LOOP;
   FOR r IN
     SELECT n.nspname, c.relname, c.relkind
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.relowner <> oid_o
       AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f', 'c')
-      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
-      AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('a', 'i')))
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+      AND NOT (c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('a', 'i')))
   LOOP
     BEGIN
-      EXECUTE format('ALTER %s %I.%I OWNER TO %I',
+      EXECUTE pg_catalog.format('ALTER %s %I.%I OWNER TO %I',
         CASE r.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE'
                        WHEN 'f' THEN 'FOREIGN TABLE' WHEN 'c' THEN 'TYPE' ELSE 'TABLE' END,
         r.nspname, r.relname, o);
@@ -57,24 +59,24 @@ BEGIN
   END LOOP;
   FOR r IN
     SELECT p.oid::regprocedure::text AS sig
-    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND p.proowner <> oid_o
-      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
   LOOP
     BEGIN
-      EXECUTE format('ALTER ROUTINE %s OWNER TO %I', r.sig, o);
+      EXECUTE pg_catalog.format('ALTER ROUTINE %s OWNER TO %I', r.sig, o);
     EXCEPTION WHEN others THEN RAISE NOTICE '%: %', r.sig, SQLERRM;
     END;
   END LOOP;
   FOR r IN
     SELECT t.oid::regtype::text AS typ, t.typtype
-    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND t.typowner <> oid_o
       AND t.typtype IN ('e', 'd', 'r', 'm')
-      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
   LOOP
     BEGIN
-      EXECUTE format('ALTER %s %s OWNER TO %I', CASE r.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, r.typ, o);
+      EXECUTE pg_catalog.format('ALTER %s %s OWNER TO %I', CASE r.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, r.typ, o);
     EXCEPTION WHEN others THEN RAISE NOTICE '%: %', r.typ, SQLERRM;
     END;
   END LOOP;
@@ -84,7 +86,7 @@ $$;`
 // databases lists the connectable non-template databases of the instance.
 func (p *Server) databases(ctx context.Context, s domain.Server) ([]string, error) {
 	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
-		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")
+		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate")
 	out, err := p.Run.Run(ctx, name, args...)
 	if err != nil {
 		return nil, err

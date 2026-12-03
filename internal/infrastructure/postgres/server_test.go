@@ -368,7 +368,7 @@ func TestExecとCreateUser_ソケットからスーパーユーザーとして�
 		t.Errorf("a superuser login is made: %s", sql)
 	}
 	// The objects in the databases go to the owner role.
-	if !f.sys.called("-c SELECT datname FROM pg_database") {
+	if !f.sys.called("-c SELECT datname FROM pg_catalog.pg_database") {
 		t.Errorf("databases are not listed: %q", f.sys.calls)
 	}
 }

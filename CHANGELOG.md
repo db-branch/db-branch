@@ -35,6 +35,10 @@ All notable changes to this project are documented here. The format follows [Kee
   - **Active LTS series & cryptographic verification**: supports non-EOL MariaDB LTS series (`10.11`, `11.4`, `11.8`, `12.3`) on `x86_64` (`amd64`, rejecting `arm64` with `unsupported_arch`), bundling one verified entry per series in `runtimes.json` for air-gap installs (`10.11.20`, `11.4.14`, `11.8.10`, `12.3.4`) and resolving arbitrary GA patch versions via `downloads.mariadb.org/rest-api/mariadb` + `archive.mariadb.org` detached `.asc` verification against the pinned MariaDB Signing Key (`177F4010FE56CA3336300305F1656F24C74CD1D8`).
   - **Bases, branches, sample data, upgrades, CLI, and Console**: supports empty/dump/external-dump/sample bases (`max_recursive_iterations`), branch create/reset/refresh/connect/SQL runner/in-series and cross-LTS upgrades (`mariadb-upgrade`), and explicit rejection for binary-log history recording and branch merge.
 
+### Security
+
+- Hardened the maintenance connections to PostgreSQL: the queries the node runs at startup, after changes and when listing extensions no longer depend on the `search_path` (or other session settings) configured in a database. They fix these settings at connect time and name catalog objects with their schema.
+
 ## [0.4.5] - 2026-12-02
 
 Adds arbitrary minor-version runtime resolution from verified upstream catalogs, pre-install ELF compatibility checks, cluster-wide ProxySQL monitoring, point-in-time history restore in the CLI and console, GA audit/auth enhancements, and release checksum/build-from-source documentation.

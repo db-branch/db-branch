@@ -112,7 +112,7 @@ func TestExecAs_失敗はデータベース名を付けて返す(t *testing.T) {
 
 func TestCreateUser_データベースごとに持ち主を渡す(t *testing.T) {
 	f := newFixture(t)
-	f.sys.outputs = map[string]string{"SELECT datname FROM pg_database": "postgres\nshop\n\n"}
+	f.sys.outputs = map[string]string{"SELECT datname FROM pg_catalog.pg_database": "postgres\nshop\n\n"}
 	if err := f.srv.CreateUser(ctx, f.spec, "feature-x", "pw1"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestCreateUser_失敗は返す(t *testing.T) {
 		}
 	}
 	f := newFixture(t)
-	f.sys.outputs = map[string]string{"SELECT datname FROM pg_database": "shop\n"}
+	f.sys.outputs = map[string]string{"SELECT datname FROM pg_catalog.pg_database": "shop\n"}
 	f.sys.failOn = "-d shop"
 	if err := f.srv.CreateUser(ctx, f.spec, "feature-x", "pw1"); err == nil || !strings.Contains(err.Error(), "database shop") {
 		t.Errorf("per database: %v", err)
@@ -148,7 +148,7 @@ func TestCreateUser_失敗は返す(t *testing.T) {
 
 func TestUpdateStats_持ち主のロールを作りオブジェクトを渡してからVACUUMする(t *testing.T) {
 	f := newFixture(t)
-	f.sys.outputs = map[string]string{"SELECT datname FROM pg_database": "postgres\n"}
+	f.sys.outputs = map[string]string{"SELECT datname FROM pg_catalog.pg_database": "postgres\n"}
 	if err := f.srv.UpdateStats(ctx, f.spec); err != nil {
 		t.Fatal(err)
 	}

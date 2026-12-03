@@ -101,7 +101,7 @@ func (p *Server) CheckUpgrade(ctx context.Context, s domain.Server, to domain.Ru
 }
 
 func (p *Server) checkExtensionsInDB(ctx context.Context, s domain.Server, db string, to domain.RuntimeRef, seen map[string]bool) []domain.Finding {
-	out, err := p.psqlQuery(ctx, s, db, "SELECT extname, extversion FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname")
+	out, err := p.psqlQuery(ctx, s, db, extensionVersionsSQL)
 	if err != nil || out == "" {
 		return nil
 	}
@@ -188,6 +188,9 @@ func (p *Server) checkMajorUpgrade(ctx context.Context, s domain.Server, to doma
 	return plan, nil
 }
 
+// extensionVersionsSQL lists the extensions of the current database.
+const extensionVersionsSQL = "SELECT extname, extversion FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql' ORDER BY extname"
+
 func (p *Server) psqlQuery(ctx context.Context, s domain.Server, db, sql string) (string, error) {
 	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", db,
 		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql)
@@ -215,7 +218,7 @@ func (p *Server) readChecksums(ctx context.Context, s domain.Server) (bool, erro
 
 func (p *Server) readClusterMeta(ctx context.Context, s domain.Server) (domain.PGClusterMeta, error) {
 	meta := domain.PGClusterMeta{Encoding: "UTF8", LCCollate: "C.UTF-8", LCCtype: "C.UTF-8", LocaleProvider: "c"}
-	out, err := p.psqlQuery(ctx, s, "postgres", "SELECT pg_encoding_to_char(encoding), datcollate, datctype FROM pg_database WHERE datname = 'template0'")
+	out, err := p.psqlQuery(ctx, s, "postgres", "SELECT pg_catalog.pg_encoding_to_char(encoding), datcollate, datctype FROM pg_catalog.pg_database WHERE datname = 'template0'")
 	if err != nil {
 		return meta, err
 	}
@@ -231,9 +234,9 @@ func (p *Server) readClusterMeta(ctx context.Context, s domain.Server) (domain.P
 		}
 	}
 	// PG 17+ stores ICU/builtin locale in pg_database.datlocale; PG 15-16 used daticulocale.
-	provOut, err := p.psqlQuery(ctx, s, "postgres", "SELECT datlocprovider, COALESCE(datlocale, '') FROM pg_database WHERE datname = 'template0'")
+	provOut, err := p.psqlQuery(ctx, s, "postgres", "SELECT datlocprovider, COALESCE(datlocale, '') FROM pg_catalog.pg_database WHERE datname = 'template0'")
 	if err != nil {
-		provOut, err = p.psqlQuery(ctx, s, "postgres", "SELECT datlocprovider, COALESCE(daticulocale, '') FROM pg_database WHERE datname = 'template0'")
+		provOut, err = p.psqlQuery(ctx, s, "postgres", "SELECT datlocprovider, COALESCE(daticulocale, '') FROM pg_catalog.pg_database WHERE datname = 'template0'")
 	}
 	if err == nil {
 		if fields := strings.Split(provOut, "|"); len(fields) == 2 {
@@ -247,14 +250,14 @@ func (p *Server) readClusterMeta(ctx context.Context, s domain.Server) (domain.P
 }
 
 func (p *Server) inspectCluster(ctx context.Context, s domain.Server, to domain.RuntimeRef) (totalBytes, relations, largeObjects int64, extFindings []domain.Finding, replCount int64) {
-	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT COALESCE(SUM(pg_database_size(oid)), 0) FROM pg_database"); err == nil {
+	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT COALESCE(pg_catalog.sum(pg_catalog.pg_database_size(oid)), 0) FROM pg_catalog.pg_database"); err == nil {
 		totalBytes, _ = strconv.ParseInt(out, 10, 64)
 	}
-	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT COUNT(*) FROM pg_replication_slots WHERE slot_type = 'logical'"); err == nil {
+	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT pg_catalog.count(*) FROM pg_catalog.pg_replication_slots WHERE slot_type = 'logical'"); err == nil {
 		n, _ := strconv.ParseInt(out, 10, 64)
 		replCount += n
 	}
-	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT COUNT(*) FROM pg_subscription"); err == nil {
+	if out, err := p.psqlQuery(ctx, s, "postgres", "SELECT pg_catalog.count(*) FROM pg_catalog.pg_subscription"); err == nil {
 		n, _ := strconv.ParseInt(out, 10, 64)
 		replCount += n
 	}
@@ -264,11 +267,11 @@ func (p *Server) inspectCluster(ctx context.Context, s domain.Server, to domain.
 	}
 	extSeen := map[string]bool{}
 	for _, db := range dbs {
-		if out, err := p.psqlQuery(ctx, s, db, "SELECT COUNT(*) FROM pg_class"); err == nil {
+		if out, err := p.psqlQuery(ctx, s, db, "SELECT pg_catalog.count(*) FROM pg_catalog.pg_class"); err == nil {
 			n, _ := strconv.ParseInt(out, 10, 64)
 			relations += n
 		}
-		if out, err := p.psqlQuery(ctx, s, db, "SELECT COUNT(*) FROM pg_largeobject_metadata"); err == nil {
+		if out, err := p.psqlQuery(ctx, s, db, "SELECT pg_catalog.count(*) FROM pg_catalog.pg_largeobject_metadata"); err == nil {
 			n, _ := strconv.ParseInt(out, 10, 64)
 			largeObjects += n
 		}
