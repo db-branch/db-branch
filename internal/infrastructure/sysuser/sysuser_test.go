@@ -429,3 +429,50 @@ func absentRuntimeUser(t *testing.T) string {
 	t.Fatal("could not find an absent runtime username")
 	return ""
 }
+
+func TestEnsureSystemUser_モジュールごとのdb_branch_mod_名前を作成でき_他の名前は拒否する(t *testing.T) {
+	const modUser = "db-branch-mod-audit"
+	var userCreated, groupCreated bool
+	runner := &fakeRunner{onRun: func(name string, _ ...string) ([]byte, error) {
+		switch name {
+		case "groupadd":
+			groupCreated = true
+		case "useradd":
+			userCreated = true
+		}
+		return nil, nil
+	}}
+	u := &sysuser.Users{
+		Run: runner,
+		Lookup: func(name string) (*user.User, error) {
+			if userCreated && name == modUser {
+				return &user.User{Username: name, Uid: "983", Gid: "983", HomeDir: "/nonexistent"}, nil
+			}
+			return nil, user.UnknownUserError(name)
+		},
+		LookupGroup: func(name string) (*user.Group, error) {
+			if groupCreated && name == modUser {
+				return &user.Group{Name: name, Gid: "983"}, nil
+			}
+			return nil, user.UnknownGroupError(name)
+		},
+	}
+
+	created, uid, gid, err := u.EnsureSystemUser(context.Background(), modUser)
+	if err != nil || !created || uid != 983 || gid != 983 {
+		t.Fatalf("EnsureSystemUser(%s) = %v %d %d %v", modUser, created, uid, gid, err)
+	}
+	if domain.ModuleUserPrefix != "db-branch-mod-" {
+		t.Errorf("ModuleUserPrefix = %q", domain.ModuleUserPrefix)
+	}
+
+	n := len(runner.calls)
+	for _, name := range []string{"db-branch", "db-branch-admin", "db-branch-mod", "db-branch-mod-", "db-branch-mod-Audit", "db-branch-mod-a_b", "db-branch-mod-audit ", "db-branch-mod-this-name-is-far-too-long", "root"} {
+		if _, _, _, err := u.EnsureSystemUser(context.Background(), name); err == nil {
+			t.Errorf("EnsureSystemUser(%q) accepted", name)
+		}
+	}
+	if len(runner.calls) != n {
+		t.Errorf("a rejected name ran %v", runner.calls[n:])
+	}
+}

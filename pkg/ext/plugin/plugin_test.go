@@ -31,7 +31,8 @@ func TestMain(m *testing.M) {
 			Settings: []ext.Setting{{Key: "k", Type: "string"}}, Configurable: noConfig{},
 			Handler: hello{}, Pages: []ext.Page{{Path: "/ui/", Title: "Test"}}, Starter: &keeper{}, RequiresLicense: true,
 			PublicPaths: []string{"/sso/"}, LoginMethods: []ext.LoginMethod{{Label: "SSO", Path: "/sso/start"}},
-			BranchPolicy: twoMax{}, PrincipalResolver: tokens{}})
+			BranchPolicy: twoMax{}, PrincipalResolver: tokens{},
+			Privilege: ext.Privilege(os.Getenv("DBB_TEST_MODULE_PRIVILEGE"))})
 		return
 	}
 	os.Exit(m.Run())
@@ -95,6 +96,20 @@ func (hello) Serve(_ context.Context, r ext.Request) (ext.Response, error) {
 	switch r.Path {
 	case "/env":
 		return ext.Response{Status: 200, Body: []byte(os.Getenv(r.RawQuery))}, nil
+	case "/id":
+		groups, _ := os.Getgroups()
+		return ext.Response{Status: 200, Body: []byte(fmt.Sprintf("%d %d %v", os.Getuid(), os.Getgid(), groups))}, nil
+	case "/read":
+		b, err := os.ReadFile(r.RawQuery)
+		if err != nil {
+			return ext.Response{Status: 403, Body: []byte(err.Error())}, nil
+		}
+		return ext.Response{Status: 200, Body: b}, nil
+	case "/write":
+		if err := os.WriteFile(r.RawQuery, []byte("planted"), 0o600); err != nil {
+			return ext.Response{Status: 403, Body: []byte(err.Error())}, nil
+		}
+		return ext.Response{Status: 200}, nil
 	case "/cwd":
 		wd, err := os.Getwd()
 		if err != nil {

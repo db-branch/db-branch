@@ -280,7 +280,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	if cl != nil {
 		problems.onChange = cl.beatNow
 	}
-	mods, err := plugin.Load(ModulesDir, log)
+	mods, err := plugin.LoadAs(ModulesDir, log, moduleServiceCredential(log))
 	if err != nil {
 		log.Error("loading modules", "err", err)
 		recordLoadErrors(problems, err)
