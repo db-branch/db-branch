@@ -229,7 +229,11 @@ type BranchOwner struct {
 // RuntimeModules; mixed-cluster gating blocks external runtime module
 // cluster operations until every node speaks 35
 // (domain.ProtocolRuntimeModuleCluster).
-const Protocol = domain.ProtocolRuntimeModuleCluster
+//
+// 36: MariaDB runtimes, bases, and branches: older nodes (0.4.5 and earlier)
+// reject "mariadb" in RuntimeRef.UnmarshalText, so any Raft command or
+// artifact carrying MariaDB waits for protocol 36 (domain.ProtocolMariaDB).
+const Protocol = domain.ProtocolMariaDB
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -274,6 +278,9 @@ var opProtocol = map[string]int{
 // ProtocolBranchMerge when they carry the merging status, and
 // ProtocolBranchFork when they carry a forked branch or the forking status.
 func (c Command) Needs() int {
+	if isMariaDBCommand(c) {
+		return domain.ProtocolMariaDB
+	}
 	if c.Op == "put_module" && c.Module != nil && c.Module.IsRuntime() {
 		if c.Module.IsClusterSyncedRuntime() {
 			return domain.ProtocolRuntimeModuleCluster
@@ -306,6 +313,32 @@ func (c Command) Needs() int {
 		return domain.ProtocolPHCPassword
 	}
 	return opProtocol[c.Op]
+}
+
+func isMariaDBRef(name string) bool {
+	ref, err := domain.DefaultRuntimes.ParseStored(name)
+	return err == nil && ref.Engine == domain.MariaDB
+}
+
+func isMariaDBCommand(c Command) bool {
+	switch c.Op {
+	case "add_runtime", "remove_runtime", "delete_runtime_artifacts":
+		return isMariaDBRef(c.Name)
+	case "put_runtime_artifacts":
+		if isMariaDBRef(c.Name) {
+			return true
+		}
+		for _, a := range c.Artifacts {
+			if a.Ref.Engine == domain.MariaDB {
+				return true
+			}
+		}
+	case "insert_base", "put_base":
+		return c.Base != nil && c.Base.Runtime.Engine == domain.MariaDB
+	case "insert_branch", "put_branch":
+		return c.Branch != nil && (c.Branch.Runtime.Engine == domain.MariaDB || c.Branch.ForkRuntime.Engine == domain.MariaDB)
+	}
+	return false
 }
 
 // Encode serializes the command for raft.Apply. A command received from

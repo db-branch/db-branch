@@ -1030,6 +1030,28 @@ func TestStore_混在クラスターでは拡張機能34とGitHub同期ランタ
 	if err := l.PutModule(ctx, rt); err != nil {
 		t.Fatalf("after upgrade to protocol 35: %v", err)
 	}
+	// While peer is still below Protocol 36 (MariaDB), MariaDB entries must not be written to Raft.
+	mdb := domain.RuntimeRef{Engine: domain.MariaDB, Version: "10.11.20"}
+	if err := l.AddRuntime(ctx, mdb); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("AddRuntime(mariadb) at protocol 35: %v, want ErrClusterUpgrading", err)
+	}
+	if err := l.PutRuntimeArtifacts(ctx, mdb, "amd64", []domain.Artifact{{Ref: mdb, URL: "https://example.invalid/m.tar.gz", SHA256: "00", Size: 1}}); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("PutRuntimeArtifacts(mariadb) at protocol 35: %v, want ErrClusterUpgrading", err)
+	}
+	if err := l.InsertBase(ctx, domain.Base{Name: name("mbase"), Runtime: mdb}); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("InsertBase(mariadb) at protocol 35: %v, want ErrClusterUpgrading", err)
+	}
+	if err := l.InsertBranch(ctx, domain.Branch{Name: name("mbr"), Base: name("mbase"), Runtime: mdb}); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Fatalf("InsertBranch(mariadb) at protocol 35: %v, want ErrClusterUpgrading", err)
+	}
+	// Peer upgrades to Protocol 36: MariaDB operations succeed.
+	_ = l.PutNode(ctx, domain.Node{Name: "peer", Protocol: domain.ProtocolMariaDB})
+	if err := l.AddRuntime(ctx, mdb); err != nil {
+		t.Fatalf("AddRuntime(mariadb) after upgrade to 36: %v", err)
+	}
+	if err := l.InsertBase(ctx, domain.Base{Name: name("mbase"), Runtime: mdb}); err != nil {
+		t.Fatalf("InsertBase(mariadb) after upgrade to 36: %v", err)
+	}
 }
 
 func TestStore_delete_moduleは全ノードがプロトコル22になるまで書かれない(t *testing.T) {

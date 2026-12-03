@@ -72,6 +72,12 @@ func TestProtocolRuntimeArtifacts_プロトコル33が予約されている(t *t
 	}
 }
 
+func TestProtocolMariaDB_プロトコル36が予約されている(t *testing.T) {
+	if domain.ProtocolMariaDB != 36 {
+		t.Fatalf("ProtocolMariaDB = %d, want 36", domain.ProtocolMariaDB)
+	}
+}
+
 func TestRuntimeRef_UnmarshalTextは未登録エンジンでも構文が正しければデコードでき不正構文は拒否する(t *testing.T) {
 	var ref domain.RuntimeRef
 	if err := ref.UnmarshalText([]byte("unloadedengine@25.3.1")); err != nil {

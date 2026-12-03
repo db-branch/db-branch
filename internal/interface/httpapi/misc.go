@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -149,14 +150,26 @@ func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		if st.Leader != "" && st.Leader != s.Node && s.forward(w, r, st.Leader) {
+		clusterStatus = st
+		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
 			return
 		}
-		clusterStatus = st
+		r.Body = io.NopCloser(bytes.NewReader(rawBody))
+		var probe runtimeJSON
+		if err := json.Unmarshal(rawBody, &probe); err == nil {
+			if ref, err := domain.ParseRuntimeRef(probe.Runtime); err == nil && ref.Engine == domain.MariaDB {
+				if !requireClusterProtocolStatus(w, clusterStatus, domain.ProtocolMariaDB, "MariaDB runtimes") {
+					return
+				}
+			}
+		}
+		if clusterStatus.Leader != "" && clusterStatus.Leader != s.Node && s.forward(w, r, clusterStatus.Leader) {
+			return
+		}
 	}
-	var in struct {
-		Runtime string `json:"runtime"`
-	}
+	var in runtimeJSON
 	if !decode(w, r, &in) {
 		return
 	}
@@ -197,6 +210,29 @@ func (s *Server) runtimesChanged() {
 	if s.OnRuntimesChanged != nil {
 		s.OnRuntimesChanged()
 	}
+}
+
+// requireClusterProtocolStatus refuses operations that depend on a newer Raft
+// protocol while any cluster member speaks an older one. Real clusters always
+// report Protocol >= 1; Protocol == 0 only appears in unit-test stubs that omit it.
+func requireClusterProtocolStatus(w http.ResponseWriter, st ClusterStatus, need int, what string) bool {
+	if st.Protocol > 0 && st.Protocol < need {
+		fail(w, fmt.Errorf("%w: %s require every cluster node to support protocol %d (cluster is at %d)", domain.ErrClusterUpgrading, what, need, st.Protocol))
+		return false
+	}
+	return true
+}
+
+func (s *Server) requireClusterProtocol(w http.ResponseWriter, r *http.Request, need int, what string) bool {
+	if s.Cluster == nil {
+		return true
+	}
+	st, err := s.Cluster.Status(r.Context())
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	return requireClusterProtocolStatus(w, st, need, what)
 }
 
 // PeerInstallPoll controls how often installEverywhere polls a peer node's operation.

@@ -271,6 +271,9 @@ func (s *Server) createBase(w http.ResponseWriter, r *http.Request, svc Branches
 	if !decode(w, r, &in) {
 		return
 	}
+	if ref, err := domain.ParseRuntimeRef(in.Runtime); err == nil && ref.Engine == domain.MariaDB && !s.requireClusterProtocol(w, r, domain.ProtocolMariaDB, "MariaDB bases") {
+		return
+	}
 	if s.remote(in.Node) {
 		body, _ := json.Marshal(in)
 		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
@@ -321,6 +324,15 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
 			return
 		}
+	}
+	isMariaDB := domain.Engine(in.Engine) == domain.MariaDB
+	if !isMariaDB && in.Runtime != "" {
+		if ref, err := domain.ParseRuntimeRef(in.Runtime); err == nil && ref.Engine == domain.MariaDB {
+			isMariaDB = true
+		}
+	}
+	if isMariaDB && !s.requireClusterProtocol(w, r, domain.ProtocolMariaDB, "MariaDB bases") {
+		return
 	}
 	if s.remote(in.Node) {
 		body, _ := json.Marshal(in)

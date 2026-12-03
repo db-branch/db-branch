@@ -108,6 +108,9 @@ func (s *Server) installExtension(w http.ResponseWriter, r *http.Request) {
 			fail(w, domain.ErrNoLeader)
 			return
 		}
+		if !requireClusterProtocolStatus(w, st, domain.ProtocolRuntimeExtensions, "runtime extensions") {
+			return
+		}
 		if st.Leader != s.Node && s.forward(w, r, st.Leader) {
 			return
 		}
@@ -413,6 +416,9 @@ func (s *Server) removeExtensionEverywhere(w http.ResponseWriter, r *http.Reques
 	}
 	if st.Leader == "" {
 		fail(w, domain.ErrNoLeader)
+		return
+	}
+	if !requireClusterProtocolStatus(w, st, domain.ProtocolRuntimeExtensions, "runtime extensions") {
 		return
 	}
 	if st.Leader != s.Node && s.forward(w, r, st.Leader) {

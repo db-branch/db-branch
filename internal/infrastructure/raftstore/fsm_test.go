@@ -1095,3 +1095,35 @@ func TestFSM_GitHub同期のランタイムモジュールはプロトコル35�
 		t.Fatal("State() shares Assets map with FSM")
 	}
 }
+
+func TestFSM_MariaDBコマンドはプロトコル36を要求する(t *testing.T) {
+	if raftstore.Protocol < domain.ProtocolMariaDB || domain.ProtocolMariaDB != 36 {
+		t.Fatalf("raftstore.Protocol = %d, ProtocolMariaDB = %d", raftstore.Protocol, domain.ProtocolMariaDB)
+	}
+	mdb := domain.RuntimeRef{Engine: domain.MariaDB, Version: "10.11.20"}
+	my84 := domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}
+
+	for _, cmd := range []raftstore.Command{
+		raftstore.AddRuntime(mdb),
+		raftstore.RemoveRuntime(mdb),
+		raftstore.PutRuntimeArtifacts(mdb, "amd64", []domain.Artifact{{Ref: mdb, URL: "https://example.invalid/m.tar.gz", SHA256: "00", Size: 1}}),
+		raftstore.PutRuntimeArtifacts(my84, "amd64", []domain.Artifact{{Ref: mdb, URL: "https://example.invalid/m.tar.gz", SHA256: "00", Size: 1}}),
+		raftstore.DeleteRuntimeArtifacts(mdb),
+		raftstore.InsertBase(domain.Base{Name: name("mdbbase"), Runtime: mdb}),
+		raftstore.PutBase(domain.Base{Name: name("mdbbase"), Runtime: mdb}),
+		raftstore.InsertBranch(domain.Branch{Name: name("mdbbr"), Base: name("mdbbase"), Runtime: mdb}),
+		raftstore.PutBranch(domain.Branch{Name: name("mdbbr"), Base: name("mdbbase"), Runtime: mdb}),
+		raftstore.InsertBranch(domain.Branch{Name: name("mdbfork"), Base: name("mdbbase"), Runtime: my84, ForkRuntime: mdb, ParentBranch: name("mdbbr")}),
+	} {
+		if got := cmd.Needs(); got != domain.ProtocolMariaDB {
+			t.Errorf("%s (mariadb) Needs() = %d, want %d", cmd.Op, got, domain.ProtocolMariaDB)
+		}
+	}
+
+	if got := raftstore.AddRuntime(my84).Needs(); got >= domain.ProtocolMariaDB {
+		t.Errorf("AddRuntime(mysql) Needs() = %d, should stay below %d", got, domain.ProtocolMariaDB)
+	}
+	if got := raftstore.PutRuntimeArtifacts(my84, "amd64", []domain.Artifact{{Ref: my84}}).Needs(); got != domain.ProtocolRuntimeArtifacts {
+		t.Errorf("PutRuntimeArtifacts(mysql) Needs() = %d, want %d", got, domain.ProtocolRuntimeArtifacts)
+	}
+}
