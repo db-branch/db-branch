@@ -96,6 +96,12 @@ func TestExtensionEndpoints_ピア取得とメタ解決(t *testing.T) {
 	if wBad.Code != http.StatusBadRequest {
 		t.Fatalf("bad version status = %d", wBad.Code)
 	}
+	rBadArt := asMember(httptest.NewRequest("GET", "/internal/v1/extensions/postgres/latest/pgvector", nil))
+	wBadArt := httptest.NewRecorder()
+	s.Handler().ServeHTTP(wBadArt, rBadArt)
+	if wBadArt.Code != http.StatusBadRequest {
+		t.Fatalf("bad version artifact status = %d", wBadArt.Code)
+	}
 	sNoExt := &nodeapi.Server{Store: &fakeStore{leader: true}, CA: ca}
 	tsOld := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sNoExt.Handler().ServeHTTP(w, asMember(r))
