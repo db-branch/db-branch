@@ -75,16 +75,25 @@ func (p *Server) bin(s domain.Server, name string) string {
 // superuser carries (see domain.PostgresAdminOptions).
 const clientOptions = domain.PostgresAdminOptions
 
+// envTool runs a runtime binary with its bundled libpq and optional PGOPTIONS.
+func (p *Server) envTool(s domain.Server, pgOptions, name string, args ...string) (string, []string) {
+	env := []string{"LD_LIBRARY_PATH=" + p.lib(s)}
+	if pgOptions != "" {
+		env = append(env, "PGOPTIONS="+pgOptions)
+	}
+	return "env", append(append(env, p.bin(s, name)), args...)
+}
+
 // tool runs a runtime binary with its bundled libpq. A client that opens
 // database sessions (psql, vacuumdb) connects as the local superuser, so it
 // carries clientOptions. (ExecAs does not come through here: the branch login
 // runs with its own settings.)
 func (p *Server) tool(s domain.Server, name string, args ...string) (string, []string) {
-	env := []string{"LD_LIBRARY_PATH=" + p.lib(s)}
+	pgOptions := ""
 	if name == "psql" || name == "vacuumdb" {
-		env = append(env, "PGOPTIONS="+clientOptions)
+		pgOptions = clientOptions
 	}
-	return "env", append(append(env, p.bin(s, name)), args...)
+	return p.envTool(s, pgOptions, name, args...)
 }
 
 func (p *Server) writeConfig(s domain.Server) error {
@@ -353,9 +362,28 @@ func (p *Server) verifyStopped(ctx context.Context, s domain.Server) error {
 	return nil
 }
 
+func (p *Server) psqlArgs(s domain.Server) []string {
+	return []string{"-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
+		"-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"}
+}
+
 func (p *Server) psql(s domain.Server) (string, []string) {
-	return p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
-		"-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-")
+	return p.tool(s, "psql", p.psqlArgs(s)...)
+}
+
+// basePsql runs psql for user-supplied SQL or dumps on a base without overriding
+// search_path to pg_catalog,pg_temp, so unqualified object creation targets the
+// database's default schema (such as public).
+func (p *Server) basePsql(s domain.Server) (string, []string) {
+	return p.envTool(s, "", "psql", p.psqlArgs(s)...)
+}
+
+func (p *Server) runPsql(ctx context.Context, s domain.Server, name string, args []string, in io.Reader) error {
+	_, err := p.Run.RunInput(ctx, in, name, args...)
+	if err == nil {
+		p.RecordExtensions(ctx, s)
+	}
+	return err
 }
 
 // Admin is the trusted local superuser over the instance's socket.
@@ -369,14 +397,17 @@ func (p *Server) Admin(s domain.Server) domain.AdminAccess {
 		Env: map[string]string{"PGOPTIONS": clientOptions}}
 }
 
-// Exec runs sql as the local superuser.
-func (p *Server) Exec(ctx context.Context, s domain.Server, sql string) error {
+// maintExec runs db-branch's own maintenance SQL with pinned session options.
+func (p *Server) maintExec(ctx context.Context, s domain.Server, sql string) error {
 	name, args := p.psql(s)
-	_, err := p.Run.RunInput(ctx, strings.NewReader(sql), name, args...)
-	if err == nil {
-		p.RecordExtensions(ctx, s)
-	}
-	return err
+	return p.runPsql(ctx, s, name, args, strings.NewReader(sql))
+}
+
+// Exec runs admin-supplied SQL on a base as the local superuser without forcing
+// search_path to pg_catalog,pg_temp.
+func (p *Server) Exec(ctx context.Context, s domain.Server, sql string) error {
+	name, args := p.basePsql(s)
+	return p.runPsql(ctx, s, name, args, strings.NewReader(sql))
 }
 
 // quotePGLiteral quotes s as a PostgreSQL string literal (matching libpq's
@@ -439,7 +470,7 @@ func (p *Server) CreateUser(ctx context.Context, s domain.Server, user, password
   END IF;
 END`, uLit, uIdent, pwLit, oLit, oIdent)
 	tag := dollarTag(body)
-	err := p.Exec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;\nGRANT %[3]s TO %[4]s;", tag, body, oIdent, uIdent))
+	err := p.maintExec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;\nGRANT %[3]s TO %[4]s;", tag, body, oIdent, uIdent))
 	if err != nil {
 		return err
 	}
@@ -486,7 +517,7 @@ END`, uLit, uIdent, oLit, oIdent)
     DROP ROLE %[2]s;
   END IF;
 END`, uLit, uIdent, oLit, oIdent)
-	return p.Exec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;", dollarTag(dropBody), dropBody))
+	return p.maintExec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;", dollarTag(dropBody), dropBody))
 }
 
 // Load streams a SQL dump (plain or .gz) into psql.
@@ -505,12 +536,8 @@ func (p *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 		defer gz.Close()
 		in = gz
 	}
-	name, args := p.psql(s)
-	_, err = p.Run.RunInput(ctx, in, name, args...)
-	if err == nil {
-		p.RecordExtensions(ctx, s)
-	}
-	return err
+	name, args := p.basePsql(s)
+	return p.runPsql(ctx, s, name, args, in)
 }
 
 // Remove stops the unit and deletes the instance configuration.
@@ -526,7 +553,7 @@ func (p *Server) Remove(ctx context.Context, s domain.Server) error {
 func (p *Server) UpdateStats(ctx context.Context, s domain.Server) error {
 	// The snapshot this is for carries the objects owned by OwnerRole, so a
 	// branch's login finds them in order at once.
-	if err := p.Exec(ctx, s, `DO $$ BEGIN
+	if err := p.maintExec(ctx, s, `DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'db_branch_owner') THEN
     CREATE ROLE db_branch_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
   END IF;
