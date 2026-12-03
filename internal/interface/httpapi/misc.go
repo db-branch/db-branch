@@ -768,7 +768,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authenticator().Authenticate(ctx, ext.Credentials{Username: in.Username, Password: in.Password, Client: client})
 	var sess auth.Session
 	if err == nil {
-		if resolved, rerr := s.resolvePrincipal(r.Context(), p); rerr != nil {
+		if resolved, rerr := s.resolvePrincipal(ctx, p); rerr != nil {
 			err = rerr
 		} else {
 			p = resolved

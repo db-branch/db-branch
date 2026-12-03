@@ -53,15 +53,18 @@ var (
 	// ControlTimeout limits module lifecycle RPCs (Info, Start, Configure) when
 	// the caller passes a context without a deadline.
 	ControlTimeout = 10 * time.Second
-	// AuthTimeout limits the calls every sign-in and request goes through
-	// (Authenticate, ResolvePrincipal, Authorize) when the caller passes a
-	// context without a deadline: a module that hangs must not hang the
-	// console with it.
-	AuthTimeout = 10 * time.Second
 )
 
-// authTimeout is AuthTimeout; tests shorten it.
-var authTimeout = AuthTimeout
+// AuthTimeout limits the calls every sign-in and request goes through
+// (Authenticate, ResolvePrincipal, Authorize) when the caller passes a context
+// without a deadline: a module that hangs must not hang the console with it.
+// authDownFor is how long, after such a call timed out, the module is not
+// asked again on that path: each page of the console makes several calls, and
+// each would otherwise wait the whole limit.
+var (
+	AuthTimeout = 10 * time.Second
+	authDownFor = 30 * time.Second
+)
 
 // HostStreamMask identifies which brokered host services in StartArgs a
 // module binary knows how to dial. Older modules (built before this field
@@ -865,6 +868,9 @@ type Remote struct {
 	mu        sync.Mutex
 	infoKnown bool
 	streams   HostStreamMask
+	// downUntil: until then the sign-in and authorization calls fail at once
+	// (the module did not answer within AuthTimeout).
+	downUntil time.Time
 }
 
 func withDefaultDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -872,6 +878,28 @@ func withDefaultDeadline(ctx context.Context, d time.Duration) (context.Context,
 		return context.WithTimeout(ctx, d)
 	}
 	return ctx, func() {}
+}
+
+// authCall is call for the sign-in and authorization path: bounded by
+// AuthTimeout when the caller set no deadline, and failing at once for
+// authDownFor after the module did not answer in time.
+func (r *Remote) authCall(ctx context.Context, method string, args, reply any) error {
+	r.mu.Lock()
+	down := time.Now().Before(r.downUntil)
+	r.mu.Unlock()
+	if down {
+		return errors.New("the module did not answer in time a moment ago; not asked again yet")
+	}
+	_, callerSetDeadline := ctx.Deadline()
+	cctx, cancel := withDefaultDeadline(ctx, AuthTimeout)
+	defer cancel()
+	err := r.call(cctx, method, args, reply)
+	if errors.Is(err, context.DeadlineExceeded) && !callerSetDeadline && ctx.Err() == nil {
+		r.mu.Lock()
+		r.downUntil = time.Now().Add(authDownFor)
+		r.mu.Unlock()
+	}
+	return err
 }
 
 func (r *Remote) call(ctx context.Context, method string, args, reply any) error {
@@ -977,10 +1005,8 @@ func (r *Remote) Info() (Info, error) {
 }
 
 func (r *Remote) Authenticate(ctx context.Context, c ext.Credentials) (ext.Principal, error) {
-	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
-	defer cancel()
 	var out AuthenticateReply
-	if err := r.call(ctx, "Plugin.Authenticate", c, &out); err != nil {
+	if err := r.authCall(ctx, "Plugin.Authenticate", c, &out); err != nil {
 		return ext.Principal{}, err
 	}
 	return out.Principal, out.Err.err()
@@ -999,10 +1025,8 @@ func (r passwordRemote) ChangePassword(ctx context.Context, p ext.Principal, cur
 
 // ResolvePrincipal implements ext.PrincipalResolver over RPC.
 func (r *Remote) ResolvePrincipal(ctx context.Context, p ext.Principal) (ext.Principal, error) {
-	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
-	defer cancel()
 	var out AuthenticateReply
-	if err := r.call(ctx, "Plugin.ResolvePrincipal", p, &out); err != nil {
+	if err := r.authCall(ctx, "Plugin.ResolvePrincipal", p, &out); err != nil {
 		return ext.Principal{}, err
 	}
 	return out.Principal, out.Err.err()
@@ -1070,10 +1094,8 @@ func (r fullPolicyRemote) SharesBranches(ctx context.Context, p ext.Principal, o
 }
 
 func (r *Remote) Authorize(ctx context.Context, p ext.Principal, action string, res ext.Resource) error {
-	ctx, cancel := withDefaultDeadline(ctx, authTimeout)
-	defer cancel()
 	var out RPCError
-	if err := r.call(ctx, "Plugin.Authorize", AuthorizeArgs{Principal: p, Action: action, Resource: res}, &out); err != nil {
+	if err := r.authCall(ctx, "Plugin.Authorize", AuthorizeArgs{Principal: p, Action: action, Resource: res}, &out); err != nil {
 		return err
 	}
 	return out.err()

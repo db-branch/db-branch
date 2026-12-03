@@ -36,3 +36,16 @@ func TestRecoveringAuthorizer_飛ばすのは落ちたモジュールに限りad
 		t.Errorf("a cancelled request: %v", err)
 	}
 }
+
+func TestIsAdminName_coreが受け付ける綴りに合わせる(t *testing.T) {
+	for _, n := range []string{"admin", "Admin", "ADMIN", " admin "} {
+		if !isAdminName(n) {
+			t.Errorf("%q is the built-in admin for core", n)
+		}
+	}
+	for _, n := range []string{"", "root", "admin2", "user:admin@x.io", "admin@x.io"} {
+		if isAdminName(n) {
+			t.Errorf("%q is not the built-in admin", n)
+		}
+	}
+}

@@ -239,3 +239,17 @@ func TestRecovery_ログインの警告は他の段の警告に間引かれな�
 		t.Errorf("each fallback sign-in is warned: %d\n%s", n, logged.String())
 	}
 }
+
+func TestRecovery_解決だけが答えなかったログインも救済として記録する(t *testing.T) {
+	f := newFixture(t)
+	sink := &recordingSink{}
+	// The module answers "no" to the admin at sign-in (so core's password
+	// decides) and then fails to answer when the session is resolved.
+	f.srv.Ext = ext.Module{Authenticator: moduleAuth{}, PrincipalResolver: brokenModule{}, AuditSink: sink}
+	if resp, body := adminLogin(t, f.srv.Handler(false), "admin", "correct horse battery"); resp.StatusCode != 200 {
+		t.Fatalf("login: %d %v", resp.StatusCode, body)
+	}
+	if got := strings.Join(sink.actions(), " "); !strings.Contains(got, "auth.login:admin:auth/builtin-fallback:ok") {
+		t.Errorf("the skipped module is on record: %s", got)
+	}
+}

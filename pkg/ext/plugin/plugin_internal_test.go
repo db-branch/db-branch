@@ -816,13 +816,14 @@ func (h hungAuth) ResolvePrincipal(context.Context, ext.Principal) (ext.Principa
 }
 
 func TestRemote_応答しないモジュールのログインと認可は期限で打ち切られる(t *testing.T) {
-	old := authTimeout
-	authTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { authTimeout = old })
+	old := AuthTimeout
+	AuthTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { AuthTimeout = old })
 	unblock := make(chan struct{})
 	t.Cleanup(func() { close(unblock) })
 	h := hungAuth{unblock}
-	r := remoteFor(t, ext.Module{Name: "hung", Authenticator: h, Authorizer: h, PrincipalResolver: h})
+	mod := ext.Module{Name: "hung", Authenticator: h, Authorizer: h, PrincipalResolver: h}
+	r := remoteFor(t, mod)
 
 	// A caller with no deadline of its own (a request that never ends) is not
 	// left waiting for ever: sign-in and every request pass through these.
@@ -830,13 +831,43 @@ func TestRemote_応答しないモジュールのログインと認可は期限�
 	if _, err := r.Authenticate(context.Background(), ext.Credentials{Username: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Authenticate err = %v, want DeadlineExceeded", err)
 	}
+	r = remoteFor(t, mod) // a fresh one: the first timeout pauses the module
 	if err := r.Authorize(context.Background(), ext.Principal{ID: "admin"}, "branch.read", ext.Resource{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Authorize err = %v, want DeadlineExceeded", err)
 	}
+	r = remoteFor(t, mod)
 	if _, err := r.ResolvePrincipal(context.Background(), ext.Principal{ID: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("ResolvePrincipal err = %v, want DeadlineExceeded", err)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("took %s", time.Since(start))
+	}
+}
+
+func TestRemote_期限を超えたモジュールはしばらく待たずに失敗させる(t *testing.T) {
+	oldT, oldD := AuthTimeout, authDownFor
+	AuthTimeout, authDownFor = 50*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { AuthTimeout, authDownFor = oldT, oldD })
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+	h := hungAuth{unblock}
+	r := remoteFor(t, ext.Module{Name: "hung", Authenticator: h, Authorizer: h, PrincipalResolver: h})
+
+	if _, err := r.Authenticate(context.Background(), ext.Credentials{Username: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first call: %v", err)
+	}
+	// Every page of the console makes several calls: while the module is known
+	// not to answer, they fail at once instead of each waiting the full limit.
+	start := time.Now()
+	if err := r.Authorize(context.Background(), ext.Principal{ID: "admin"}, "branch.read", ext.Resource{}); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a call while the module is known to hang: %v", err)
+	}
+	if time.Since(start) > 40*time.Millisecond {
+		t.Errorf("took %s, want an immediate failure", time.Since(start))
+	}
+	// After a while it is asked again.
+	time.Sleep(350 * time.Millisecond)
+	if _, err := r.ResolvePrincipal(context.Background(), ext.Principal{ID: "admin"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("after the pause the module is asked again: %v", err)
 	}
 }
