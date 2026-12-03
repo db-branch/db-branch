@@ -12,7 +12,7 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/runtimeprovider"
 )
 
-func TestFixupExtension_PostGISシンプリンクと信頼設定を行う(t *testing.T) {
+func TestFixupExtension_PostGISはシンボリックリンクだけ作りtrustedにしない(t *testing.T) {
 	ref := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.7"}
 	staging := t.TempDir()
 	extDir := filepath.Join(staging, "usr/share/postgresql/18/extension")
@@ -32,16 +32,12 @@ func TestFixupExtension_PostGISシンプリンクと信頼設定を行う(t *tes
 			t.Fatalf("%s.control symlink = (%q, %v)", base, target, err)
 		}
 	}
-	for _, ctrl := range []string{"postgis-3.control", "postgis_topology-3.control"} {
+	// No PostGIS control file may be marked trusted: the scripts would run as a superuser.
+	for _, ctrl := range []string{"postgis-3.control", "postgis_topology-3.control", "postgis_raster-3.control"} {
 		raw, _ := os.ReadFile(filepath.Join(extDir, ctrl))
-		if !strings.Contains(string(raw), "trusted = true") {
-			t.Fatalf("%s missing trusted = true:\n%s", ctrl, raw)
+		if strings.Contains(string(raw), "trusted") {
+			t.Fatalf("%s must not be marked trusted:\n%s", ctrl, raw)
 		}
-	}
-	// postgis_raster must NOT be marked trusted.
-	rasterRaw, _ := os.ReadFile(filepath.Join(extDir, "postgis_raster-3.control"))
-	if strings.Contains(string(rasterRaw), "trusted = true") {
-		t.Fatalf("postgis_raster-3.control should not be trusted")
 	}
 
 	// pg_cron must stay untrusted.
@@ -246,6 +242,16 @@ func TestServer_PROJ環境変数と拡張利用記録とマイナーアップグ
 		t.Fatalf("PrepareStart did not sync postgresql.conf via ApplyRuntimeConf:\n%s", prepConf)
 	}
 
+	// PrepareStart also withdraws a trusted flag that an older version wrote into PostGIS.
+	pgisCtl := filepath.Join(f.rt, "18.7/usr/share/postgresql/18/extension/postgis-3.control")
+	writeControl(t, pgisCtl, "default_version = '3.7.0'\ntrusted = true\n")
+	if _, err := prov.PrepareStart(ctx, inst); err != nil {
+		t.Fatalf("PrepareStart(postgis trusted): %v", err)
+	}
+	if got := readFile(t, pgisCtl); strings.Contains(got, "trusted") {
+		t.Fatalf("PrepareStart left postgis trusted:\n%s", got)
+	}
+
 	// InstanceExtensions propagates systemd ActiveState lookup failure instead of falling back to cache.
 	f.sys.failOn = "--property=ActiveState"
 	if _, err := f.srv.InstanceExtensions(ctx, f.spec); err == nil {
@@ -341,4 +347,97 @@ func TestServer_PROJ環境変数と拡張利用記録とマイナーアップグ
 		t.Fatal("expected error when running psqlQuery fails")
 	}
 	f.sys.failOn = ""
+}
+
+func writeControl(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestRevokePostGISTrusted_追記済みのtrustedを外しpgvectorは変えない(t *testing.T) {
+	rt := t.TempDir()
+	extDir := filepath.Join(rt, "usr/share/postgresql/18/extension")
+	writeControl(t, filepath.Join(extDir, "postgis-3.control"), "default_version = '3.7.0'\ntrusted = true\n")
+	writeControl(t, filepath.Join(extDir, "postgis_topology-3.control"), "default_version = '3.7.0'\n  trusted=true  \nrelocatable = false\n")
+	writeControl(t, filepath.Join(extDir, "postgis_raster-3.control"), "default_version = '3.7.0'\n")
+	writeControl(t, filepath.Join(extDir, "vector.control"), "default_version = '0.8.7'\ntrusted = true\n")
+	if err := os.Symlink("postgis-3.control", filepath.Join(extDir, "postgis.control")); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ { // second run: idempotent
+		if err := postgres.RevokePostGISTrusted(rt); err != nil {
+			t.Fatalf("RevokePostGISTrusted #%d: %v", i, err)
+		}
+	}
+	if got := readFile(t, filepath.Join(extDir, "postgis-3.control")); got != "default_version = '3.7.0'\n" {
+		t.Fatalf("postgis-3.control = %q", got)
+	}
+	if got := readFile(t, filepath.Join(extDir, "postgis_topology-3.control")); got != "default_version = '3.7.0'\nrelocatable = false\n" {
+		t.Fatalf("postgis_topology-3.control = %q", got)
+	}
+	if got := readFile(t, filepath.Join(extDir, "vector.control")); got != "default_version = '0.8.7'\ntrusted = true\n" {
+		t.Fatalf("vector.control must be unchanged, got %q", got)
+	}
+	if target, err := os.Readlink(filepath.Join(extDir, "postgis.control")); err != nil || target != "postgis-3.control" {
+		t.Fatalf("postgis.control link = (%q, %v)", target, err)
+	}
+}
+
+func TestRevokePostGISTrusted_ランタイム外を指すリンクは書き換えない(t *testing.T) {
+	rt := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "victim.control")
+	writeControl(t, outside, "default_version = '1'\ntrusted = true\n")
+	extDir := filepath.Join(rt, "usr/share/postgresql/18/extension")
+	writeControl(t, filepath.Join(extDir, "postgis-3.control"), "trusted = true\n")
+	// An attacker-controlled link named like a PostGIS control file, pointing outside the runtime.
+	if err := os.Symlink(outside, filepath.Join(extDir, "postgis_topology-3.control")); err != nil {
+		t.Fatal(err)
+	}
+	// A symlinked extension directory must not be followed either.
+	otherRT := t.TempDir()
+	linkedExt := filepath.Join(otherRT, "ext")
+	writeControl(t, filepath.Join(linkedExt, "postgis-3.control"), "trusted = true\n")
+	if err := os.MkdirAll(filepath.Join(otherRT, "usr/share/postgresql"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkedExt, filepath.Join(otherRT, "usr/share/postgresql/18")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := postgres.RevokePostGISTrusted(rt); err != nil {
+		t.Fatalf("RevokePostGISTrusted: %v", err)
+	}
+	if err := postgres.RevokePostGISTrusted(otherRT); err != nil {
+		t.Fatalf("RevokePostGISTrusted(linked dir): %v", err)
+	}
+	if got := readFile(t, outside); got != "default_version = '1'\ntrusted = true\n" {
+		t.Fatalf("file outside the runtime was modified: %q", got)
+	}
+	if got := readFile(t, filepath.Join(linkedExt, "postgis-3.control")); got != "trusted = true\n" {
+		t.Fatalf("file behind a symlinked directory was modified: %q", got)
+	}
+	if got := readFile(t, filepath.Join(extDir, "postgis-3.control")); got != "" {
+		t.Fatalf("real file was not fixed: %q", got)
+	}
+}
+
+func TestRevokePostGISTrusted_拡張が無いランタイムは何もしない(t *testing.T) {
+	if err := postgres.RevokePostGISTrusted(t.TempDir()); err != nil {
+		t.Fatalf("RevokePostGISTrusted(empty): %v", err)
+	}
 }

@@ -25,7 +25,8 @@ var postgisControlBases = []string{
 
 // FixupExtension prepares unpacked PostgreSQL extension files in staging before
 // ELF verification and commit: creating update-alternatives control symlinks
-// for PostGIS and marking vetted non-OS-accessing extensions trusted = true.
+// for PostGIS and marking vetted non-OS-accessing extensions trusted = true
+// (never PostGIS: its scripts are not audited to run as the bootstrap superuser).
 func FixupExtension(_ context.Context, ref domain.RuntimeRef, ext domain.InstalledExtension, stagingDir, _ string) error {
 	major := pgMajorStr(ref.Version)
 	extDir := filepath.Join(stagingDir, "usr", "share", "postgresql", major, "extension")
@@ -54,6 +55,80 @@ func FixupExtension(_ context.Context, ref domain.RuntimeRef, ext domain.Install
 		}
 	}
 	return nil
+}
+
+// RevokePostGISTrusted removes any trusted = true line from the PostGIS control
+// files (postgis*.control) of an installed runtime. Earlier versions marked them
+// trusted, which let a non-superuser branch login run the extension scripts as
+// the bootstrap superuser. Creating the extension is then an admin task on the
+// base; extensions already created stay usable (trusted only matters at CREATE
+// time). It is idempotent and touches only regular files inside the runtime:
+// symlinks (the postgis.control alias, or any link planted in its place) and
+// symlinked directories are never followed.
+func RevokePostGISTrusted(runtimeDir string) error {
+	pgDir := filepath.Join(runtimeDir, "usr", "share", "postgresql")
+	for _, d := range []string{
+		filepath.Join(runtimeDir, "usr"),
+		filepath.Join(runtimeDir, "usr", "share"),
+		pgDir,
+	} {
+		if !isRealDir(d) {
+			return nil
+		}
+	}
+	majors, err := os.ReadDir(pgDir)
+	if err != nil {
+		return err
+	}
+	for _, m := range majors {
+		extDir := filepath.Join(pgDir, m.Name(), "extension")
+		if !isRealDir(filepath.Join(pgDir, m.Name())) || !isRealDir(extDir) {
+			continue
+		}
+		entries, err := os.ReadDir(extDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if ok, _ := filepath.Match("postgis*.control", e.Name()); !ok || !e.Type().IsRegular() {
+				continue
+			}
+			if err := dropTrustedLine(filepath.Join(extDir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func isRealDir(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
+}
+
+func dropTrustedLine(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var kept []string
+	changed := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if k, _, ok := strings.Cut(trimmed, "="); ok && !strings.HasPrefix(trimmed, "#") && strings.TrimSpace(k) == "trusted" {
+			changed = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if !changed {
+		return nil
+	}
+	return os.WriteFile(path, []byte(strings.Join(kept, "\n")), info.Mode().Perm())
 }
 
 func markControlTrusted(path string) error {
@@ -258,7 +333,13 @@ func (p *Server) syncConf(s domain.Server) error {
 	if s.DataDir == "" || p.RuntimeDir == nil {
 		return nil
 	}
-	if err := ApplyRuntimeConf(s.DataDir, p.RuntimeDir(s.Runtime)); err != nil {
+	rtDir := p.RuntimeDir(s.Runtime)
+	// Runtimes prepared by older versions have PostGIS marked trusted; withdraw
+	// it on every start (idempotent) so branch logins cannot CREATE EXTENSION it.
+	if err := RevokePostGISTrusted(rtDir); err != nil {
+		return err
+	}
+	if err := ApplyRuntimeConf(s.DataDir, rtDir); err != nil {
 		return err
 	}
 	confPath := filepath.Join(s.DataDir, "postgresql.conf")

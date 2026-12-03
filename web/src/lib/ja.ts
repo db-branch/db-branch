@@ -645,7 +645,7 @@ export const ja: Record<string, string> = {
   "Install libstdc++6.": "libstdc++6 を導入してください。",
   "Choose another version in the same major series that supports this host, or check available versions.": "このホストで動作する同じメジャー系列の別のバージョンを選ぶか、利用可能なバージョンを確認してください。",
   "{binary} requires symbol {required} from {library}, which is not available in this runtime.": "{binary} に必要なシンボル {required} がこのランタイムの {library} にありません。",
-  "Installed across cluster nodes for CREATE EXTENSION on bases and branches.": "クラスター内の全ノードに導入され、Base や Branch で CREATE EXTENSION を利用できるようになります。",
+  "Installed across cluster nodes. Except for pgvector and hypopg, an admin must run CREATE EXTENSION on the base (Base SQL); branches inherit it.": "クラスター内の全ノードに導入されます。pgvector と hypopg 以外は、管理者が Base で CREATE EXTENSION を実行してください（Base SQL）。Branch はそれを引き継ぎます。",
   "Restart required for running instances to load preload libraries": "共有プリロードライブラリを有効化するには稼働中インスタンスの再起動が必要です",
   "No extensions available for this runtime.": "このランタイムで利用可能な拡張機能はありません。",
   "Loading...": "読み込み中...",
