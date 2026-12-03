@@ -141,6 +141,8 @@ PGDG の .deb はディストリビューションごとにビルドされ、そ
 
 `domain` に `Engine` ポートを定義し、MySQL（および MariaDB 兼用バックエンド）と PostgreSQL がそれぞれ実装する。MariaDB は現時点で履歴記録（Binary Log）・ブランチマージには非対応であり、対象外操作は明示的なエラーを返す。ProxySQL ルーティングには対応している（§8）。
 
+MariaDB には `partial_revokes` が無く、`ON *.*` の付与から `mysql` だけを外せない（`mysql` スキーマへの INSERT / UPDATE だけで権限テーブルを書き換えられる）。そのためブランチのログインには `clientPrivileges` をデータベース単位で付ける。`CreateUser` は `REVOKE ALL PRIVILEGES, GRANT OPTION` のあと、起動時点の既存データベース（`mysql`・`information_schema`・`performance_schema`・`sys` を除く）へ個別に、そして新しく作るデータベースのために「`mysql` だけに一致しない」LIKE パターン（"mysql" の各接頭辞 p について「p + 次の文字以外の 1 文字 + `%`」、接頭辞そのもの、`mysql_%`。約 450 件、ASCII の印字可能文字から `/` `\` `.` を除く）へ付与する。パターンは大文字小文字を区別して照合される（11.4.14 で確認）。非 ASCII の文字で始まる名前のデータベースはパターンに入らないので、ログインが自分で作っても使えない（既存のものは起動時に個別付与される）。`sys` のビューとルーチンはすべて `SQL SECURITY INVOKER` で、エージェントが root で呼ぶことも無いため、パターンから外していない。
+
 - datadir の初期化 / サーバーの起動と停止 / ヘルスチェック
 - SQL の実行（init SQL、ユーザー作成）
 - クローン後の固有処理（MySQL: `auto.cnf` の server UUID 再生成、PostgreSQL: `postmaster.pid` の除去など）

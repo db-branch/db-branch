@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Security
 
 - **Stricter authorization for cluster-wide runtime module registration**: `POST /v1/modules/runtime` is now accepted only on a node's local socket (root or `db-branch-admin`). Remote API tokens, console sessions and requests forwarded between nodes are refused with `403 socket_only`. Run `sudo db-branch module install github:<owner>/<repo>` on a cluster node; the remote `--server` form now explains this.
+- **MariaDB branch logins are granted data privileges per database instead of `ON *.*`**: MariaDB has no `partial_revokes`, so a branch login could still reach the `mysql` system schema. Branch logins now get their privileges on each existing user database and on a set of name patterns that match every ASCII database name except `mysql`, so the login can still create and use new databases. Starting an existing branch takes back any earlier global grant. MySQL branches are unchanged. A database a login creates with a name that starts with a non-ASCII character is not usable until the login is re-created (restart the branch); the databases that exist at that point are granted individually.
 
 ### Added
 
