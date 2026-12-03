@@ -19,6 +19,32 @@ import (
 
 var ctx = context.Background()
 
+// asServiceUser plays execx.AsUser{User: "db-branch"}: it records what ran as
+// the service user and delegates to the same fake system.
+type asServiceUser struct {
+	sys  *fakeSystem
+	ran  []string
+	fail error
+}
+
+func (a *asServiceUser) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return a.RunInputEnv(ctx, nil, nil, name, args...)
+}
+
+func (a *asServiceUser) RunInput(ctx context.Context, in io.Reader, name string, args ...string) ([]byte, error) {
+	return a.RunInputEnv(ctx, nil, in, name, args...)
+}
+
+func (a *asServiceUser) RunInputEnv(ctx context.Context, env []string, in io.Reader, name string, args ...string) ([]byte, error) {
+	if a.fail != nil {
+		return nil, a.fail
+	}
+	before := len(a.sys.calls)
+	out, err := a.sys.RunInputEnv(ctx, env, in, name, args...)
+	a.ran = append(a.ran, a.sys.calls[before:]...)
+	return out, err
+}
+
 // fakeSystem plays systemd, mysqld and the mysql client.
 type fakeSystem struct {
 	calls      []string
@@ -137,6 +163,7 @@ func appendFile(path, s string) {
 type fixture struct {
 	srv    *mysql.Server
 	sys    *fakeSystem
+	client *asServiceUser
 	spec   domain.Server
 	state  string
 	rtDir  string
@@ -159,10 +186,12 @@ func newFixture(t *testing.T) fixture {
 			MemoryMB: 128,
 		},
 	}
+	f.client = &asServiceUser{sys: f.sys}
 	f.sys.errorLog = filepath.Join(f.state, f.spec.ID, "log", "error.log")
 	_ = os.MkdirAll(f.spec.DataDir, 0o755)
 	f.srv = &mysql.Server{
 		Run:          f.sys,
+		ClientRun:    f.client,
 		RuntimeDir:   func(domain.RuntimeRef) string { return f.rtDir },
 		StateRoot:    f.state,
 		RunRoot:      f.runDir,

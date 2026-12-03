@@ -28,6 +28,11 @@ type Runner interface {
 // Runtimes are PGDG packages unpacked as is; the fixup links bin/ and lib/.
 type Server struct {
 	Run Runner
+	// ClientRun runs the psql that is fed text an administrator or an outside
+	// source wrote (Load, Exec): psql runs the meta-commands in its input, so
+	// it must not be root. Production sets execx.AsUser of the service user. When
+	// nil those calls fail instead of running as the agent.
+	ClientRun Runner
 	// RuntimeDir returns the unpacked runtime for a version.
 	RuntimeDir func(domain.RuntimeRef) string
 	// StateRoot holds each instance's env file (outside the dataset).
@@ -379,11 +384,24 @@ func (p *Server) basePsql(s domain.Server) (string, []string) {
 }
 
 func (p *Server) runPsql(ctx context.Context, s domain.Server, name string, args []string, in io.Reader) error {
-	_, err := p.Run.RunInput(ctx, in, name, args...)
-	if err == nil {
-		p.RecordExtensions(ctx, s)
+	return p.runPsqlWith(ctx, p.Run, s, name, args, in)
+}
+
+// runUserPsql runs psql over text that is not db-branch's own, as the service
+// user (ClientRun), never as the agent's user.
+func (p *Server) runUserPsql(ctx context.Context, s domain.Server, name string, args []string, in io.Reader) error {
+	if p.ClientRun == nil {
+		return errors.New("postgres: no unprivileged runner for user SQL")
 	}
-	return err
+	return p.runPsqlWith(ctx, p.ClientRun, s, name, args, in)
+}
+
+func (p *Server) runPsqlWith(ctx context.Context, run Runner, s domain.Server, name string, args []string, in io.Reader) error {
+	if _, err := run.RunInput(ctx, in, name, args...); err != nil {
+		return err
+	}
+	p.RecordExtensions(ctx, s)
+	return nil
 }
 
 // Admin is the trusted local superuser over the instance's socket.
@@ -407,7 +425,7 @@ func (p *Server) maintExec(ctx context.Context, s domain.Server, sql string) err
 // search_path to pg_catalog,pg_temp.
 func (p *Server) Exec(ctx context.Context, s domain.Server, sql string) error {
 	name, args := p.basePsql(s)
-	return p.runPsql(ctx, s, name, args, strings.NewReader(sql))
+	return p.runUserPsql(ctx, s, name, args, strings.NewReader(sql))
 }
 
 // quotePGLiteral quotes s as a PostgreSQL string literal (matching libpq's
@@ -537,7 +555,7 @@ func (p *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 		in = gz
 	}
 	name, args := p.basePsql(s)
-	return p.runPsql(ctx, s, name, args, in)
+	return p.runUserPsql(ctx, s, name, args, in)
 }
 
 // Remove stops the unit and deletes the instance configuration.

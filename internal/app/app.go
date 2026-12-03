@@ -228,8 +228,12 @@ func New(cfg config.Config) (*App, error) {
 		a.modStorage = &modstorage.Storage{Module: cfg.Storage}
 		storage = a.modStorage
 	}
+	// The clients that run SQL an administrator or an outside source wrote
+	// (psql, mysql) run as the service user, never as the agent's root.
+	userSQL := execx.AsUser{User: ServiceUser}
 	mysqlServer := &mysql.Server{
 		Run:          run,
+		ClientRun:    userSQL,
 		RuntimeDir:   store.Path,
 		StateRoot:    filepath.Join(cfg.DataDir, "instances"),
 		RunRoot:      MySQLRunRoot,
@@ -242,6 +246,7 @@ func New(cfg config.Config) (*App, error) {
 	}
 	postgresServer := &postgres.Server{
 		Run:          run,
+		ClientRun:    userSQL,
 		RuntimeDir:   store.Path,
 		StateRoot:    filepath.Join(cfg.DataDir, "instances"),
 		RunRoot:      PostgresRunRoot,
