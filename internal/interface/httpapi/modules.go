@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/pkg/ext"
 )
 
 // Modules is the cluster module use case the API needs.
@@ -29,12 +30,19 @@ type RuntimeModuleInstaller interface {
 	InstallRuntimeGitHub(ctx context.Context, m domain.ModuleSpec, upgrade bool) (domain.ModuleSpec, error)
 }
 
+// recoveryExempt: what the built-in admin may still do on a node that lacks a
+// module: manage core's users (reset a password, add another admin). Others
+// are held back: with the module's authorizer absent, nothing else would stop a
+// session minted elsewhere (a module user's) from taking over the admin.
+func recoveryExempt(p ext.Principal, action string) bool {
+	return isAdminSession(p) && strings.HasPrefix(action, "user.")
+}
+
 // moduleExempt actions work while modules are pending, so a node can be
-// inspected and its modules fixed: the screens to repair a licence, the
-// modules and the users (core's own, which are not a module's).
+// inspected and its modules fixed.
 func moduleExempt(action string) bool {
 	switch {
-	case strings.HasPrefix(action, "auth."), strings.HasPrefix(action, "module."), strings.HasPrefix(action, "setting."), strings.HasPrefix(action, "license."), strings.HasPrefix(action, "user."):
+	case strings.HasPrefix(action, "auth."), strings.HasPrefix(action, "module."), strings.HasPrefix(action, "setting."), strings.HasPrefix(action, "license."):
 		return true
 	}
 	switch action {

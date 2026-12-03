@@ -185,7 +185,57 @@ func TestRecovery_救済のログは警告として残し繰り返しは間引�
 		send(t, h, "GET", "/v1/branches", nil, withSession(cookie, ""))
 	}
 	out := logged.String()
-	if n := strings.Count(out, "a module did not answer"); n != 1 || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "connection is shut down") {
-		t.Errorf("want one warning naming the failure, got %d:\n%s", n, out)
+	if n := strings.Count(out, `step="session check"`); n != 1 || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "connection is shut down") {
+		t.Errorf("want one warning of the per-request step naming the failure, got %d:\n%s", n, out)
+	}
+}
+
+func TestRecovery_モジュールが揃わないノードでusersを触れるのは組み込みのadminだけ(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Ext = ext.Module{Authenticator: moduleAuth{}} // the module that would forbid is the pending one
+	f.srv.PendingModules = func() []string { return []string{"auth"} }
+	h := f.srv.Handler(false)
+
+	// A module user (here a viewer, with a token) is held back as before.
+	resp, body := send(t, h, "POST", "/v1/users/admin/reset-password", nil, bearer("t-viewer"))
+	if resp.StatusCode != 503 || errCode(body) != "modules_pending" {
+		t.Errorf("a module user managing users while a module is pending: %d %v", resp.StatusCode, body)
+	}
+	// The built-in admin is not.
+	cookie, _ := login(t, f)
+	if _, body := send(t, h, "GET", "/v1/users", nil, withSession(cookie, "")); errCode(body) == "modules_pending" {
+		t.Errorf("the admin is held back: %v", body)
+	}
+}
+
+func TestRecovery_ライセンスの差し替えは監査が動いていれば先に試みを記録し止まっていても進む(t *testing.T) {
+	f := newFixture(t)
+	f.srv.Licensing = &fakeLicensing{}
+	sink := &recordingSink{}
+	f.srv.Ext = ext.Module{AuditSink: sink}
+	f.srv.AuditFailClosed = func() bool { return true }
+	h := f.srv.Handler(false)
+	cookie, csrf := login(t, f)
+	sink.reset()
+	if resp, _ := send(t, h, "PUT", "/v1/license", map[string]any{"key": "good"}, withSession(cookie, csrf)); resp.StatusCode != 200 {
+		t.Fatalf("PUT /v1/license: %d", resp.StatusCode)
+	}
+	got := strings.Join(sink.actions(), " ")
+	if !strings.Contains(got, "license.write:admin:license/:attempt") || !strings.Contains(got, "license.write:admin:license/:ok") {
+		t.Errorf("the intent and the outcome are both recorded where the log works: %s", got)
+	}
+}
+
+func TestRecovery_ログインの警告は他の段の警告に間引かれない(t *testing.T) {
+	f := newFixture(t)
+	var logged bytes.Buffer
+	f.srv.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	f.srv.Ext = brokenExt(nil)
+	h := f.srv.Handler(false)
+	cookie, _ := login(t, f)
+	send(t, h, "GET", "/v1/branches", nil, withSession(cookie, ""))
+	login(t, f) // a second person signs in as admin while the first is busy
+	if n := strings.Count(logged.String(), "step=sign-in"); n != 2 {
+		t.Errorf("each fallback sign-in is warned: %d\n%s", n, logged.String())
 	}
 }
