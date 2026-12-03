@@ -58,6 +58,8 @@ contents:
   # docs/runtime-modules-standard.md. The agent writes each instance's drop-in.
   - src: packaging/db-branch-rt@.service
     dst: /usr/lib/systemd/system/db-branch-rt@.service
+  - src: packaging/db-branch.tmpfiles
+    dst: /usr/lib/tmpfiles.d/db-branch.conf
   # Where runtime modules install, and the public keys that vouch for them.
   - dst: /usr/lib/db-branch/runtimes
     type: dir

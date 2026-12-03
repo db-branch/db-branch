@@ -49,6 +49,14 @@ configure)
 		if [ -f "${DB_BRANCH_PKG_ROOT:-}/etc/db-branch/config.toml" ]; then
 			chgrp db-branch-admin "${DB_BRANCH_PKG_ROOT:-}/etc/db-branch/config.toml"
 		fi
+		# /run/db-branch-rt and /run/db-branch-rt/<engine> must stay traversable (0755)
+		# for per-engine unprivileged users while each <id> dir stays 0750.
+		if [ -d "${DB_BRANCH_PKG_ROOT:-}/run/db-branch-rt" ] && [ ! -L "${DB_BRANCH_PKG_ROOT:-}/run/db-branch-rt" ]; then
+			chmod 0755 "${DB_BRANCH_PKG_ROOT:-}/run/db-branch-rt"
+			for d in "${DB_BRANCH_PKG_ROOT:-}/run/db-branch-rt"/*; do
+				[ -d "$d" ] && [ ! -L "$d" ] && chmod 0755 "$d"
+			done
+		fi
 	fi
 
 	if [ -z "${DPKG_ROOT:-}" ] && [ -d "${DB_BRANCH_PKG_ROOT:-}/run/systemd/system" ]; then

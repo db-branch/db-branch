@@ -88,7 +88,8 @@ func TestServer_参照モジュールをsystemdで実際に動かす(t *testing.
 
 	srv := &rtserver.Server{
 		Engine: m.Spec(), Provider: prov, Run: execx.Runner{}, Units: rtunit.Writer{Dir: "/run/systemd/system"}, User: name,
-		Mkdir: func(p string) error { return os.MkdirAll(p, 0o750) },
+		Mkdir:       rtserver.MakeDir,
+		MkdirParent: rtserver.MakeParentDir,
 		Chown: func(u, p string) error {
 			usr, err := user.Lookup(u)
 			if err != nil {
@@ -213,7 +214,8 @@ func TestServer_参照モジュールをsystemdでアップグレードできる
 
 	srv := &rtserver.Server{
 		Engine: m.Spec(), Provider: prov, Run: execx.Runner{}, Units: rtunit.Writer{Dir: "/run/systemd/system"}, User: name,
-		Mkdir: func(p string) error { return os.MkdirAll(p, 0o750) },
+		Mkdir:       rtserver.MakeDir,
+		MkdirParent: rtserver.MakeParentDir,
 		Chown: func(u, p string) error {
 			usr, err := user.Lookup(u)
 			if err != nil {

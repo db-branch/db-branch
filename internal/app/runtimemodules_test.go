@@ -35,10 +35,21 @@ type fakeUpgradeModule struct {
 	spec      *pb.EngineSpec
 	pathCalls [][2]string
 	pathErr   error
+	dsnCalls  []*pb.FormatDSNRequest
+	dsnResp   string
+	dsnErr    error
 }
 
 func (f *fakeUpgradeModule) Describe(context.Context, *pb.DescribeRequest) (*pb.EngineSpec, error) {
 	return f.spec, nil
+}
+
+func (f *fakeUpgradeModule) FormatDSN(_ context.Context, r *pb.FormatDSNRequest) (*pb.FormatDSNResponse, error) {
+	f.dsnCalls = append(f.dsnCalls, r)
+	if f.dsnErr != nil {
+		return nil, f.dsnErr
+	}
+	return &pb.FormatDSNResponse{Dsn: f.dsnResp}, nil
 }
 
 func (f *fakeUpgradeModule) CheckUpgradePath(_ context.Context, r *pb.CheckUpgradePathRequest) (*pb.Empty, error) {
@@ -90,7 +101,7 @@ func TestAttachEngine_upgrade宣言ありならCheckUpgradePathをプロバイ�
 		Protocols:    []domain.ManifestPort{{Name: "sql", Primary: true}},
 		Capabilities: map[string]bool{"upgrade": true},
 	}
-	if err := attachEngine(a, c, m, p); err != nil {
+	if err := attachEngine(a, c, m, p, discardLog()); err != nil {
 		t.Fatalf("attachEngine: %v", err)
 	}
 
@@ -142,7 +153,7 @@ func TestAttachEngine_upgrade宣言なしならCheckUpgradePathを設定しな�
 		Protocols:    []domain.ManifestPort{{Name: "sql", Primary: true}},
 		Capabilities: map[string]bool{"query": true},
 	}
-	if err := attachEngine(a, c, m, p); err != nil {
+	if err := attachEngine(a, c, m, p, discardLog()); err != nil {
 		t.Fatalf("attachEngine: %v", err)
 	}
 	spec, ok := domain.DefaultRuntimes.Spec(domain.Engine(engine))
@@ -159,6 +170,72 @@ func TestAttachEngine_upgrade宣言なしならCheckUpgradePathを設定しな�
 	}
 	if len(mod.pathCalls) != 0 {
 		t.Fatalf("provider CheckUpgradePath must not be called: %v", mod.pathCalls)
+	}
+}
+
+func TestAttachEngine_FormatDSNをモジュールのFormatDSNに配線する(t *testing.T) {
+	c := config.Default()
+	c.DataDir = t.TempDir()
+	c.Pool = "tank"
+	a, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const engine = "attachdsn"
+	wantDSN := "attachdsn://u:pw@10.0.0.5:27017/?authSource=admin&directConnection=true"
+	mod := &fakeUpgradeModule{
+		spec: &pb.EngineSpec{
+			Engine:      engine,
+			DisplayName: "AttachDSN",
+			Protocols:   []*pb.ProtocolPort{{Name: "doc", Primary: true}},
+		},
+		dsnResp: wantDSN,
+	}
+	p := connectTestProvider(t, mod)
+	m := domain.RuntimeManifest{
+		Engine:      engine,
+		DisplayName: "AttachDSN",
+		Protocols:   []domain.ManifestPort{{Name: "doc", Primary: true}},
+	}
+	if err := attachEngine(a, c, m, p, discardLog()); err != nil {
+		t.Fatalf("attachEngine: %v", err)
+	}
+
+	br := domain.Branch{
+		Runtime:  domain.RuntimeRef{Engine: engine, Version: "8.0.38"},
+		Port:     27017,
+		User:     "u",
+		Password: "pw",
+	}
+	if got := br.DSN("10.0.0.5"); got != wantDSN {
+		t.Fatalf("Branch.DSN = %q, want %q", got, wantDSN)
+	}
+	if len(mod.dsnCalls) != 1 {
+		t.Fatalf("dsnCalls = %d, want 1", len(mod.dsnCalls))
+	}
+	req := mod.dsnCalls[0]
+	if req.GetHost() != "10.0.0.5" || req.GetUser() != "u" || req.GetPassword() != "pw" ||
+		req.GetInstance().GetPorts()["doc"] != 27017 {
+		t.Fatalf("FormatDSN request = %+v", req)
+	}
+
+	mod.dsnErr = status.Error(codes.Unavailable, "module down")
+	wantFallback := "attachdsn://u:pw@10.0.0.5:27017/"
+	if got := br.DSN("10.0.0.5"); got != wantFallback {
+		t.Fatalf("Branch.DSN fallback = %q, want %q", got, wantFallback)
+	}
+
+	mod.dsnErr = nil
+	mod.dsnResp = ""
+	if got := br.DSN("10.0.0.5"); got != wantFallback {
+		t.Fatalf("Branch.DSN empty response fallback = %q, want %q", got, wantFallback)
+	}
+
+	if got := primaryProtocolName([]domain.ProtocolPort{{Name: "first"}}); got != "first" {
+		t.Fatalf("primaryProtocolName fallback = %q, want first", got)
+	}
+	if got := primaryProtocolName(nil); got != "" {
+		t.Fatalf("primaryProtocolName(nil) = %q, want empty", got)
 	}
 }
 
