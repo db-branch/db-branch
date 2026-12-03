@@ -107,10 +107,6 @@ func isRealDir(path string) bool {
 }
 
 func dropTrustedLine(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return err
-	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -128,7 +124,7 @@ func dropTrustedLine(path string) error {
 	if !changed {
 		return nil
 	}
-	return os.WriteFile(path, []byte(strings.Join(kept, "\n")), info.Mode().Perm())
+	return os.WriteFile(path, []byte(strings.Join(kept, "\n")), 0o644)
 }
 
 func markControlTrusted(path string) error {

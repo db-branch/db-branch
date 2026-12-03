@@ -252,6 +252,16 @@ func TestServer_PROJ環境変数と拡張利用記録とマイナーアップグ
 		t.Fatalf("PrepareStart left postgis trusted:\n%s", got)
 	}
 
+	// A PostGIS control file that cannot be corrected stops the start instead of leaving it trusted.
+	if os.Geteuid() != 0 {
+		writeControl(t, pgisCtl, "trusted = true\n")
+		_ = os.Chmod(pgisCtl, 0o444)
+		if _, err := prov.PrepareStart(ctx, inst); err == nil {
+			t.Fatal("PrepareStart must fail when postgis trusted cannot be withdrawn")
+		}
+		_ = os.Chmod(pgisCtl, 0o644)
+	}
+
 	// InstanceExtensions propagates systemd ActiveState lookup failure instead of falling back to cache.
 	f.sys.failOn = "--property=ActiveState"
 	if _, err := f.srv.InstanceExtensions(ctx, f.spec); err == nil {
@@ -439,5 +449,63 @@ func TestRevokePostGISTrusted_ランタイム外を指すリンクは書き換�
 func TestRevokePostGISTrusted_拡張が無いランタイムは何もしない(t *testing.T) {
 	if err := postgres.RevokePostGISTrusted(t.TempDir()); err != nil {
 		t.Fatalf("RevokePostGISTrusted(empty): %v", err)
+	}
+}
+
+func TestRevokePostGISTrusted_読み書きできないときは黙って成功せずエラーを返す(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission bits do not bind root")
+	}
+	newRT := func() (rt, extDir, ctl string) {
+		rt = t.TempDir()
+		extDir = filepath.Join(rt, "usr/share/postgresql/18/extension")
+		ctl = filepath.Join(extDir, "postgis-3.control")
+		writeControl(t, ctl, "trusted = true\n")
+		t.Cleanup(func() { _ = os.Chmod(extDir, 0o755); _ = os.Chmod(filepath.Dir(extDir), 0o755) })
+		return rt, extDir, ctl
+	}
+
+	rt, extDir, _ := newRT()
+	if err := os.Chmod(extDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.RevokePostGISTrusted(rt); err == nil {
+		t.Fatal("unreadable extension directory must be an error")
+	}
+
+	rt, _, ctl := newRT()
+	if err := os.Chmod(ctl, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.RevokePostGISTrusted(rt); err == nil {
+		t.Fatal("unreadable control file must be an error")
+	}
+
+	rt, _, ctl = newRT()
+	if err := os.Chmod(ctl, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.RevokePostGISTrusted(rt); err == nil {
+		t.Fatal("unwritable control file must be an error")
+	}
+
+	rt, extDir, _ = newRT()
+	pgDir := filepath.Dir(filepath.Dir(extDir))
+	t.Cleanup(func() { _ = os.Chmod(pgDir, 0o755) })
+	if err := os.Chmod(pgDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.RevokePostGISTrusted(rt); err == nil {
+		t.Fatal("unreadable postgresql directory must be an error")
+	}
+	if err := os.Chmod(pgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(filepath.Dir(extDir), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.RevokePostGISTrusted(rt); err != nil {
+		t.Fatalf("an unreadable major directory is not a real directory to us: %v", err)
 	}
 }
