@@ -231,15 +231,17 @@ func TestDocs_READMEの署名鍵指紋がaptSigningKeyFprと一致しビルド�
 	}
 }
 
-func TestDocs_CHANGELOGはv0_4_5の見出しとProtocol33の注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_4_6とv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	v046DateRe := regexp.MustCompile(`^## \[0\.4\.6\] - \d{4}-\d{2}-\d{2}$`)
 	releaseDateRe := regexp.MustCompile(`^## \[0\.4\.5\] - \d{4}-\d{2}-\d{2}$`)
 	var releases []string
 	var currentRelease, currentSub string
 	seenSub := map[string]bool{}
+	var v046Body, v046UpgradeNotes strings.Builder
 	var v045Body, v045UpgradeNotes strings.Builder
 
 	for _, rawLine := range strings.Split(string(raw), "\n") {
@@ -258,6 +260,14 @@ func TestDocs_CHANGELOGはv0_4_5の見出しとProtocol33の注意を含みセ�
 			seenSub[line] = true
 			currentSub = line
 		}
+		if v046DateRe.MatchString(line) || (currentRelease != "" && v046DateRe.MatchString(currentRelease)) {
+			v046Body.WriteString(line)
+			v046Body.WriteByte('\n')
+			if currentSub == "### Upgrade notes (read before upgrading)" {
+				v046UpgradeNotes.WriteString(line)
+				v046UpgradeNotes.WriteByte('\n')
+			}
+		}
 		if releaseDateRe.MatchString(line) || (currentRelease != "" && releaseDateRe.MatchString(currentRelease)) {
 			v045Body.WriteString(line)
 			v045Body.WriteByte('\n')
@@ -268,8 +278,14 @@ func TestDocs_CHANGELOGはv0_4_5の見出しとProtocol33の注意を含みセ�
 		}
 	}
 
-	v045Idx := -1
+	v046Idx, v045Idx := -1, -1
 	for i, r := range releases {
+		if v046DateRe.MatchString(r) {
+			if v046Idx != -1 {
+				t.Errorf("CHANGELOG.md has duplicate [0.4.6] release heading: %q", r)
+			}
+			v046Idx = i
+		}
 		if releaseDateRe.MatchString(r) {
 			if v045Idx != -1 {
 				t.Errorf("CHANGELOG.md has duplicate [0.4.5] release heading: %q", r)
@@ -277,14 +293,32 @@ func TestDocs_CHANGELOGはv0_4_5の見出しとProtocol33の注意を含みセ�
 			v045Idx = i
 		}
 	}
+	if v046Idx == -1 {
+		t.Fatalf("CHANGELOG.md missing release heading matching `## [0.4.6] - YYYY-MM-DD`; got %v", releases)
+	}
+	if v046Idx < 1 || releases[v046Idx-1] != "## [Unreleased]" {
+		t.Errorf("CHANGELOG.md [0.4.6] must appear immediately after ## [Unreleased]; got order %v", releases)
+	}
 	if v045Idx == -1 {
 		t.Fatalf("CHANGELOG.md missing release heading matching `## [0.4.5] - YYYY-MM-DD`; got %v", releases)
 	}
-	if v045Idx < 1 || releases[v045Idx-1] != "## [Unreleased]" {
-		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately after ## [Unreleased]; got order %v", releases)
+	if v045Idx != v046Idx+1 {
+		t.Errorf("CHANGELOG.md [0.4.6] must appear immediately before ## [0.4.5]; got order %v", releases)
 	}
 	if v045Idx+1 >= len(releases) || !strings.HasPrefix(releases[v045Idx+1], "## [0.4.4] - ") {
 		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately before ## [0.4.4]; got order %v", releases)
+	}
+
+	v046Notes := v046UpgradeNotes.String()
+	for _, want := range []string{"Protocol `33` → `36`", "Protocol `34`", "Protocol `35`", "Protocol `36`", "503 cluster_upgrading"} {
+		if !strings.Contains(v046Notes, want) {
+			t.Errorf("CHANGELOG.md [0.4.6] Upgrade notes missing %q", want)
+		}
+	}
+	for _, want := range []string{"RT-MODCLUSTER", "PG-EXT", "mariadb@", "FormatDSN"} {
+		if !strings.Contains(v046Body.String(), want) {
+			t.Errorf("CHANGELOG.md [0.4.6] missing expected content %q", want)
+		}
 	}
 
 	upgradeNotes := v045UpgradeNotes.String()
