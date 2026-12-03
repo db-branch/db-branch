@@ -22,6 +22,10 @@ type AsUser struct {
 	User string
 	// Lookup resolves User (default: user.Lookup).
 	Lookup func(name string) (*user.User, error)
+
+	// noSetGroups leaves the supplementary groups alone. Only tests set it, to
+	// run as the caller's own ids without privilege.
+	noSetGroups bool
 }
 
 // Run executes name with args and returns its standard output.
@@ -67,5 +71,5 @@ func (a AsUser) credential() (*syscall.Credential, error) {
 	if uid == 0 || gid == 0 {
 		return nil, fmt.Errorf("run as %s: refusing to run as root (uid %d, gid %d)", a.User, uid, gid)
 	}
-	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, nil
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), NoSetGroups: a.noSetGroups}, nil
 }

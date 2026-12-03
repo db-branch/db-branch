@@ -35,16 +35,17 @@ func TestAsUser_引いたuidとgidを資格情報にする(t *testing.T) {
 	}
 }
 
-func TestAsUser_rootで動くときは別ユーザーで実行する(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("needs root to change user")
+func TestAsUser_実行して標準出力とエラーを返す(t *testing.T) {
+	own := &user.User{Uid: strconv.Itoa(os.Getuid()), Gid: strconv.Itoa(os.Getgid())}
+	if os.Getuid() == 0 {
+		own = &user.User{Uid: "65534", Gid: "65534"} // root is refused: run as nobody
 	}
-	a := AsUser{User: "x", Lookup: func(string) (*user.User, error) { return &user.User{Uid: "65534", Gid: "65534"}, nil }}
-	out, err := a.RunInput(context.Background(), nil, "id", "-u")
-	if err != nil || strings.TrimSpace(string(out)) != "65534" {
+	a := AsUser{User: "x", Lookup: func(string) (*user.User, error) { return own, nil }, noSetGroups: os.Getuid() != 0}
+	out, err := a.RunInput(context.Background(), strings.NewReader("hi"), "cat")
+	if err != nil || string(out) != "hi" {
 		t.Fatalf("out = %q, err = %v", out, err)
 	}
-	if _, err := a.RunInput(context.Background(), nil, "sh", "-c", "exit 3"); err == nil {
+	if _, err := a.Run(context.Background(), "sh", "-c", "exit 3"); err == nil {
 		t.Error("want error from failing command")
 	}
 }
