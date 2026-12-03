@@ -1,6 +1,8 @@
 package packaging_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -690,5 +692,56 @@ func TestAgentUnit_起動回数の制限で更新中に止まらない(t *testin
 	}
 	if !strings.Contains(unit, "\nRestartSec=5s\n") {
 		t.Errorf("db-branch.service must keep RestartSec=5s so a crash loop stays slow")
+	}
+}
+
+// モジュールを入れるパッケージは、実行する権限(root か service)を宣言したマニフェストを
+// 同じディレクトリに置く。無いと agent は互換のために root で起動し、警告する。
+func TestモジュールのパッケージはバイナリごとにPrivilegeのマニフェストを同梱する(t *testing.T) {
+	configs, err := filepath.Glob("*/nfpm.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) == 0 {
+		t.Fatal("no nfpm.yaml found")
+	}
+	const modules = "/usr/lib/db-branch/modules/"
+	for _, cfg := range configs {
+		raw, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		dsts := map[string]string{} // dst -> src of the entry before it
+		for i, line := range lines {
+			if dst, ok := strings.CutPrefix(strings.TrimSpace(line), "dst: "); ok && i > 0 {
+				if src, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i-1]), "- ")), "src: "); ok {
+					dsts[dst] = src
+				}
+			}
+		}
+		for dst := range dsts {
+			if !strings.HasPrefix(dst, modules) || strings.HasSuffix(dst, ".module.json") {
+				continue
+			}
+			src, ok := dsts[dst+".module.json"]
+			if !ok {
+				t.Errorf("%s installs %s without %s.module.json", cfg, dst, dst)
+				continue
+			}
+			body, err := os.ReadFile(filepath.Join("..", src))
+			if err != nil {
+				t.Errorf("%s: %v", cfg, err)
+				continue
+			}
+			var m struct {
+				Privilege string `json:"privilege"`
+			}
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&m); err != nil || (m.Privilege != "root" && m.Privilege != "service") {
+				t.Errorf("%s: %s is not a privilege manifest (%q, %v)", cfg, src, m.Privilege, err)
+			}
+		}
 	}
 }

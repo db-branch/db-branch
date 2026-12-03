@@ -706,10 +706,56 @@ type Starter interface {
 	Start(ctx context.Context, h Host) error
 }
 
+// Privilege is the operating-system account a module process runs as. The
+// agent starts the module as the account its manifest names, and refuses one
+// that declares it needs more (root > service > isolated).
+type Privilege string
+
+const (
+	// PrivilegeRoot runs the module as root, the agent's own account. Only for
+	// a module that needs it: mounting file systems, running ZFS, or keeping
+	// data that the database service account must not read or change (an audit
+	// journal), or deciding who may do what (an authorizer or a policy), which
+	// the database service account must not be able to take over.
+	PrivilegeRoot Privilege = "root"
+	// PrivilegeService runs the module as the database service user
+	// (db-branch), with no supplementary groups and a minimal environment. It
+	// reaches the databases' sockets and data like the database servers do, and
+	// is what a module that works on a branch's data (a masker, a diff) needs.
+	PrivilegeService Privilege = "service"
+	// PrivilegeIsolated runs the module as an account of its own
+	// (db-branch-mod-<name>) that owns nothing else: for a module that needs
+	// only the agent's RPC, the network and its own directory.
+	PrivilegeIsolated Privilege = "isolated"
+)
+
+// Valid reports whether p is a privilege the agent knows.
+func (p Privilege) Valid() bool {
+	return p == PrivilegeRoot || p == PrivilegeService || p == PrivilegeIsolated
+}
+
+// Rank orders privileges: root 2, service 1, isolated 0 (unknown: -1).
+func (p Privilege) Rank() int {
+	switch p {
+	case PrivilegeRoot:
+		return 2
+	case PrivilegeService:
+		return 1
+	case PrivilegeIsolated:
+		return 0
+	}
+	return -1
+}
+
 // Module bundles the ports a module provides; unset ports keep the defaults.
 type Module struct {
-	Name              string
-	Version           string
+	Name    string
+	Version string
+	// Privilege is the least privilege the module needs. The agent starts the
+	// module as the account its manifest (<binary>.module.json) names, and
+	// refuses to run a module below what it declares here. Empty: the module
+	// predates this field, and the agent runs it as root and warns.
+	Privilege Privilege
 	Authenticator     Authenticator
 	PrincipalResolver PrincipalResolver
 	Authorizer        Authorizer

@@ -25,13 +25,23 @@ var ctx = context.Background()
 // The test binary doubles as a module when started with this variable.
 func TestMain(m *testing.M) {
 	if out := os.Getenv("DBB_TEST_MODULE_OUT"); out != "" {
-		plugin.Serve(ext.Module{Name: "test-module", Version: "0.1.0",
+		name := os.Getenv("DBB_TEST_MODULE_NAME")
+		if name == "" {
+			name = "test-module"
+		}
+		priv := ext.Privilege(os.Getenv("DBB_TEST_MODULE_PRIVILEGE"))
+		if os.Getenv("DBB_TEST_MODULE_LEAN") != "" { // a module with no port that decides or records trust
+			plugin.Serve(ext.Module{Name: name, Version: "0.1.0", Handler: hello{}, Privilege: priv})
+			return
+		}
+		plugin.Serve(ext.Module{Name: name, Version: "0.1.0",
 			Authenticator: tokens{}, Authorizer: readOnly{}, AuditSink: fileSink(out),
 			Router: noRouter{}, Ports: map[string]int{"mysql": 6033},
 			Settings: []ext.Setting{{Key: "k", Type: "string"}}, Configurable: noConfig{},
 			Handler: hello{}, Pages: []ext.Page{{Path: "/ui/", Title: "Test"}}, Starter: &keeper{}, RequiresLicense: true,
 			PublicPaths: []string{"/sso/"}, LoginMethods: []ext.LoginMethod{{Label: "SSO", Path: "/sso/start"}},
-			BranchPolicy: twoMax{}, PrincipalResolver: tokens{}})
+			BranchPolicy: twoMax{}, PrincipalResolver: tokens{},
+			Privilege: priv})
 		return
 	}
 	os.Exit(m.Run())
@@ -95,6 +105,20 @@ func (hello) Serve(_ context.Context, r ext.Request) (ext.Response, error) {
 	switch r.Path {
 	case "/env":
 		return ext.Response{Status: 200, Body: []byte(os.Getenv(r.RawQuery))}, nil
+	case "/id":
+		groups, _ := os.Getgroups()
+		return ext.Response{Status: 200, Body: []byte(fmt.Sprintf("%d %d %v", os.Getuid(), os.Getgid(), groups))}, nil
+	case "/read":
+		b, err := os.ReadFile(r.RawQuery)
+		if err != nil {
+			return ext.Response{Status: 403, Body: []byte(err.Error())}, nil
+		}
+		return ext.Response{Status: 200, Body: b}, nil
+	case "/write":
+		if err := os.WriteFile(r.RawQuery, []byte("planted"), 0o600); err != nil {
+			return ext.Response{Status: 403, Body: []byte(err.Error())}, nil
+		}
+		return ext.Response{Status: 200}, nil
 	case "/cwd":
 		wd, err := os.Getwd()
 		if err != nil {

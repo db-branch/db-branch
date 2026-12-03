@@ -82,14 +82,21 @@ func (u *Users) lookupShell(username string) (string, error) {
 
 // EnsureSystemUser idempotently ensures that the isolated OS user and group
 // for username exist. Only "db-branch-rt-<engine>" names whose engine satisfies
-// domain.ValidRuntimeModuleEngine are accepted.
+// domain.ValidRuntimeModuleEngine, and "db-branch-mod-<module>" names (see
+// domain.ValidModuleAccount), are accepted.
 func (u *Users) EnsureSystemUser(ctx context.Context, username string) (created bool, uid, gid uint32, err error) {
-	engine, ok := strings.CutPrefix(username, domain.RuntimeUserPrefix)
-	if !ok {
-		return false, 0, 0, fmt.Errorf("%w: system user %q must start with %q", domain.ErrInvalidModule, username, domain.RuntimeUserPrefix)
-	}
-	if err := domain.ValidRuntimeModuleEngine(engine); err != nil {
-		return false, 0, 0, fmt.Errorf("%w: system user %q has invalid engine %q", err, username, engine)
+	if module, isModule := strings.CutPrefix(username, domain.ModuleUserPrefix); isModule {
+		if !domain.ValidModuleAccount(module) {
+			return false, 0, 0, fmt.Errorf("%w: system user %q has an invalid module name %q", domain.ErrInvalidModule, username, module)
+		}
+	} else {
+		engine, ok := strings.CutPrefix(username, domain.RuntimeUserPrefix)
+		if !ok {
+			return false, 0, 0, fmt.Errorf("%w: system user %q must start with %q", domain.ErrInvalidModule, username, domain.RuntimeUserPrefix)
+		}
+		if err := domain.ValidRuntimeModuleEngine(engine); err != nil {
+			return false, 0, 0, fmt.Errorf("%w: system user %q has invalid engine %q", err, username, engine)
+		}
 	}
 
 	run := u.runner()

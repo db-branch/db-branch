@@ -42,6 +42,9 @@ var (
 	// ErrUntrusted is returned for a file the core must not run or read: not owned by root,
 	// writable by others, a symbolic link, or not the kind of file it should be.
 	ErrUntrusted = errors.New("runtime module file is not trusted")
+	// ErrKeyNotBound is returned when the key that signed a module is not the key it was installed
+	// with (.source.json): another trusted key must not be able to vouch for this engine.
+	ErrKeyNotBound = errors.New("runtime module is not signed by the key it was installed with")
 
 	enginePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	keyIDPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -65,6 +68,9 @@ type Loaded struct {
 	Signed   bool
 	// KeyID names the trusted key that verified the signature.
 	KeyID string
+	// KeyBound: .source.json records the key the module was installed with, and it is the key
+	// that signed it. False for a module without .source.json (installed from a package).
+	KeyBound bool
 	// Warning is set when the module loaded without a signature.
 	Warning string
 }
@@ -151,6 +157,10 @@ func (l Loader) VerifyDir(dir, engine string, strict bool) (Loaded, error) {
 	if err != nil {
 		return Loaded{}, err
 	}
+	bound, err := l.checkKeyBinding(dir, engine, keyID)
+	if err != nil {
+		return Loaded{}, err
+	}
 	manifest, err := domain.ParseManifestIn(l.RootDir(), manData)
 	if err != nil {
 		return Loaded{}, err
@@ -179,8 +189,33 @@ func (l Loader) VerifyDir(dir, engine string, strict bool) (Loaded, error) {
 		Manifest: manifest,
 		Signed:   signed,
 		KeyID:    keyID,
+		KeyBound: bound,
 		Warning:  warning,
 	}, nil
+}
+
+// checkKeyBinding ties the engine to the key it was installed with. The
+// trusted-keys directory is shared by every engine, so a valid signature alone
+// would let a key trusted for one engine vouch for another, or let the
+// signature be removed when unsigned modules are allowed. .source.json (root
+// owned, written at install) names the install key: the signature must be that
+// key's. A module without .source.json (a package install) is not bound.
+func (l Loader) checkKeyBinding(dir, engine, signedBy string) (bool, error) {
+	src, err := l.ReadModuleSource(dir)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s of runtime module %s: %w", SourceMetadataFile, engine, err)
+	}
+	if signedBy != src.KeyID {
+		got := signedBy
+		if got == "" {
+			got = "no key (unsigned)"
+		}
+		return false, fmt.Errorf("%w: %s was installed with key %q but is signed by %s; remove it (db-branch module remove) and install it again to accept a different key", ErrKeyNotBound, engine, src.KeyID, got)
+	}
+	return true, nil
 }
 
 // LoadAll loads every engine directory under Root, in name order; a broken

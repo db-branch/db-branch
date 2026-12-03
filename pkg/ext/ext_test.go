@@ -435,3 +435,17 @@ func TestTokenRestrictions_ロールから許可BaseとTeamを取り出す(t *te
 		t.Errorf("TokenTeam = %q, want payments", team)
 	}
 }
+
+func TestPrivilege_序列は_root_service_isolated_の順で_未知の値は無効(t *testing.T) {
+	order := []ext.Privilege{ext.PrivilegeIsolated, ext.PrivilegeService, ext.PrivilegeRoot}
+	for i, p := range order {
+		if !p.Valid() || p.Rank() != i {
+			t.Errorf("%q: Valid = %v, Rank = %d, want valid and %d", p, p.Valid(), p.Rank(), i)
+		}
+	}
+	for _, p := range []ext.Privilege{"", "admin", "Root", "root "} {
+		if p.Valid() || p.Rank() != -1 {
+			t.Errorf("%q: Valid = %v, Rank = %d, want invalid and -1", p, p.Valid(), p.Rank())
+		}
+	}
+}

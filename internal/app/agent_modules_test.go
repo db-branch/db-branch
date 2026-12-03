@@ -907,3 +907,24 @@ type atomicInt struct {
 
 func (a *atomicInt) Add(d int) { a.v.Lock(); a.n += d; a.v.Unlock() }
 func (a *atomicInt) Load() int { a.v.Lock(); defer a.v.Unlock(); return a.n }
+
+func TestModuleServiceUser_モジュールのサービスユーザーはデータベースのサービスユーザーと同じ(t *testing.T) {
+	if plugin.ServiceUser != ServiceUser {
+		t.Fatalf("plugin.ServiceUser = %q, app.ServiceUser = %q", plugin.ServiceUser, ServiceUser)
+	}
+}
+
+func TestModuleUserPrefix_ドメインの前置きとプラグインの前置きが一致する(t *testing.T) {
+	if domain.ModuleUserPrefix != plugin.ServiceUserPrefix {
+		t.Fatalf("domain.ModuleUserPrefix = %q, plugin.ServiceUserPrefix = %q", domain.ModuleUserPrefix, plugin.ServiceUserPrefix)
+	}
+}
+
+func TestModuleAccount_ドメインの規則とプラグインの規則が一致する(t *testing.T) {
+	for _, name := range []string{"audit", "10-test", "greenmask-mysql", "", "Audit", "a_b", "-x", "a.b", "this-name-is-far-too-long", "012345678901234567", "0123456789012345678"} {
+		_, err := plugin.ServiceUserFor(name)
+		if (err == nil) != domain.ValidModuleAccount(name) {
+			t.Errorf("%q: plugin accepts = %v, domain accepts = %v", name, err == nil, domain.ValidModuleAccount(name))
+		}
+	}
+}

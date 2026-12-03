@@ -24,6 +24,12 @@ const (
 	SupportedRuntimeAPIVersion = 1
 	// RuntimeUserPrefix starts the OS user of an external engine: prefix + engine.
 	RuntimeUserPrefix = "db-branch-rt-"
+	// ModuleUserPrefix starts the OS user of an agent module that needs no root
+	// (declared privilege "service"): prefix + the module's name. Each module
+	// has an account of its own, and none is db-branch, which database servers
+	// run as and a branch login can reach. Keep it equal to
+	// plugin.ServiceUserPrefix (a test does).
+	ModuleUserPrefix = "db-branch-mod-"
 	// maxUserName is the longest login name Linux accepts.
 	maxUserName = 32
 )
@@ -231,3 +237,11 @@ func (m RuntimeManifest) CheckDescribe(d EngineSpec) error {
 func sameProps(a, b map[string]string) bool {
 	return maps.Equal(a, b)
 }
+
+var moduleAccountPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,17}$`)
+
+// ValidModuleAccount reports whether name can follow ModuleUserPrefix: short
+// enough that the whole account name fits the 32 characters of a Linux user
+// name, and only lower-case letters, digits and "-". Keep it equal to
+// plugin.ServiceUserFor's rule (a test does).
+func ValidModuleAccount(name string) bool { return moduleAccountPattern.MatchString(name) }

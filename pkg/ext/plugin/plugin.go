@@ -101,6 +101,9 @@ type Info struct {
 	Pages                           []ext.Page
 	// HostStreams declares which StartArgs broker streams this binary dials.
 	HostStreams HostStreamMask
+	// Privilege is the least privilege the module declares it needs (empty for
+	// a module built before the field existed).
+	Privilege ext.Privilege
 }
 
 // Serve runs m until the agent stops it. Call it from the module's main.
@@ -231,7 +234,7 @@ func (s *rpcServer) Info(_ struct{}, out *Info) error {
 		Storage: s.m.Storage != nil, SharedStorage: s.m.SharedStorage,
 		Masker: s.m.Masker != nil, MaskPolicy: s.m.MaskPolicy != nil, RefreshFollower: s.m.RefreshFollower != nil,
 		ServerOptioner: s.m.ServerOptioner != nil, RestoreFinisher: s.m.RestoreFinisher != nil,
-		HostStreams: currentHostStreams}
+		HostStreams: currentHostStreams, Privilege: s.m.Privilege}
 	return nil
 }
 
@@ -1105,6 +1108,14 @@ type Loaded struct {
 	Path   string
 	Info   Info
 	Module ext.Module
+	// Privilege is the account the process runs as: what its manifest names,
+	// or root for a module without one.
+	Privilege ext.Privilege
+	// Cred is the service account's credential for a module run as it; nil
+	// for a module run as root.
+	Cred *syscall.Credential
+	// Legacy: the module has no manifest, so it runs as root for compatibility.
+	Legacy bool
 	client *goplugin.Client
 }
 
@@ -1127,6 +1138,12 @@ func fileOwner(fi fs.FileInfo) (uint32, bool) {
 type loader struct {
 	trustRoot string
 	ownerOf   func(fs.FileInfo) (uint32, bool)
+	// serviceCred resolves the account of a service module (default: look it
+	// up).
+	serviceCred func(user string) (*syscall.Credential, error)
+	// prepareDir makes the directory of a module that runs as an unprivileged
+	// account, owned by it, before the module's process starts.
+	prepareDir func(name string, cred *syscall.Credential) error
 }
 
 func (l loader) owner(fi fs.FileInfo) (uint32, bool) {
@@ -1150,6 +1167,12 @@ func classifyOpenErr(path string, err error) error {
 }
 
 func (l loader) checkTrustInfo(path string, fi fs.FileInfo, wantDir bool) error {
+	return l.checkTrustFile(path, fi, wantDir, !wantDir)
+}
+
+// checkTrustFile checks type, mode bits and owner; wantExec asks for the
+// owner-execute bit (a binary, not a manifest).
+func (l loader) checkTrustFile(path string, fi fs.FileInfo, wantDir, wantExec bool) error {
 	mode := fi.Mode()
 	if wantDir {
 		if !mode.IsDir() {
@@ -1172,7 +1195,7 @@ func (l loader) checkTrustInfo(path string, fi fs.FileInfo, wantDir bool) error 
 	if perm&0o022 != 0 {
 		return fmt.Errorf("%w: %s is writable by group or others (%04o)", ErrUntrusted, path, perm)
 	}
-	if !wantDir && perm&0o100 == 0 {
+	if wantExec && perm&0o100 == 0 {
 		return fmt.Errorf("%w: %s is not executable by owner (%04o)", ErrUntrusted, path, perm)
 	}
 	return nil
@@ -1246,8 +1269,35 @@ func (l loader) openTrustedDir(dir string) (*os.File, string, error) {
 // Each module process runs with working directory "/" and a minimal explicit
 // environment (PATH=/usr/sbin:/usr/bin:/sbin:/bin); the agent's host
 // environment is not inherited. A missing dir means no modules.
+//
+// The account a module runs as comes from its manifest, <binary>.module.json
+// next to it (root-owned, not writable by others, not a link):
+// {"privilege":"service"} runs it as its own account, ServiceUserPrefix + its
+// name, with no supplementary groups,
+// {"privilege":"root"} as the agent. A module without a manifest runs as root
+// for compatibility, with a warning. An invalid manifest, or a service account
+// that cannot be used, stops that module from starting: it is never run as
+// root instead.
 func Load(dir string, log *slog.Logger) ([]*Loaded, error) {
 	return (loader{}).load(dir, log)
+}
+
+// Options are what the agent supplies to LoadWith.
+type Options struct {
+	// ServiceCred resolves the account of a module declared service or isolated
+	// (the agent creates an isolated module's account first). Default: look the
+	// account up.
+	ServiceCred func(user string) (*syscall.Credential, error)
+	// PrepareDir makes the directory of a module that runs as an unprivileged
+	// account (named by its binary) owned by cred, before the module's process
+	// starts: while it runs, it could race the change. A module for which it
+	// fails is not started. Default: nothing.
+	PrepareDir func(name string, cred *syscall.Credential) error
+}
+
+// LoadWith is Load with the agent's hooks.
+func LoadWith(dir string, log *slog.Logger, o Options) ([]*Loaded, error) {
+	return (loader{serviceCred: o.ServiceCred, prepareDir: o.PrepareDir}).load(dir, log)
 }
 
 func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
@@ -1274,10 +1324,13 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	type candidate struct {
-		name string
-		path string
-		mod  *Loaded
-		err  error
+		name   string
+		path   string
+		priv   ext.Privilege
+		legacy bool
+		cred   *syscall.Credential
+		mod    *Loaded
+		err    error
 	}
 	var candidates []candidate
 	var errs []error
@@ -1316,24 +1369,70 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 			errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
 			continue
 		}
-		candidates = append(candidates, candidate{name: name, path: path})
+		c := candidate{name: name, path: path, priv: ext.PrivilegeRoot}
+		declared := false
+		if prev, ok, err := l.readPrivilege(df, cleanDir, name); err != nil {
+			log.Warn("skipping module with an unusable privilege manifest", "path", path, "err", err)
+			errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
+			continue
+		} else if ok {
+			c.priv, declared = prev, true
+		}
+		c.legacy = !declared
+		if c.priv != ext.PrivilegeRoot {
+			cred, err := l.credentialFor(c.priv, name, info.Mode().Perm())
+			if err != nil {
+				log.Warn("skipping module", "path", path, "err", err)
+				errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
+				continue
+			}
+			if l.prepareDir != nil {
+				if err := l.prepareDir(name, cred); err != nil {
+					err = fmt.Errorf("module %s: preparing its directory: %w", name, err)
+					log.Warn("skipping module", "path", path, "err", err)
+					errs = append(errs, &LoadError{Name: name, Path: path, Err: err})
+					continue
+				}
+			}
+			c.cred = cred
+		}
+		candidates = append(candidates, c)
 	}
 	var wg sync.WaitGroup
 	for i := range candidates {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			candidates[i].mod, candidates[i].err = start(candidates[i].path)
+			c := &candidates[i]
+			c.mod, c.err = start(c.path, c.priv, c.cred, c.legacy)
 		}(i)
 	}
 	wg.Wait()
 	var out []*Loaded
+	owner := map[string]string{} // module name -> the binary that has it
 	for _, c := range candidates {
 		if c.err != nil {
 			errs = append(errs, &LoadError{Name: c.name, Path: c.path, Err: c.err})
 			continue
 		}
-		log.Info("module loaded", "name", c.mod.Info.Name, "version", c.mod.Info.Version, "path", c.path)
+		// A name is the module's identity: its directory, its settings and its
+		// store follow it, so two modules must not share one.
+		if first, dup := owner[c.mod.Info.Name]; dup {
+			c.mod.Close()
+			err := fmt.Errorf("module name %q is already used by %s", c.mod.Info.Name, first)
+			log.Warn("skipping module", "path", c.path, "err", err)
+			errs = append(errs, &LoadError{Name: c.name, Path: c.path, Err: err})
+			continue
+		}
+		owner[c.mod.Info.Name] = c.path
+		log.Info("module loaded", "name", c.mod.Info.Name, "version", c.mod.Info.Version, "path", c.path, "privilege", c.mod.Privilege)
+		switch {
+		case c.legacy:
+			log.Warn("module has no privilege manifest, so it runs as root (kept for compatibility); the package should ship "+c.name+ManifestSuffix,
+				"path", c.path, "declares", c.mod.Info.Privilege)
+		case c.mod.Info.Privilege.Valid() && c.mod.Info.Privilege.Rank() < c.priv.Rank():
+			log.Info("module runs with more privilege than it declares it needs", "path", c.path, "runs_as", c.priv, "declares", c.mod.Info.Privilege)
+		}
 		out = append(out, c.mod)
 	}
 	return out, errors.Join(errs...)
@@ -1341,11 +1440,11 @@ func (l loader) load(dir string, log *slog.Logger) ([]*Loaded, error) {
 
 const defaultModulePATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
-func start(path string) (*Loaded, error) {
+func start(path string, priv ext.Privilege, cred *syscall.Credential, legacy bool) (*Loaded, error) {
 	cmd := exec.Command(path)
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=" + defaultModulePATH}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred}
 	client := goplugin.NewClient(&goplugin.ClientConfig{
 		HandshakeConfig:  Handshake,
 		Plugins:          map[string]goplugin.Plugin{pluginName: &modulePlugin{}},
@@ -1378,7 +1477,33 @@ func start(path string) (*Loaded, error) {
 	if err != nil {
 		return abort(err)
 	}
-	m := ext.Module{Name: info.Name, Version: info.Version}
+	if info.Privilege != "" && !info.Privilege.Valid() {
+		return abort(fmt.Errorf("module declares an unknown privilege %q", info.Privilege))
+	}
+	if !validModuleName(info.Name) {
+		return abort(fmt.Errorf("module name %q cannot be a directory name", info.Name))
+	}
+	if priv != ext.PrivilegeRoot {
+		// The module's directory and account were chosen from its binary's name,
+		// which root installed. A name it gave itself could point its directory,
+		// which is handed to its account, at another module's.
+		if info.Name != filepath.Base(path) {
+			return abort(fmt.Errorf("module %q runs as an unprivileged account, so it must be named like its binary %q", info.Name, filepath.Base(path)))
+		}
+	}
+	if priv == ext.PrivilegeService {
+		if ports := trustPorts(info); len(ports) > 0 {
+			return abort(fmt.Errorf("module %q is declared privilege service, which is the database servers' account and can be reached through a branch login; "+
+				"a module with a say in who may do what or what is recorded (%s) must be root or isolated",
+				info.Name, strings.Join(ports, ", ")))
+		}
+	}
+	if info.Privilege.Valid() && info.Privilege.Rank() > priv.Rank() {
+		return abort(fmt.Errorf("module needs %s (it declares privilege %q) but %s starts it as %q; "+
+			"it would fail on the operations that need it. Raise the manifest only for a module you trust with that privilege",
+			info.Privilege, info.Privilege, filepath.Base(path)+ManifestSuffix, priv))
+	}
+	m := ext.Module{Name: info.Name, Version: info.Version, Privilege: info.Privilege}
 	if info.Authenticator {
 		m.Authenticator = remote
 		if info.PasswordChanger {
@@ -1429,5 +1554,37 @@ func start(path string) (*Loaded, error) {
 	if info.RestoreFinisher {
 		m.RestoreFinisher = remote
 	}
-	return &Loaded{Path: path, Info: info, Module: m, client: client}, nil
+	return &Loaded{Path: path, Info: info, Module: m, Privilege: priv, Cred: cred, Legacy: legacy, client: client}, nil
+}
+
+// validModuleName reports whether a module's name can be a directory name.
+func validModuleName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	for _, r := range name {
+		if r == '/' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// trustPorts lists the ports of a module that decide or record trust: whom to
+// let in and what to allow, what is audited, and where data lives.
+func trustPorts(i Info) []string {
+	var out []string
+	for _, p := range []struct {
+		has  bool
+		name string
+	}{
+		{i.Authenticator, "authenticator"}, {i.PrincipalResolver, "principal resolver"}, {i.Authorizer, "authorizer"},
+		{i.Sink, "audit sink"}, {i.BranchPolicy || i.BranchExtendPolicy || i.BranchTTLCap, "branch policy"},
+		{i.MaskPolicy, "mask policy"}, {i.Storage, "storage"},
+	} {
+		if p.has {
+			out = append(out, p.name)
+		}
+	}
+	return out
 }

@@ -26,6 +26,13 @@ contents:
     dst: /usr/lib/db-branch/modules/proxysql
     file_info:
       mode: 0755
+  # The account the agent starts the module as (docs/modules.md). root: its
+  # admin credential file under /var/lib/db-branch/proxysql predates the
+  # module's own directory and is owned by root.
+  - src: packaging/proxysql/proxysql.module.json
+    dst: /usr/lib/db-branch/modules/proxysql.module.json
+    file_info:
+      mode: 0644
   - src: packaging/proxysql/copyright
     dst: /usr/share/doc/db-branch-proxysql/copyright
     file_info:

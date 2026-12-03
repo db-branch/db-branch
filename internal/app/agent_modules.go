@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -23,11 +24,13 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/clusterpki"
 	"github.com/db-branch/db-branch/internal/infrastructure/config"
 	"github.com/db-branch/db-branch/internal/infrastructure/execx"
+	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
 	"github.com/db-branch/db-branch/internal/infrastructure/licenseclient"
 	"github.com/db-branch/db-branch/internal/infrastructure/modmask"
 	"github.com/db-branch/db-branch/internal/infrastructure/notifier"
 	"github.com/db-branch/db-branch/internal/infrastructure/portreserve"
 	"github.com/db-branch/db-branch/internal/infrastructure/retry"
+	"github.com/db-branch/db-branch/internal/infrastructure/sysuser"
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/usecase/arccap"
 	"github.com/db-branch/db-branch/internal/usecase/auth"
@@ -892,8 +895,11 @@ func (s *moduleStarter) runDue(ctx context.Context, force bool) {
 		go func(m *plugin.Loaded) {
 			defer wg.Done()
 			h := s.hostOf(m.Info.Name)
-			if h.DataDir != "" {
-				if err := os.MkdirAll(h.DataDir, 0o700); err != nil {
+			// A module run as an unprivileged account had its directory made before
+			// its process started (plugin.Options.PrepareDir); root's is made here,
+			// under the name it gave.
+			if h.DataDir != "" && m.Cred == nil {
+				if err := prepareModuleDir(filepath.Dir(h.DataDir), filepath.Base(h.DataDir), nil); err != nil {
 					s.finishAttempt(m, fmt.Errorf("module directory: %w", err))
 					return
 				}
@@ -1205,4 +1211,36 @@ func attachStorage(ctx context.Context, a *App, mods []*plugin.Loaded, log *slog
 		return
 	}
 	log.Warn("storage module not loaded: bases and branches are unavailable until it is installed", "module", a.modStorage.Module)
+}
+
+// moduleServiceCredential resolves the account of a module declared
+// privilege "service" (the database service user, which the package creates)
+// or "isolated" (an account of its own, created the first time it is needed:
+// a package install does not touch accounts beyond its own). A module whose
+// account cannot be had does not start; it is never run as root instead.
+func moduleServiceCredential(log *slog.Logger) func(user string) (*syscall.Credential, error) {
+	users := &sysuser.Users{}
+	return func(user string) (*syscall.Credential, error) {
+		if strings.HasPrefix(user, domain.ModuleUserPrefix) {
+			created, uid, gid, err := users.EnsureSystemUser(context.Background(), user)
+			if err != nil {
+				return nil, err
+			}
+			if created {
+				log.Info("created a module account", "user", user, "uid", uid, "gid", gid)
+			}
+		}
+		// No Groups: the module starts with none of the agent's.
+		return plugin.LookupCredential(user)
+	}
+}
+
+// prepareModuleDir gives a module its node-local directory, owned by the
+// account the module runs as: the agent's own (root) when cred is nil.
+func prepareModuleDir(root, name string, cred *syscall.Credential) error {
+	uid, gid := os.Geteuid(), os.Getegid()
+	if cred != nil {
+		uid, gid = int(cred.Uid), int(cred.Gid)
+	}
+	return fsutil.EnsureModuleDir(root, name, uid, gid)
 }

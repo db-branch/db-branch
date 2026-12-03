@@ -18,6 +18,7 @@ func main() {
 	plugin.Serve(ext.Module{
 		Name:         "proxysql",
 		Version:      version,
+		Privilege:    ext.PrivilegeRoot, // its credential file under /var/lib/db-branch/proxysql is root's
 		Router:       r,
 		Configurable: r,
 		Handler:      r,
