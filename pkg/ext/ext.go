@@ -753,6 +753,12 @@ type Module struct {
 
 // DBAccess is how a tool on the node reaches a database server as its
 // local admin: over the local socket, without a password.
+//
+// The admin is a superuser. A module that connects as the admin should not
+// depend on session settings stored in the database: for PostgreSQL, apply
+// Env (PGOPTIONS fixes search_path to pg_catalog,pg_temp) or give the same
+// options as startup parameters, and name catalog objects and functions with
+// their schema (pg_catalog.pg_extension).
 type DBAccess struct {
 	Engine string `json:"engine"` // "mysql", "mariadb", or "postgres"
 	// Host and Port reach it over TCP (tools without socket support need

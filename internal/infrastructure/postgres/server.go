@@ -71,9 +71,20 @@ func (p *Server) bin(s domain.Server, name string) string {
 	return filepath.Join(p.RuntimeDir(s.Runtime), "bin", name)
 }
 
-// tool runs a runtime binary with its bundled libpq.
+// clientOptions are what every maintenance connection of the local
+// superuser carries (see domain.PostgresAdminOptions).
+const clientOptions = domain.PostgresAdminOptions
+
+// tool runs a runtime binary with its bundled libpq. A client that opens
+// database sessions (psql, vacuumdb) connects as the local superuser, so it
+// carries clientOptions. (ExecAs does not come through here: the branch login
+// runs with its own settings.)
 func (p *Server) tool(s domain.Server, name string, args ...string) (string, []string) {
-	return "env", append([]string{"LD_LIBRARY_PATH=" + p.lib(s), p.bin(s, name)}, args...)
+	env := []string{"LD_LIBRARY_PATH=" + p.lib(s)}
+	if name == "psql" || name == "vacuumdb" {
+		env = append(env, "PGOPTIONS="+clientOptions)
+	}
+	return "env", append(append(env, p.bin(s, name)), args...)
 }
 
 func (p *Server) writeConfig(s domain.Server) error {
@@ -354,7 +365,8 @@ func (p *Server) Admin(s domain.Server) domain.AdminAccess {
 		host = "127.0.0.1"
 	}
 	return domain.AdminAccess{Engine: domain.Postgres, Host: host, Socket: p.sockDir(s), Port: s.Port, User: Superuser,
-		BinDir: filepath.Join(p.RuntimeDir(s.Runtime), "bin"), LibDir: p.lib(s)}
+		BinDir: filepath.Join(p.RuntimeDir(s.Runtime), "bin"), LibDir: p.lib(s),
+		Env: map[string]string{"PGOPTIONS": clientOptions}}
 }
 
 // Exec runs sql as the local superuser.
@@ -417,10 +429,10 @@ func (p *Server) CreateUser(ctx context.Context, s domain.Server, user, password
 	pwLit := quotePGLiteral(password)
 	oLit, oIdent := quotePGLiteral(OwnerRole), quotePGIdent(OwnerRole)
 	body := fmt.Sprintf(`BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = %[4]s) THEN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[4]s) THEN
     CREATE ROLE %[5]s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
   END IF;
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = %[1]s) THEN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[1]s) THEN
     ALTER ROLE %[2]s WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %[3]s;
   ELSE
     CREATE ROLE %[2]s WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %[3]s;
@@ -451,8 +463,8 @@ func (p *Server) DropUser(ctx context.Context, s domain.Server, user string) err
 		return err
 	}
 	dbBody := fmt.Sprintf(`BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = %[1]s) THEN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = %[3]s) THEN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[1]s) THEN
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[3]s) THEN
       REASSIGN OWNED BY %[2]s TO %[4]s;
     END IF;
     DROP OWNED BY %[2]s;
@@ -467,8 +479,8 @@ END`, uLit, uIdent, oLit, oIdent)
 		}
 	}
 	dropBody := fmt.Sprintf(`BEGIN
-  IF EXISTS (SELECT FROM pg_roles WHERE rolname = %[1]s) THEN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = %[3]s) THEN
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[1]s) THEN
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[3]s) THEN
       REVOKE %[4]s FROM %[2]s;
     END IF;
     DROP ROLE %[2]s;
@@ -515,7 +527,7 @@ func (p *Server) UpdateStats(ctx context.Context, s domain.Server) error {
 	// The snapshot this is for carries the objects owned by OwnerRole, so a
 	// branch's login finds them in order at once.
 	if err := p.Exec(ctx, s, `DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'db_branch_owner') THEN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'db_branch_owner') THEN
     CREATE ROLE db_branch_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
   END IF;
 END $$;`); err != nil {

@@ -136,7 +136,7 @@ func (m *Merger) computePostgresDigest(ctx context.Context, db *sql.DB, tm table
 	qSchema, qTbl := quoteIdent(domain.Postgres, tm.Schema), quoteIdent(domain.Postgres, tm.Name)
 	label := sanitizeCommentLabel(tm.Database) + "." + sanitizeCommentLabel(tm.Name)
 	if len(tm.DataColumns) == 0 {
-		q := fmt.Sprintf("/* db-branch:table-digest %s */ SELECT COUNT(*) FROM %s.%s", label, qSchema, qTbl)
+		q := fmt.Sprintf("/* db-branch:table-digest %s */ SELECT pg_catalog.count(*) FROM %s.%s", label, qSchema, qTbl)
 		var cnt int64
 		if err := db.QueryRowContext(ctx, q).Scan(&cnt); err != nil {
 			return digestQueryErr(ctx, err)
@@ -153,17 +153,17 @@ func (m *Merger) computePostgresDigest(ctx context.Context, db *sql.DB, tm table
 	}
 	q := fmt.Sprintf(
 		"/* db-branch:table-digest %s */ "+
-			"SELECT COUNT(*), "+
-			"COALESCE(SUM(h1), 0)::text, "+
-			"COALESCE(SUM(h2), 0)::text, "+
-			"COALESCE(BIT_XOR(h3), 0), "+
-			"COALESCE(BIT_XOR(h4), 0) "+
+			"SELECT pg_catalog.count(*), "+
+			"COALESCE(pg_catalog.sum(h1), 0)::text, "+
+			"COALESCE(pg_catalog.sum(h2), 0)::text, "+
+			"COALESCE(pg_catalog.bit_xor(h3), 0), "+
+			"COALESCE(pg_catalog.bit_xor(h4), 0) "+
 			"FROM ("+
-			"SELECT ('x' || encode(substring(h FROM 1 FOR 8), 'hex'))::bit(64)::bigint AS h1, "+
-			"('x' || encode(substring(h FROM 9 FOR 8), 'hex'))::bit(64)::bigint AS h2, "+
-			"('x' || encode(substring(h FROM 17 FOR 8), 'hex'))::bit(64)::bigint AS h3, "+
-			"('x' || encode(substring(h FROM 25 FOR 8), 'hex'))::bit(64)::bigint AS h4 "+
-			"FROM (SELECT sha256(textsend(ROW(%s)::text)) AS h FROM %s.%s) raw_h"+
+			"SELECT ('x' || pg_catalog.encode(substring(h FROM 1 FOR 8), 'hex'))::bit(64)::bigint AS h1, "+
+			"('x' || pg_catalog.encode(substring(h FROM 9 FOR 8), 'hex'))::bit(64)::bigint AS h2, "+
+			"('x' || pg_catalog.encode(substring(h FROM 17 FOR 8), 'hex'))::bit(64)::bigint AS h3, "+
+			"('x' || pg_catalog.encode(substring(h FROM 25 FOR 8), 'hex'))::bit(64)::bigint AS h4 "+
+			"FROM (SELECT pg_catalog.sha256(pg_catalog.textsend(ROW(%s)::text)) AS h FROM %s.%s) raw_h"+
 			") parts",
 		label, strings.Join(qCols, ", "), qSchema, qTbl,
 	)

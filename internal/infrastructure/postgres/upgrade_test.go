@@ -92,7 +92,7 @@ func TestCheckUpgrade_メジャー更新の事前確認で拡張とチェック�
 		"datlocprovider":          "c|\n",
 		"NOT datistemplate":       "postgres\nappdb\n",
 		"pg_database_size":        "21474836480\n", // 20 GiB
-		"FROM pg_class":           "12000\n",       // > threshold
+		"FROM pg_catalog.pg_class":           "12000\n",       // > threshold
 		"pg_largeobject_metadata": "60000\n",       // > threshold
 		"pg_extension":            "pg_trgm|1.6\nanon|3.3.2\n",
 		"pg_replication_slots":    "1\n",

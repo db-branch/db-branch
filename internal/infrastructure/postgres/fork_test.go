@@ -13,7 +13,7 @@ func TestDropUser_親ロールの所有物を移譲し権限剥奪して削除�
 
 	f := newFixture(t)
 	f.sys.outputs = map[string]string{
-		"SELECT datname FROM pg_database": "postgres\napp\n",
+		"SELECT datname FROM pg_catalog.pg_database": "postgres\napp\n",
 	}
 	if err := f.srv.DropUser(ctx, f.spec, "parent"); err != nil {
 		t.Fatalf("DropUser: %v", err)
@@ -48,7 +48,7 @@ func TestDropUser_親ロールの所有物を移譲し権限剥奪して削除�
 
 	// Per-database REASSIGN/DROP OWNED error propagates.
 	f3 := newFixture(t)
-	f3.sys.outputs = map[string]string{"SELECT datname FROM pg_database": "app\n"}
+	f3.sys.outputs = map[string]string{"SELECT datname FROM pg_catalog.pg_database": "app\n"}
 	f3.sys.failOn = "-d app"
 	if err := f3.srv.DropUser(ctx, f3.spec, "parent"); err == nil || !strings.Contains(err.Error(), "database app") {
 		t.Errorf("per-db error = %v, want database app", err)

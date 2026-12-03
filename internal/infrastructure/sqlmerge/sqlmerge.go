@@ -63,8 +63,8 @@ func (m *Merger) openDB(acc domain.AdminAccess, dbName ...string) (*sql.DB, erro
 			pgDB = dbName[0]
 		}
 		if acc.Socket != "" {
-			dsn := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=disable connect_timeout=10",
-				quoteLibpqKV(acc.Socket), acc.Port, quoteLibpqKV(user), quoteLibpqKV(pgDB))
+			dsn := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=disable connect_timeout=10 options=%s",
+				quoteLibpqKV(acc.Socket), acc.Port, quoteLibpqKV(user), quoteLibpqKV(pgDB), quoteLibpqKV(domain.PostgresAdminOptions))
 			return open("pgx", dsn)
 		}
 		u := url.URL{
@@ -72,7 +72,7 @@ func (m *Merger) openDB(acc domain.AdminAccess, dbName ...string) (*sql.DB, erro
 			User:     url.User(user),
 			Host:     net.JoinHostPort(host, strconv.Itoa(acc.Port)),
 			Path:     "/" + pgDB,
-			RawQuery: "sslmode=disable&connect_timeout=10",
+			RawQuery: "sslmode=disable&connect_timeout=10&options=" + strings.ReplaceAll(url.QueryEscape(domain.PostgresAdminOptions), "+", "%20"),
 		}
 		return open("pgx", u.String())
 	default:
@@ -1639,7 +1639,7 @@ func (m *Merger) syncCounters(ctx context.Context, conn *sql.Conn, op opaquePlan
 			qSS, qSN := quoteIdent(domain.Postgres, sq.SeqSchema), quoteIdent(domain.Postgres, sq.SeqName)
 			seqReg := mustLiteral(domain.Postgres, qSS+"."+qSN)
 			setQ := fmt.Sprintf(
-				"/* db-branch:set-seq */ SELECT CASE WHEN v > 0 THEN pg_catalog.setval(%s::regclass, v, true) ELSE 0::bigint END FROM (SELECT GREATEST(COALESCE((SELECT MAX(%s) FROM %s.%s), 0), %d::bigint) AS v) sub",
+				"/* db-branch:set-seq */ SELECT CASE WHEN v > 0 THEN pg_catalog.setval(%s::regclass, v, true) ELSE 0::bigint END FROM (SELECT GREATEST(COALESCE((SELECT pg_catalog.max(%s) FROM %s.%s), 0), %d::bigint) AS v) sub",
 				seqReg, qTC, qTS, qTT, sq.MinVal,
 			)
 			var dummy int64

@@ -360,6 +360,9 @@ func (p *Server) extCacheFile(s domain.Server) string {
 	return filepath.Join(p.dir(s), "extensions.txt")
 }
 
+// installedExtensionsSQL lists the extension names of the current database.
+const installedExtensionsSQL = "SELECT extname FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql' ORDER BY extname"
+
 func (p *Server) queryInstalledSQLNames(ctx context.Context, s domain.Server) ([]string, error) {
 	dbs, err := p.databases(ctx, s)
 	if err != nil {
@@ -368,7 +371,7 @@ func (p *Server) queryInstalledSQLNames(ctx context.Context, s domain.Server) ([
 	seen := map[string]bool{}
 	var out []string
 	for _, db := range dbs {
-		raw, err := p.psqlQuery(ctx, s, db, "SELECT extname FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname")
+		raw, err := p.psqlQuery(ctx, s, db, installedExtensionsSQL)
 		if err != nil {
 			return nil, err
 		}

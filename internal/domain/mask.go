@@ -2,6 +2,16 @@ package domain
 
 import "context"
 
+// PostgresAdminOptions are the session settings (startup options, as PGOPTIONS
+// takes them) every connection of the local PostgreSQL admin carries. Given at
+// connect time they win over ALTER DATABASE and ALTER ROLE ... SET, which a
+// database's owner can write: what the node runs in a database does not
+// depend on settings found there. search_path leaves out every schema a client
+// can create objects in; the others keep a setting from making the maintenance
+// work fail or skip rows.
+const PostgresAdminOptions = "-c search_path=pg_catalog,pg_temp -c role=none -c default_transaction_read_only=off" +
+	" -c statement_timeout=0 -c lock_timeout=0 -c idle_in_transaction_session_timeout=0 -c row_security=off"
+
 // AdminAccess is how a tool on this node reaches a database server as its
 // local admin: over the local socket, without a password.
 type AdminAccess struct {
