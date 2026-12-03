@@ -108,3 +108,6 @@ func WrapFstatat(s SysCalls, after func(name string)) SysCalls {
 
 // RealSysForTest is the real system calls, to be wrapped.
 func RealSysForTest() SysCalls { return realSys }
+
+// MaxDepthForTest is the deepest tree EnsureModuleDir accepts.
+const MaxDepthForTest = maxDepth

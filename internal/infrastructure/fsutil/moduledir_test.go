@@ -29,9 +29,8 @@ func (r *rec) add(kind, rel string) error {
 	}
 	return r.err
 }
-func (r *rec) Dir(rel string, _ int) error            { return r.add("dir", rel) }
-func (r *rec) File(rel string, _ int) error           { return r.add("file", rel) }
-func (r *rec) Link(rel string, _ int, _ string) error { return r.add("link", rel) }
+func (r *rec) Dir(rel string, _ int) error  { return r.add("dir", rel) }
+func (r *rec) File(rel string, _ int) error { return r.add("file", rel) }
 
 func (r *rec) sorted() []string {
 	out := append([]string(nil), r.calls...)
@@ -87,7 +86,7 @@ func TestEnsureModuleDir_所有者の違うものだけを付け替え_最上位
 	}
 }
 
-func TestEnsureModuleDir_シンボリックリンクは辿らずリンク自体だけを付け替える(t *testing.T) {
+func TestEnsureModuleDir_シンボリックリンクは辿らず付け替えもしない(t *testing.T) {
 	// 攻撃: モジュールが DataDir の中に、root の持ち物を指すリンクを置く。
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "shadow"), []byte("root:x"), 0o600); err != nil {
@@ -109,8 +108,8 @@ func TestEnsureModuleDir_シンボリックリンクは辿らずリンク自体�
 	if err := ensure(t, root, "x", os.Getuid()+1, &c); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(c.sorted(), " "); got != "dir:. link:dirlink link:link" {
-		t.Errorf("chowned %q, want the directory and the two links themselves (nothing under dirlink)", got)
+	if got := strings.Join(c.sorted(), " "); got != "dir:." {
+		t.Errorf("chowned %q, want only the directory: links are left alone and never followed", got)
 	}
 }
 
@@ -330,12 +329,6 @@ func TestFdChowner_自分の所有物を自分に付け替えられる(t *testin
 	if err := c.File("f", int(ff.Fd())); err != nil {
 		t.Errorf("File: %v", err)
 	}
-	if err := c.Link("l", int(df.Fd()), "l"); err != nil {
-		t.Errorf("Link: %v", err)
-	}
-	if err := c.Link("missing", int(df.Fd()), "missing"); !errors.Is(err, unix.ENOENT) {
-		t.Errorf("Link of a missing entry = %v, want ENOENT", err)
-	}
 }
 
 func TestEnsureModuleDir_どのシステムコールが失敗しても_止まるか_見失ったものとして扱う(t *testing.T) {
@@ -459,5 +452,20 @@ func TestEnsureModuleDir_配下のディレクトリの付け替えの失敗を�
 	c.err = nil
 	if err := ensure(t, root, "x", os.Getuid()+1, c); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want %v", err, boom)
+	}
+}
+
+func TestEnsureModuleDir_深すぎる木は拒否する(t *testing.T) {
+	// 攻撃: 旧所有者が深い木を作り、agent の fd を使い切らせる。
+	root := filepath.Join(t.TempDir(), "modules")
+	deep := filepath.Join(root, "x")
+	for i := 0; i < fsutil.MaxDepthForTest+2; i++ {
+		deep = filepath.Join(deep, "d")
+	}
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Skipf("path too long here: %v", err)
+	}
+	if err := ensure(t, root, "x", os.Getuid()+1, &rec{}); !errors.Is(err, fsutil.ErrUnsafeTree) {
+		t.Fatalf("err = %v, want ErrUnsafeTree", err)
 	}
 }

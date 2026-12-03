@@ -26,7 +26,7 @@ var ErrUnsafeTree = errors.New("module directory is not safe to re-own")
 // the account it will run as. The old owner may still be running (the database
 // servers share the service user's uid) and can race the walk, so nothing is
 // resolved by path: every step is relative to a directory it has open, links
-// are never followed (a link is re-owned itself), the directory itself is
+// are never followed (nor re-owned), the directory itself is
 // handed over and locked to 0700 first, a file with another name elsewhere (a
 // hard link planted to make root change someone else's file) is refused, and so
 // is a directory on another file system.
@@ -61,18 +61,15 @@ var realSys = sysCalls{
 type chowner interface {
 	Dir(rel string, fd int) error
 	File(rel string, fd int) error
-	// Link re-owns the entry name of the open directory dirfd itself, never what
-	// it points to (a link, a socket, a device).
-	Link(rel string, dirfd int, name string) error
 }
 
 type fdChowner struct{ uid, gid int }
 
 func (c fdChowner) Dir(_ string, fd int) error  { return unix.Fchown(fd, c.uid, c.gid) }
 func (c fdChowner) File(_ string, fd int) error { return unix.Fchown(fd, c.uid, c.gid) }
-func (c fdChowner) Link(_ string, dirfd int, name string) error {
-	return unix.Fchownat(dirfd, name, c.uid, c.gid, unix.AT_SYMLINK_NOFOLLOW)
-}
+
+// maxDepth bounds the nesting the walk follows: it holds one descriptor per level.
+const maxDepth = 64
 
 func validModuleDirName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
@@ -119,7 +116,7 @@ func ensureModuleDir(root, name string, uid, gid int, c chowner, sys sysCalls) e
 	if err := reown(".", fd, &st, uid, gid, c.Dir); err != nil {
 		return err
 	}
-	return walk(sys, fd, "", uint64(st.Dev), uid, gid, c)
+	return walk(sys, fd, "", 0, uint64(st.Dev), uid, gid, c)
 }
 
 // openDirAt opens the directory name of dirfd, refusing a link.
@@ -137,7 +134,10 @@ func reown(rel string, fd int, st *unix.Stat_t, uid, gid int, hand func(rel stri
 
 // walk re-owns the entries of the open directory fd (rel is its path inside
 // the module directory, "" for the top).
-func walk(sys sysCalls, fd int, rel string, rootDev uint64, uid, gid int, c chowner) error {
+func walk(sys sysCalls, fd int, rel string, depth int, rootDev uint64, uid, gid int, c chowner) error {
+	if depth > maxDepth {
+		return fmt.Errorf("%w: %s is deeper than %d levels", ErrUnsafeTree, rel, maxDepth)
+	}
 	listing, err := sys.openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -161,13 +161,13 @@ func walk(sys sysCalls, fd int, rel string, rootDev uint64, uid, gid int, c chow
 		var err error
 		switch uint32(st.Mode) & unix.S_IFMT {
 		case unix.S_IFDIR:
-			err = walkDir(sys, fd, name, child, &st, rootDev, uid, gid, c)
+			err = walkDir(sys, fd, name, child, depth, &st, rootDev, uid, gid, c)
 		case unix.S_IFREG:
 			err = reownFile(sys, fd, name, child, &st, uid, gid, c)
-		default: // a link, a socket, a device: the entry itself, never its target
-			if int(st.Uid) != uid || int(st.Gid) != gid {
-				err = c.Link(child, fd, name)
-			}
+		default:
+			// A link, socket or device is left as it is: its owner decides nothing for
+			// the module, and re-owning it by name could be raced into re-owning
+			// another file (there is no descriptor to check it by).
 		}
 		if err != nil {
 			return err
@@ -176,7 +176,7 @@ func walk(sys sysCalls, fd int, rel string, rootDev uint64, uid, gid int, c chow
 	return nil
 }
 
-func walkDir(sys sysCalls, parent int, name, rel string, lst *unix.Stat_t, rootDev uint64, uid, gid int, c chowner) error {
+func walkDir(sys sysCalls, parent int, name, rel string, depth int, lst *unix.Stat_t, rootDev uint64, uid, gid int, c chowner) error {
 	fd, err := openDirAt(sys, parent, name)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) {
@@ -198,7 +198,7 @@ func walkDir(sys sysCalls, parent int, name, rel string, lst *unix.Stat_t, rootD
 	if err := reown(rel, fd, &st, uid, gid, c.Dir); err != nil {
 		return err
 	}
-	return walk(sys, fd, rel, rootDev, uid, gid, c)
+	return walk(sys, fd, rel, depth+1, rootDev, uid, gid, c)
 }
 
 func reownFile(sys sysCalls, dirfd int, name, rel string, lst *unix.Stat_t, uid, gid int, c chowner) error {
