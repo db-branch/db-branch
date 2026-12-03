@@ -36,9 +36,12 @@ func answered(err error) bool {
 
 func isBuiltinAdmin(id string) bool { return id == domain.AdminUserID }
 
-// isAdminName: the name core signs the built-in admin in under (exactly
-// "admin"; core accepts no other spelling).
-func isAdminName(name string) bool { return name == domain.AdminUserID }
+// isAdminName: a name core signs the built-in admin in under ("admin" in any
+// case, around spaces: the same rule as core's own sign-in).
+func isAdminName(name string) bool {
+	id, err := domain.ResolveUserID(name)
+	return err == nil && id == domain.AdminUserID
+}
 
 // isAdminSession: the built-in admin signed in, not a token of it (a token
 // carries a scope role and is the module's to judge).
@@ -119,11 +122,18 @@ func (r recoveringAuthorizer) Authorize(ctx context.Context, p ext.Principal, ac
 }
 
 // resolveWithModules asks the module resolver, which may not answer for the
-// built-in admin.
+// built-in admin. A sign-in in progress is told (ctx), so it is recorded.
 func (s *Server) resolveWithModules(ctx context.Context, p ext.Principal) (ext.Principal, error) {
 	out, err := s.Ext.PrincipalResolver.ResolvePrincipal(ctx, p)
 	if err == nil || answered(err) || ctx.Err() != nil || !isAdminSession(p) {
 		return out, err
+	}
+	n, signingIn := ctx.Value(fallbackKey{}).(*fallbackNote)
+	if signingIn {
+		if !n.skipped.Swap(true) { // one warning per sign-in
+			s.warnModuleDown("sign-in", err, false)
+		}
+		return p, nil
 	}
 	s.warnModuleDown("session check", err, true)
 	return p, nil
