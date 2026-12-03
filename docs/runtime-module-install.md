@@ -115,7 +115,7 @@ sudo db-branch module remove clickhouse --runtime --no-restart
 
 ### 6. クラスター構成での動作（自動同期・ロールアウト・混合バージョン保護）
 
-- **クラスター同期導入 (`db-branch module install github.com/...`)**: CLI がクラスター全ノードのアーキテクチャ向けにリリース資産の署名・SHA-256 を検証し、`POST /v1/modules/runtime` 経由で Raft（Protocol `35`）へ記録します。各ノードのエージェント（`moduleSyncer`）がリーダーのアーティファクトキャッシュ（`/internal/v1/module-artifacts/{name}/{version}`）または承認済み URL から同一バイト列を取得して署名・SHA-256 を再検証し、自動導入・エージェント再起動を行います。
+- **クラスター同期導入 (`db-branch module install github.com/...`)**: CLI がクラスター全ノードのアーキテクチャ向けにリリース資産の署名・SHA-256 を検証し、`POST /v1/modules/runtime` 経由で Raft（Protocol `35`）へ記録します。この API は**ノードのローカルソケット（root または `db-branch-admin`）からだけ**受け付けます。リモートの API トークン・コンソールのセッション・他ノードからの転送は `403 socket_only` で拒否されます（鍵の承認はノード上で行い、記録された鍵は全ノードで信頼されるため）。`--server` 指定のリモート CLI からは実行できません。クラスターのいずれかのノードで `sudo db-branch module install github:...` を実行してください。各ノードのエージェント（`moduleSyncer`）がリーダーのアーティファクトキャッシュ（`/internal/v1/module-artifacts/{name}/{version}`）または承認済み URL から同一バイト列を取得して署名・SHA-256 を再検証し、自動導入・エージェント再起動を行います。
 - **未導入ノード・更新中ノードの保護**: `GET /v1/modules` および `db-branch module list` は各ノードの導入バージョンと異常を表示します。対象モジュールが未導入または旧バージョンのノードは配置先・レプリカ先・フェイルオーバー先から除外され、各ノードが自身に必要なモジュールの読み込みを完了するまで当該ノードの操作 API は `503 modules_pending` で保護されます。
 - **`0.4.5` / Protocol `34` 以前のノードとの混在ガード**: クラスタに Protocol `34` 以下のノードが残っている間、外部ランタイムモジュールのクラスター同期導入・更新・削除は `503 cluster_upgrading` で拒否されます。全ノードをアップグレードしてから実行してください。
 - **使用中エンジンの削除拒否**: 該当エンジンを参照するベースまたはブランチが 1 つでも存在する場合、`db-branch module remove` / `DELETE /v1/modules/rt-<engine>` は `409 in_use` で拒否します。

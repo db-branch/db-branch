@@ -53,6 +53,10 @@ func (moduleAuth) Authenticate(_ context.Context, c ext.Credentials) (ext.Princi
 	switch {
 	case c.Token == "t-viewer" || (c.Token == "" && c.Username == "viewer"):
 		return ext.Principal{ID: "token:viewer", Roles: []string{"viewer"}}, nil
+	case c.Token == "t-sso-admin":
+		return ext.Principal{ID: "sso:root", Roles: []string{"admin"}}, nil
+	case c.Token == "t-branches":
+		return ext.Principal{ID: "token:dev", Roles: []string{"scope:branches"}}, nil
 	case c.Token == "t-admin":
 		return ext.Principal{ID: "token:admin", Roles: []string{"admin"}}, nil
 	case c.Token != "":

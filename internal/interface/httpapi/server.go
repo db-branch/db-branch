@@ -433,7 +433,7 @@ func (s *Server) routes(mux router, local bool) {
 
 	r("GET /v1/modules", "module.read", s.listModules)
 	r("POST /v1/modules", "module.install", s.installModule)
-	r("POST /v1/modules/runtime", "module.install", s.installRuntimeModule)
+	r("POST /v1/modules/runtime", "module.install", s.installRuntimeModule(local))
 	r("DELETE /v1/modules/{name}", "module.remove", s.removeModule)
 	r("POST /v1/modules/{name}/forget", "module.forget", s.forgetModule)
 

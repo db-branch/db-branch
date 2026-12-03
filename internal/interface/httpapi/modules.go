@@ -206,7 +206,21 @@ func (s *Server) installModule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
-func (s *Server) installRuntimeModule(w http.ResponseWriter, r *http.Request) {
+// installRuntimeModule records a cluster-synced runtime module spec. Every node
+// then installs its archive as root and trusts the spec's key, so the trust
+// must originate from someone who approved that key on a node: only the node's
+// own socket (root or db-branch-admin) may call it, never a remote token,
+// console session, or a request forwarded from another node.
+func (s *Server) installRuntimeModule(local bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !allowSocketOnly(w, r, local, "run `sudo db-branch module install github:<owner>/<repo>` on a cluster node") {
+			return
+		}
+		s.recordRuntimeModule(w, r)
+	}
+}
+
+func (s *Server) recordRuntimeModule(w http.ResponseWriter, r *http.Request) {
 	if !s.withModules(w) {
 		return
 	}

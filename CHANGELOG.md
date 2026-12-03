@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Raft Protocol `33` → `34`**: runtime PostgreSQL extension replication (`add_runtime_extension`, `remove_runtime_extension`, `put_runtime_extension_artifacts`, `delete_runtime_extension_artifacts`) requires Protocol `34` across the cluster. While mixed-protocol nodes (`<= 33`) remain in the cluster, installing extensions is refused cleanly with `503 cluster_upgrading`.
 - **Raft Protocol `34` → `35`**: upgrade nodes one at a time (followers first, leader last). While any node in the cluster runs Protocol `34` or earlier (`0.4.5` / pre-`RT-MODCLUSTER`), cluster-wide installs, upgrades, and removals of external runtime modules (`POST /v1/modules/runtime`, `db-branch module install github.com/...`, `DELETE /v1/modules/rt-<engine>`) are refused cleanly (`503 cluster_upgrading`) without partial writes. Once every node speaks Protocol `35`, do not downgrade nodes below `0.4.6`.
 
+### Security
+
+- **Stricter authorization for cluster-wide runtime module registration**: `POST /v1/modules/runtime` is now accepted only on a node's local socket (root or `db-branch-admin`). Remote API tokens, console sessions and requests forwarded between nodes are refused with `403 socket_only`. Run `sudo db-branch module install github:<owner>/<repo>` on a cluster node; the remote `--server` form now explains this.
+
 ### Added
 
 - **Cluster-wide external runtime modules (`RT-MODCLUSTER`)**: Removed the Experimental single-node limitation for external runtime modules (such as ClickHouse):

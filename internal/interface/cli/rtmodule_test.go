@@ -1007,6 +1007,14 @@ func TestCLI_クラスターモードでのruntimeモジュール導入と削除
 			t.Errorf("409 runtime install code = %d, want 4", code)
 		}
 
+		// 403 socket_only (remote --server) -> says to run it on a node with sudo
+		env.api.errors["POST /v1/modules/runtime"] = &cli.APIError{Status: 403, Code: "socket_only", Message: "run on a node"}
+		code, _, errOut = env.run(t, "module", "install", "github.com/acme/rt-ch")
+		if code == 0 || !strings.Contains(errOut, "sudo db-branch module install") || !strings.Contains(errOut, "cluster node") {
+			t.Errorf("socket_only runtime install code=%d stderr=%q, want a hint to run it with sudo on a cluster node", code, errOut)
+		}
+		delete(env.api.errors, "POST /v1/modules/runtime")
+
 		// PrepareClusterInstall error -> mapped
 		env.svc.prepareFn = func(context.Context, rtmodule.InstallRequest, []string) (domain.ModuleSpec, error) {
 			return domain.ModuleSpec{}, domain.ErrAlreadyInstalled

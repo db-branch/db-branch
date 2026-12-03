@@ -184,7 +184,7 @@ func TestLeanAuthz_RouterAndAliasesMatchDecisionMatrix(t *testing.T) {
 	}
 
 	// Verify exact socket_only set in routes.
-	wantSocketOnly := []string{"POST /v1/auth/reset", "POST /v1/backups/restore", "POST /v1/cluster/token"}
+	wantSocketOnly := []string{"POST /v1/auth/reset", "POST /v1/backups/restore", "POST /v1/cluster/token", "POST /v1/modules/runtime"}
 	var gotSocketOnly []string
 	for key, entry := range matrixByRoute {
 		if entry.socketOnly {
