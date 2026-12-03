@@ -63,11 +63,12 @@ func TestIntegration_MariaDBのブランチのログインはmysqlスキーマ�
 	}
 	t.Cleanup(func() { _ = d.Process.Kill(); _ = d.Wait() })
 	for i := 0; ; i++ {
-		if err := m.Exec(ctx, srvSpec, "SELECT 1"); err == nil {
+		err := m.Exec(ctx, srvSpec, "SELECT 1")
+		if err == nil {
 			break
 		}
 		if i > 60 {
-			t.Fatal("mariadbd did not come up")
+			t.Fatalf("mariadbd did not come up: %v", err)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
