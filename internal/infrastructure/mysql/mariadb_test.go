@@ -328,3 +328,26 @@ func TestMariaDB_AdminがMariaDBエンジンを返す(t *testing.T) {
 		t.Errorf("Start with empty DataDir = %v, want nil", err)
 	}
 }
+
+func TestMariaDB_ブランチのログインはmysql_native_passwordで作る(t *testing.T) {
+	f := mariaFixture(t, "11.4.14")
+	if err := f.srv.CreateUser(ctx, f.spec, "feature-x", "pw1"); err != nil {
+		t.Fatal(err)
+	}
+	sql := strings.Join(f.sys.stdin, "\n")
+	if !strings.Contains(sql, "ALTER USER 'feature-x'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('pw1')") {
+		t.Errorf("sql = %s", sql)
+	}
+}
+
+func TestMariaDB_LoginPluginsはユーザーのプラグインを返す(t *testing.T) {
+	f := mariaFixture(t, "11.4.14")
+	f.sys.outputs = map[string]string{"FROM mysql.user WHERE user = 'app'": "mysql_native_password\ned25519\n"}
+	got, err := f.srv.LoginPlugins(ctx, f.spec, "app")
+	if err != nil || len(got) != 2 || got[0] != "mysql_native_password" || got[1] != "ed25519" {
+		t.Errorf("plugins = %v, %v", got, err)
+	}
+	if got, err := f.srv.LoginPlugins(ctx, f.spec, "nobody"); err != nil || len(got) != 0 {
+		t.Errorf("unknown user = %v, %v", got, err)
+	}
+}

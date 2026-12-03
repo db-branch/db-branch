@@ -491,6 +491,12 @@ type CloneHistoryResetter interface {
 	ResetCloneHistory(ctx context.Context, s Server) error
 }
 
+// LoginPluginReader is a DBServer that can name the authentication plugins
+// the accounts of a login name use (the proxy logs in by one plugin only).
+type LoginPluginReader interface {
+	LoginPlugins(ctx context.Context, s Server, user string) ([]string, error)
+}
+
 // CloneUserCleaner is a DBServer that can drop inherited branch logins from a
 // freshly forked branch before its reset point is taken, so the parent's
 // credentials cannot connect to the child.

@@ -1141,3 +1141,41 @@ type failInsertStore struct {
 }
 
 func (s failInsertStore) InsertBranch(context.Context, domain.Branch) error { return s.err }
+
+type pluginServer struct {
+	crashServer
+	plugins []string
+	err     error
+	asked   string
+}
+
+func (p *pluginServer) LoginPlugins(_ context.Context, s domain.Server, user string) ([]string, error) {
+	p.asked = s.ID + ":" + user
+	return p.plugins, p.err
+}
+
+func TestRouteUserPlugins_ブランチのサーバーに問い合わせ対応していないエンジンは何も返さない(t *testing.T) {
+	z := newZEnv(t)
+	z.withBase(t)
+	if _, err := z.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{Name: name("x"), Base: name("prod")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	br, _ := z.store.GetBranch(ctx, name("x"))
+	if got, err := z.svc.RouteUserPlugins(ctx, br, "app"); err != nil || got != nil {
+		t.Errorf("unsupported engine = %v, %v", got, err)
+	}
+	ps := &pluginServer{crashServer: crashServer{z.server, z.crash}, plugins: []string{"ed25519"}}
+	z.svc.Servers[domain.MySQL] = ps
+	got, err := z.svc.RouteUserPlugins(ctx, br, "app")
+	if err != nil || len(got) != 1 || got[0] != "ed25519" || ps.asked != "branch-x:app" {
+		t.Errorf("got %v, %v, asked %q", got, err, ps.asked)
+	}
+	ps.err = errors.New("down")
+	if _, err := z.svc.RouteUserPlugins(ctx, br, "app"); err == nil {
+		t.Error("a failing check must be returned")
+	}
+	br.Runtime.Engine = "nope"
+	if _, err := z.svc.RouteUserPlugins(ctx, br, "app"); !errors.Is(err, domain.ErrUnsupportedEngine) {
+		t.Errorf("unknown engine = %v", err)
+	}
+}

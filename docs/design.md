@@ -139,7 +139,7 @@ PGDG の .deb はディストリビューションごとにビルドされ、そ
 
 ### エンジンの抽象化
 
-`domain` に `Engine` ポートを定義し、MySQL（および MariaDB 兼用バックエンド）と PostgreSQL がそれぞれ実装する。MariaDB は現時点で ProxySQL ルーティング・履歴記録（Binary Log）・ブランチマージには非対応であり、対象外操作は明示的なエラーを返す。
+`domain` に `Engine` ポートを定義し、MySQL（および MariaDB 兼用バックエンド）と PostgreSQL がそれぞれ実装する。MariaDB は現時点で履歴記録（Binary Log）・ブランチマージには非対応であり、対象外操作は明示的なエラーを返す。ProxySQL ルーティングには対応している（§8）。
 
 - datadir の初期化 / サーバーの起動と停止 / ヘルスチェック
 - SQL の実行（init SQL、ユーザー作成）
@@ -288,6 +288,11 @@ ZFS はコピーオンライトでページの書き込みが壊れないため�
 
 各ノードで ProxySQL（3.x）を動かし、どのノードに接続してもクラスタ内の全ブランチへ到達できるようにする。ProxySQL 3.x は MySQL と PostgreSQL の両方のプロトコルに対応しているため、エンジンが違っても同じ仕組みで振り分ける。
 
+MariaDB は MySQL プロトコルなので、MySQL と同じ `mysql_*` の表（クライアントポート 6033）に入れる。ホストグループはブランチ名から決めるので、MySQL と MariaDB のブランチが同じ ProxySQL に混在しても混ざらない（ブランチ名はエンジンをまたいで一意）。ルートユーザーの `engine` も MySQL の表として保存する。
+- 認証: ProxySQL は背後のサーバーへ `mysql_native_password` でしか入れない。ブランチ自身のログインは MariaDB でも `IDENTIFIED VIA mysql_native_password` で作る。ルートユーザーは、既定ブランチと同じノードで `route user add` したとき、MariaDB 側の同名アカウントのプラグイン（`mysql.user.plugin`）を調べ、`ed25519`・`unix_socket`・`gssapi` など native 以外なら理由つきで拒否する（別のノードにあるブランチでは調べられず、確認を省く）。
+- `mysql-server_version`（既定 8.4.0）は MySQL と共通。MariaDB のクライアントにも MySQL 8.4 と見える。実際のバージョンは `branch show` で確かめる。
+- 監視ユーザーは使わない（モニターは常に無効。サーバーの状態は db-branch が知っている）ため、MariaDB 側に監視用の権限は要らない。GTID も ProxySQL は参照しない。
+
 | | MySQL | PostgreSQL |
 |---|---|---|
 | クライアント向けポート | 6033 | 6133 |
@@ -372,7 +377,7 @@ agent が管理画面を配信する。フロントエンド（React + Vite）�
 - URL: `https://<任意のノード>:7080/`。書き込み操作はリーダーへ転送する
 - TLS: TLS 1.3 必須（`MinVersion: tls.VersionTLS13`）。既定ではノードごとに自己署名証明書（ECDSA P-256、有効期間 825 日以下。起動時に 825 日を超える既存証明書は再生成）を自動生成して使い、`config.toml` の `[console]`（`tls_cert` / `tls_key`）で任意の証明書と秘密鍵（PEM）に差し替えられる（片方のみ指定・読込不能・鍵不一致は起動時エラー）。差し替えた証明書・鍵ファイルの更新は再起動なしで次の TLS ハンドシェイクおよび `/tls.pem` に反映される（更新途中で読込に失敗した場合は直前の有効な証明書を維持して警告ログを残す）
 - 状態の変化は Server-Sent Events で即時に反映する（再読み込み不要）
-- **ブランチごとの画面**：Branches の一覧は、状態・名前・Base だけの軽い表で、名前を選ぶと、そのブランチの専用画面（`/admin/branches/<名前>`、リンクの共有・再読み込みができる）へ移る。専用画面には、Base とスナップショット・エンジン・接続先（コピー）・ノード（クラスタのとき）・所有者・作成・TTL・使用量、操作（Recreate〔lost のとき〕・Copy proxy URL・Extend 1h/24h/7d・Reset・Delete）、そして順に、Connect（URL・Command・.env・Values・ProxySQL〔MySQL のみ〕に加え、Client file タブで DBeaver `.dbp`・Chat2DB `.json`・DataGrip `dataSources.xml` / JDBC URL・Navicat `.ncx`・pgAdmin `servers.json`・MySQL Workbench `connections.xml`・TablePlus URL を直接接続／ProxySQL 経由で生成でき、既定ではパスワードを含めない）、Checkpoints（グラフ。Expand ボタンはそのまま）、Transactions（履歴モジュールがあり、記録するブランチで、読む権限があるとき。ライブの線のトランザクションを新しい順の表で。文・テーブルで絞り込み、古いものを続けて読める。読むだけで、復元はグラフで選ぶ）、Upgrade が並ぶ。一覧の操作メニューと、Connect・Checkpoints のダイアログは、この画面へ移した。新規作成は一覧に残る
+- **ブランチごとの画面**：Branches の一覧は、状態・名前・Base だけの軽い表で、名前を選ぶと、そのブランチの専用画面（`/admin/branches/<名前>`、リンクの共有・再読み込みができる）へ移る。専用画面には、Base とスナップショット・エンジン・接続先（コピー）・ノード（クラスタのとき）・所有者・作成・TTL・使用量、操作（Recreate〔lost のとき〕・Copy proxy URL・Extend 1h/24h/7d・Reset・Delete）、そして順に、Connect（URL・Command・.env・Values・ProxySQL〔MySQL・MariaDB〕に加え、Client file タブで DBeaver `.dbp`・Chat2DB `.json`・DataGrip `dataSources.xml` / JDBC URL・Navicat `.ncx`・pgAdmin `servers.json`・MySQL Workbench `connections.xml`・TablePlus URL を直接接続／ProxySQL 経由で生成でき、既定ではパスワードを含めない）、Checkpoints（グラフ。Expand ボタンはそのまま）、Transactions（履歴モジュールがあり、記録するブランチで、読む権限があるとき。ライブの線のトランザクションを新しい順の表で。文・テーブルで絞り込み、古いものを続けて読める。読むだけで、復元はグラフで選ぶ）、Upgrade が並ぶ。一覧の操作メニューと、Connect・Checkpoints のダイアログは、この画面へ移した。新規作成は一覧に残る
 - **SQL ランナー（ブランチのページ）**：管理画面のブランチのページと、ユーザーページのブランチのページに、SQL の欄がある（`ready` のブランチで、`branch.query` の権限があるとき）。`;` で区切った複数の文を、先頭から順に1文ずつ（API は1回に1文）、そのブランチ自身のユーザーとして実行し、途中で失敗したらそこで止め（文字列・コメント・`$$` の中の `;` では区切らない）、結果は文ごとに出る。1文ずつ（`POST /v1/branches/{name}/query`）、行は表（最大 500 行。超えると「(cut)」）、行を返さない文は影響行数と時間を出す。値は文字列で、NULL は NULL と出る。Ctrl / ⌘ + Enter で実行できる。変更は、そのブランチに残る（Reset で戻る）。履歴の保存や補完などはない
 - **ブランチの一時停止（Pause / Resume）**：`ready` のブランチのデータベースサーバーだけを、正常停止して、メモリを解放する（`POST /v1/branches/{name}/pause`、`branch pause <name>`）。データセット（差分）・ポート・認証情報は残り、状態は `pausing` → `paused`。`POST …/resume`（`branch resume <name>`）で、同じポート・同じ認証情報のまま、サーバーを起動して `ready` に戻す（`resuming`）。起動できなかったときは、`paused` のまま、理由を `status_reason` に残し、やり直せる。一時停止中は、接続できず（ProxySQL の振り分けにも入らない）、Reset・Checkpoint・アップグレードはできない（先に再開する）。削除と TTL の延長はできる。**TTL は止まらない**（期限が来れば、一時停止中でも削除される）。エージェントの再起動では、`paused` のブランチは起動しない（`pausing` は停止まで、`resuming` は起動まで進める）。権限は `branch.pause` / `branch.resume`（所有者と管理者。互換のため旧名 `branch.update` も許容）。一時停止中のブランチは配置のメモリ予算から除外し、再開時にメモリ不足なら `503 no_capacity` で拒否する。クラスターの全ノードがプロトコル 18 になるまでは、Pause を `cluster_upgrading` で断る（`paused` という状態を知らない古いノードが、起動や削除を誤るため）。コンソールでは、管理画面のブランチのページとユーザーページの行に、Extend と並んで Pause / Resume があり、状態は一時停止の印（2本の縦棒）と「Paused」で出る
 - **Storage（管理画面）**：ノードごとに、プールのどれだけを、どの Base・Snapshot・ブランチが使っているかを、**木**で見るページ（`/admin/storage`。Branches・Bases と同じ権限。見るだけで、消す操作はない）。上にプール（db-branch・ほかの用途・空き）の帯、その下に、Base を根にした木が並ぶ。Base（使用量の大きい順）の下に、その Base 自身のデータ（`data`）と Snapshot（新しい順）、Snapshot の下に、その Snapshot から作ったブランチ（大きい順）。複製元の Snapshot がもう無いブランチは Base の直下に、Base がないブランチは「No base」のまとまりに入る。各行に、種類・名前（Base とブランチは、その専用画面へのリンク）・帯・大きさ・プールに占める割合が出る。大きさは、その行とその下をすべて足したもので、Snapshot は、それだけが持つ分も添える。▾ で、下の階層を畳める（Base は開いた状態から始まる）。期限切れのブランチと、他ノードの複製（replica）には印が付く。最後に、Base でもブランチでもないもの（復元で退けた線 `history/…`、作業用 `work/…`）の合計が出る。クラスタでは、見るノードを選ぶ（API は `GET /v1/nodes/{name}/storage`。ZFS の一覧を平らにして返し、木は画面で作る）。ZFS の `used` は、Snapshot では「その Snapshot だけが持つ分」、データセットでは「下にあるものすべて（Snapshot を含む）」。ブランチの大きさは、Base と共有している分を含まない、そのブランチ自身の変更分

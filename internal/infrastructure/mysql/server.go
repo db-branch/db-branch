@@ -622,6 +622,11 @@ func (m *Server) createUser(ctx context.Context, s domain.Server, user, password
 	// plugin fails (Error 1524) if an existing account still uses the unloaded
 	// plugin; switching to caching_sha2_password avoids that.
 	alterAuth := "IDENTIFIED BY " + pw
+	if isMariaDB(s) {
+		// ProxySQL logs in to a branch by mysql_native_password only: say so
+		// rather than rely on the series' default.
+		alterAuth = "IDENTIFIED VIA mysql_native_password USING PASSWORD(" + pw + ")"
+	}
 	if !isMariaDB(s) && (seriesAtLeast(series, "9.0") || (series == "8.4" && !s.LegacyAuth)) {
 		alterAuth = "IDENTIFIED WITH caching_sha2_password BY " + pw
 	}
@@ -630,6 +635,20 @@ func (m *Server) createUser(ctx context.Context, s domain.Server, user, password
 		"ALTER USER %[1]s@'%%' %[3]s; "+
 		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@'%%'; "+
 		"GRANT %[4]s ON *.* TO %[1]s@'%%'", u, pw, alterAuth, clientPrivileges))
+}
+
+// LoginPlugins lists the authentication plugins the accounts named user use
+// (domain.LoginPluginReader). The proxy needs mysql_native_password.
+func (m *Server) LoginPlugins(ctx context.Context, s domain.Server, user string) ([]string, error) {
+	rows, err := m.query(ctx, s, fmt.Sprintf(allowBackslashEscapes+"SELECT plugin FROM mysql.user WHERE user = %s ORDER BY host, plugin", quoteMySQL(user)))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		out = append(out, r[0])
+	}
+	return out, nil
 }
 
 // ExecAs runs sql as the branch login over the local socket. The client runs

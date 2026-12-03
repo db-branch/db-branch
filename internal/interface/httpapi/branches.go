@@ -118,7 +118,7 @@ func (s *Server) branchView(ctx context.Context, svc Branches, b domain.Branch) 
 		v.BaseRuntime = base.Runtime.String()
 	}
 	if s.routable(b) {
-		v.Proxy = &connectionJSON{Host: s.Host, Port: s.ProxyPorts[b.Runtime.Engine], User: b.User}
+		v.Proxy = &connectionJSON{Host: s.Host, Port: s.proxyPort(b), User: b.User}
 	}
 	if s.remote(b.Node) {
 		v.Checkpoints = s.Cluster.NodeCheckpoints(b.Node)
@@ -178,7 +178,7 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 			return
 		}
 		via := b
-		via.Port = s.ProxyPorts[b.Runtime.Engine]
+		via.Port = s.proxyPort(b)
 		writeJSON(w, http.StatusOK, map[string]string{"dsn": via.DSN(s.Host)})
 		return
 	}
@@ -727,7 +727,12 @@ func (s *Server) recreateBranch(w http.ResponseWriter, r *http.Request, svc Bran
 		})
 }
 
+// proxyPort is the proxy's client port for b's engine (MariaDB uses MySQL's).
+func (s *Server) proxyPort(b domain.Branch) int {
+	return s.ProxyPorts[domain.RouteFamily(b.Runtime.Engine)]
+}
+
 // routable reports whether the proxy here reaches b by its user name.
 func (s *Server) routable(b domain.Branch) bool {
-	return s.ProxyPorts[b.Runtime.Engine] > 0 && b.User == b.Name.String()
+	return s.proxyPort(b) > 0 && b.User == b.Name.String()
 }

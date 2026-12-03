@@ -331,14 +331,110 @@ func TestBranchNames_ホストグループからブランチ名を引ける(t *t
 	}
 }
 
-func TestAddUser_MariaDBブランチのルートユーザー登録を明確に拒否する(t *testing.T) {
-	s, st, _ := newService(t)
-	b := branch("mdb", "n1", 40003, domain.BranchReady)
+func mariaBranch(n, node string, port int) domain.Branch {
+	b := branch(n, node, port, domain.BranchReady)
 	b.Runtime = domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}
-	_ = st.PutBranch(ctx, b)
+	return b
+}
 
-	err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")})
-	if !errors.Is(err, domain.ErrInvalidRouteUser) || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("AddUser for MariaDB = %v, want ErrInvalidRouteUser not supported", err)
+func TestPlan_MariaDBのブランチはMySQLと同じ表に入り互いのホストグループと混ざらない(t *testing.T) {
+	hosts := map[string]string{"n1": "192.0.2.10"}
+	branches := []domain.Branch{branch("my-1", "n1", 40001, domain.BranchReady), mariaBranch("maria-1", "n1", 40002)}
+	users := []domain.RouteUser{{Name: "app", Password: "apw", DefaultBranch: name("maria-1")}}
+
+	c := routing.Plan(branches, hosts, users)
+
+	hg := domain.Hostgroups([]domain.Name{name("my-1"), name("maria-1")})
+	if len(c.MySQL.Servers) != 2 || len(c.Postgres.Servers) != 0 {
+		t.Fatalf("servers = %+v / %+v", c.MySQL.Servers, c.Postgres.Servers)
+	}
+	if hg[name("my-1")] == hg[name("maria-1")] {
+		t.Fatal("hostgroups collide")
+	}
+	byUser := map[string]routing.User{}
+	for _, u := range c.MySQL.Users {
+		byUser[u.Name] = u
+	}
+	if byUser["maria-1"].Hostgroup != hg[name("maria-1")] || byUser["my-1"].Hostgroup != hg[name("my-1")] || byUser["app"].Hostgroup != hg[name("maria-1")] {
+		t.Errorf("users = %+v", c.MySQL.Users)
+	}
+	names := routing.BranchNames(c)
+	if names[hg[name("maria-1")]] != "maria-1" || names[hg[name("my-1")]] != "my-1" {
+		t.Errorf("names = %v", names)
+	}
+}
+
+func TestPlan_MariaDBを既定ブランチにしたルートユーザーはブランチが消えてもMySQLの表に残る(t *testing.T) {
+	users := []domain.RouteUser{{Name: "app", Password: "apw", DefaultBranch: name("gone"), Engine: domain.MariaDB}}
+	c := routing.Plan(nil, nil, users)
+	if len(c.MySQL.Users) != 1 || c.MySQL.Users[0].Hostgroup != routing.NoHostgroup || len(c.Postgres.Users) != 0 {
+		t.Errorf("users = %+v / %+v", c.MySQL.Users, c.Postgres.Users)
+	}
+}
+
+func TestAddUser_MariaDBブランチを既定にでき利用者の表はMySQLになる(t *testing.T) {
+	s, st, _ := newService(t)
+	_ = st.PutBranch(ctx, mariaBranch("mdb", "n1", 40003))
+	if err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.ListRouteUsers(ctx)
+	if len(got) != 1 || got[0].Engine != domain.MySQL {
+		t.Errorf("users = %+v", got)
+	}
+}
+
+type fakeAuth struct {
+	plugins []string
+	err     error
+	asked   string
+}
+
+func (f *fakeAuth) RouteUserPlugins(_ context.Context, _ domain.Branch, user string) ([]string, error) {
+	f.asked = user
+	return f.plugins, f.err
+}
+
+func TestAddUser_MariaDBでProxySQLが認証できないプラグインのユーザーは理由つきで止める(t *testing.T) {
+	for _, plugin := range []string{"ed25519", "unix_socket", "gssapi"} {
+		s, st, _ := newService(t)
+		a := &fakeAuth{plugins: []string{plugin}}
+		s.Auth = a
+		_ = st.PutBranch(ctx, mariaBranch("mdb", "n1", 40003))
+		err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")})
+		if !errors.Is(err, domain.ErrInvalidRouteUser) || !strings.Contains(err.Error(), plugin) || !strings.Contains(err.Error(), "mysql_native_password") || a.asked != "app" {
+			t.Errorf("%s: err = %v asked = %q", plugin, err, a.asked)
+		}
+	}
+}
+
+func TestAddUser_MariaDBのユーザーがnativeか未登録なら通し確認に失敗したら止める(t *testing.T) {
+	s, st, _ := newService(t)
+	s.Auth = &fakeAuth{err: errors.New("down")}
+	_ = st.PutBranch(ctx, mariaBranch("mdb", "n1", 40003))
+	if err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")}); err == nil || !strings.Contains(err.Error(), "down") {
+		t.Errorf("check failure = %v", err)
+	}
+	cases := map[string]*fakeAuth{
+		"native":  {plugins: []string{"mysql_native_password"}},
+		"unknown": {},
+	}
+	for label, a := range cases {
+		s, st, _ := newService(t)
+		s.Auth = a
+		_ = st.PutBranch(ctx, mariaBranch("mdb", "n1", 40003))
+		if err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("mdb")}); err != nil {
+			t.Errorf("%s: %v", label, err)
+		}
+	}
+}
+
+func TestAddUser_別のノードにあるMariaDBブランチでは確認を省く(t *testing.T) {
+	s, st, _ := newService(t)
+	a := &fakeAuth{plugins: []string{"ed25519"}}
+	s.Auth = a
+	_ = st.PutBranch(ctx, mariaBranch("far", "n2", 40003))
+	if err := s.AddUser(ctx, domain.RouteUser{Name: "app", Password: "p", DefaultBranch: name("far")}); err != nil || a.asked != "" {
+		t.Errorf("err = %v asked = %q", err, a.asked)
 	}
 }

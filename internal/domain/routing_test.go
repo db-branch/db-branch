@@ -48,3 +48,11 @@ func name(s string) domain.Name {
 	}
 	return n
 }
+
+func TestRouteFamily_MariaDBはMySQLの表で他はそのまま(t *testing.T) {
+	for in, want := range map[domain.Engine]domain.Engine{domain.MariaDB: domain.MySQL, domain.MySQL: domain.MySQL, domain.Postgres: domain.Postgres, "x": "x"} {
+		if got := domain.RouteFamily(in); got != want {
+			t.Errorf("RouteFamily(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

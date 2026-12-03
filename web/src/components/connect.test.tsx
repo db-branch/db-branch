@@ -36,10 +36,10 @@ describe("ClientFilePanel", () => {
     expect(html).not.toContain("s3cret");
   });
 
-  it("hides ProxySQL target for MariaDB until supported", () => {
+  it("shows the ProxySQL target for MariaDB like MySQL", () => {
     const html = renderToStaticMarkup(<ClientFilePanel branch="mdb-feat" conn={mariaConn} proxy={proxy} reveal={false} />);
     expect(html).toContain("DBeaver (.dbp)");
-    expect(html).not.toContain("ProxySQL");
+    expect(html).toContain("ProxySQL");
   });
 
   it("renders Japanese instructions and warnings when language is ja", () => {

@@ -22,7 +22,10 @@ export type Snippet = { shown: string; copy: string };
 
 // snippets returns each form twice: as shown (password masked unless
 // reveal) and as copied (always the real password).
-export const supportsProxy = (engine: string): boolean => engine === "mysql";
+// mysqlClient is the command-line client of a MySQL-protocol engine.
+const mysqlClient = (engine: string): string => (engine === "mariadb" ? "mariadb" : "mysql");
+
+export const supportsProxy = (engine: string): boolean => engine === "mysql" || engine === "mariadb";
 
 export function snippets(c: Connection, reveal: boolean): { url: Snippet; command: Snippet; env: Snippet } {
   const withPw = (pw: string) => c.url.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:@/]*:)[^/?#]*@/, `$1${pw}@`);
@@ -31,7 +34,7 @@ export function snippets(c: Connection, reveal: boolean): { url: Snippet; comman
     c.engine === "postgres"
       ? { shown: `psql "${shownUrl}"`, copy: `psql "${c.url}"` }
       : supportsProxy(c.engine)
-        ? { shown: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p`, copy: `mysql -h ${c.host} -P ${c.port} -u ${c.user} -p` }
+        ? { shown: `${mysqlClient(c.engine)} -h ${c.host} -P ${c.port} -u ${c.user} -p`, copy: `${mysqlClient(c.engine)} -h ${c.host} -P ${c.port} -u ${c.user} -p` }
         : { shown: shownUrl, copy: c.url };
   const env = (url: string, pw: string) =>
     [`DATABASE_URL=${url}`, `DB_HOST=${c.host}`, `DB_PORT=${c.port}`, `DB_USER=${c.user}`, `DB_PASSWORD=${pw}`, ...(c.database ? [`DB_NAME=${c.database}`] : [])].join("\n");
@@ -50,7 +53,7 @@ export function proxyWays(proxy: { host: string; port: number; user: string }, b
   return {
     hostPort: hostPort(proxy),
     user: proxy.user,
-    command: engine === "postgres" ? `psql -h ${proxy.host} -p ${proxy.port} -U ${proxy.user}` : `mysql -h ${proxy.host} -P ${proxy.port} -u ${proxy.user} -p`,
+    command: engine === "postgres" ? `psql -h ${proxy.host} -p ${proxy.port} -U ${proxy.user}` : `${mysqlClient(engine)} -h ${proxy.host} -P ${proxy.port} -u ${proxy.user} -p`,
     comment: `/*db_branch='${branch}'*/`,
   };
 }

@@ -62,3 +62,12 @@ func Hostgroups(names []Name) map[Name]int {
 	}
 	return out
 }
+
+// RouteFamily is the proxy table an engine is routed through: MariaDB speaks
+// the MySQL protocol and uses MySQL's. Other engines are their own.
+func RouteFamily(e Engine) Engine {
+	if e == MariaDB {
+		return MySQL
+	}
+	return e
+}

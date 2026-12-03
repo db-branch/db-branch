@@ -86,7 +86,8 @@ func BranchNames(c Config) map[int]string {
 
 // Plan computes the proxy config. hosts maps node names to the address the
 // proxy uses to reach that node's servers ("" is this node). Only MySQL and
-// PostgreSQL go through the proxy; a branch of an external engine has no
+// PostgreSQL go through the proxy (MariaDB speaks the MySQL protocol and shares
+// MySQL's table: hostgroups are unique per branch name, so they never mix); a branch of an external engine has no
 // table. Comment routing is for route users alone: a branch's own login
 // stays on its branch, so it cannot reach another branch by a comment.
 func Plan(branches []domain.Branch, hosts map[string]string, users []domain.RouteUser) Config {
@@ -101,7 +102,7 @@ func Plan(branches []domain.Branch, hosts map[string]string, users []domain.Rout
 	hg := domain.Hostgroups(names)
 	c := Config{}
 	tables := func(e domain.Engine) *Tables {
-		switch e {
+		switch domain.RouteFamily(e) {
 		case domain.MySQL:
 			return &c.MySQL
 		case domain.Postgres:
@@ -114,7 +115,7 @@ func Plan(branches []domain.Branch, hosts map[string]string, users []domain.Rout
 	// A route user's table: its default branch's engine while that exists,
 	// else the one it was made with (MySQL for users stored before that).
 	tableOf := func(u domain.RouteUser) *Tables {
-		e := u.Engine
+		e := domain.RouteFamily(u.Engine)
 		if be, live := engine[u.DefaultBranch]; live {
 			e = be
 		}
@@ -177,6 +178,8 @@ type Service struct {
 	Users domain.RouteUserStore
 	// Nodes is nil on a single node.
 	Nodes domain.NodeStore
+	// Auth checks a MariaDB route user's login plugin (nil: not checked).
+	Auth RouteAuth
 	// Node and Host are this node's name and address.
 	Node, Host string
 	Admin      Admin
@@ -242,10 +245,16 @@ func (s *Service) AddUser(ctx context.Context, u domain.RouteUser) error {
 	if err != nil {
 		return fmt.Errorf("default branch: %w", err)
 	}
-	if def.Runtime.Engine != domain.MySQL && def.Runtime.Engine != domain.Postgres {
+	family := domain.RouteFamily(def.Runtime.Engine)
+	if family != domain.MySQL && family != domain.Postgres {
 		return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("proxy routing is not supported for %s branches", def.Runtime.Engine))
 	}
-	u.Engine = def.Runtime.Engine
+	if def.Runtime.Engine == domain.MariaDB {
+		if err := s.checkMariaDBLogin(ctx, def, u.Name); err != nil {
+			return err
+		}
+	}
+	u.Engine = family
 	existing, err := s.Users.ListRouteUsers(ctx)
 	if err != nil {
 		return err
@@ -258,6 +267,30 @@ func (s *Service) AddUser(ctx context.Context, u domain.RouteUser) error {
 		return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("at most %d route users", MaxRouteUsers))
 	}
 	return s.Users.PutRouteUser(ctx, u)
+}
+
+// RouteAuth reads the login plugins a user has on a branch's server.
+type RouteAuth interface {
+	RouteUserPlugins(ctx context.Context, b domain.Branch, user string) ([]string, error)
+}
+
+// ProxySQL logs in to its backends with the password it holds, by
+// mysql_native_password only: a MariaDB account using another plugin
+// (ed25519, unix_socket, gssapi, ...) would be refused behind the proxy.
+func (s *Service) checkMariaDBLogin(ctx context.Context, b domain.Branch, user string) error {
+	if s.Auth == nil || (b.Node != "" && s.Node != "" && b.Node != s.Node) {
+		return nil // only the node holding the branch can ask its server
+	}
+	plugins, err := s.Auth.RouteUserPlugins(ctx, b, user)
+	if err != nil {
+		return fmt.Errorf("check the login plugin of %q on %s: %w", user, b.Name, err)
+	}
+	for _, p := range plugins {
+		if p != "mysql_native_password" {
+			return errors.Join(domain.ErrInvalidRouteUser, fmt.Errorf("user %q on MariaDB branch %s uses the %s plugin, which ProxySQL cannot log in with (it supports mysql_native_password only); switch it with ALTER USER %s IDENTIFIED VIA mysql_native_password USING PASSWORD('...') on the base first", user, b.Name, p, user))
+		}
+	}
+	return nil
 }
 
 // RemoveUser deletes a route user.
