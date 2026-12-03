@@ -573,7 +573,14 @@ func (m *Server) CreateUser(ctx context.Context, s domain.Server, user, password
 	if err := validateLogin(user, password); err != nil {
 		return err
 	}
-	if err := m.createUser(ctx, s, user, password); err != nil {
+	var schemas []string
+	if isMariaDB(s) {
+		var err error
+		if schemas, err = m.existingSchemas(ctx, s); err != nil {
+			return err
+		}
+	}
+	if err := m.createUser(ctx, s, user, password, schemas); err != nil {
 		return err
 	}
 	if isMariaDB(s) || !partialRevokes(s.Runtime.Version) {
@@ -606,7 +613,7 @@ func partialRevokes(version string) bool {
 	return err == nil && patch >= 16
 }
 
-func (m *Server) createUser(ctx context.Context, s domain.Server, user, password string) error {
+func (m *Server) createUser(ctx context.Context, s domain.Server, user, password string, schemas []string) error {
 	u, pw := quoteMySQL(user), quoteMySQL(password)
 	series := domain.MySQLSeries(s.Runtime.Version)
 	if !isMariaDB(s) && !seriesAtLeast(series, "5.7") {
@@ -630,11 +637,15 @@ func (m *Server) createUser(ctx context.Context, s domain.Server, user, password
 	if !isMariaDB(s) && (seriesAtLeast(series, "9.0") || (series == "8.4" && !s.LegacyAuth)) {
 		alterAuth = "IDENTIFIED WITH caching_sha2_password BY " + pw
 	}
+	grants := fmt.Sprintf("GRANT %s ON *.* TO %s@'%%'", clientPrivileges, u)
+	if isMariaDB(s) {
+		// No privileges ON *.*: see mariadb_grant.go.
+		grants = fmt.Sprintf("GRANT USAGE ON *.* TO %s@'%%'", u) + mariaDBGrants(u, schemas)
+	}
 	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
 		"CREATE USER IF NOT EXISTS %[1]s@'%%' IDENTIFIED BY %[2]s; "+
 		"ALTER USER %[1]s@'%%' %[3]s; "+
-		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@'%%'; "+
-		"GRANT %[4]s ON *.* TO %[1]s@'%%'", u, pw, alterAuth, clientPrivileges))
+		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@'%%'; %[4]s", u, pw, alterAuth, grants))
 }
 
 // LoginPlugins lists the authentication plugins the accounts named user use
