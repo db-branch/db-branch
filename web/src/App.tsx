@@ -1,10 +1,12 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError, can, isAdmin, LoginMethod, managesBases, onUnauthorized, Session, ssoReturn } from "./api";
 import { AccountMenu } from "./components/account";
+import { AuthFallbackBanner } from "./components/authfallback";
 import { FirstPassword } from "./components/firstpassword";
 import { SideNav } from "./components/sidenav";
 import { Tour } from "./components/tour";
 import { ErrorLine, Field } from "./components/ui";
+import { authFallback } from "./lib/authfallback";
 import { hooks, moduleFrame } from "./lib/hooks";
 import { chooseLanguage, language, remembered, setLanguage, t } from "./lib/i18n";
 import { GoContext } from "./lib/gocontext";
@@ -218,6 +220,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
   const [path, setPath] = useState(sync);
   const { data: caps } = useLive(api.capabilities, ["module"]);
   const { data: mods } = useLive(() => (canSettings ? api.modules() : Promise.resolve(undefined)), ["module"]);
+  const { data: lic } = useLive(() => (canSettings ? api.license() : Promise.resolve(undefined)), ["setting", "module"]);
   const { data: bases } = useLive(api.bases, ["base", "operation"]);
   const { data: branches } = useLive(api.branches, ["branch", "operation"]);
   // A module's pages for those allowed its API (e.g. maintainers: auth's Users).
@@ -360,6 +363,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         </span>
       </nav>
       <main className="main">
+        <AuthFallbackBanner state={authFallback(lic, mods?.items)} onGo={go} />
         {frame ? (
           <iframe className="module-frame" title={frame.title} {...moduleFrame(frame.module, frame.path, language())} />
         ) : route.kind === "overview" ? (

@@ -20,6 +20,11 @@ export const ja: Record<string, string> = {
   "to see your account.": "するとアカウントを表示します。",
   "db-branch is open source under the Apache License 2.0": "db-branch は Apache License 2.0 のオープンソースです",
 
+  // Licence trouble: the built-in login
+  "The auth module is stopped because the licence is not valid. You are signed in with the built-in login.":
+    "ライセンスが無効なため auth モジュールは停止中です。組み込みのログインに切り替えています。",
+  "You are signed in with the built-in login.": "組み込みのログインに切り替えています。",
+
   // Tokens
   "Tokens for Claude Code and other MCP clients. They act as you: branches they make are yours, and they can do what your role allows with branches, and no more. Revoke one when a laptop is lost.":
     "Claude Code などの MCP クライアント用のトークンです。あなた本人として動きます。作ったブランチはあなたのもので、できるのはあなたの権限で許されたブランチの操作だけです。PC をなくしたら取り消してください。",

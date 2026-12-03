@@ -764,7 +764,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	who := ext.Principal{ID: in.Username, Name: in.Username}
 	client := ClientKey(r.RemoteAddr)
-	p, err := s.authenticator().Authenticate(auth.WithClient(r.Context(), client), ext.Credentials{Username: in.Username, Password: in.Password, Client: client})
+	ctx, note := withFallbackNote(auth.WithClient(r.Context(), client))
+	p, err := s.authenticator().Authenticate(ctx, ext.Credentials{Username: in.Username, Password: in.Password, Client: client})
 	var sess auth.Session
 	if err == nil {
 		if resolved, rerr := s.resolvePrincipal(r.Context(), p); rerr != nil {
@@ -780,7 +781,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	s.audit(r, who, "auth.login", ext.Resource{Kind: "auth"}, ext.OutcomeOK, http.StatusOK)
+	res := ext.Resource{Kind: "auth"}
+	if note.skipped.Load() {
+		res.Name = "builtin-fallback" // a module did not answer; see recovery.go
+	}
+	s.audit(r, who, "auth.login", res, ext.OutcomeOK, http.StatusOK)
 	setSessionCookie(w, sess)
 	writeJSON(w, http.StatusOK, s.sessionView(r.Context(), sess))
 }
