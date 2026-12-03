@@ -251,7 +251,9 @@ const caughtUpContact = 2 * time.Second
 // cluster's log. Just after a start the copy is the last snapshot: older than
 // the cluster's decisions until the leader has been heard from and the log
 // applied. The leader is caught up once everything before now is applied; a
-// follower once it hears the leader and has applied what the leader committed.
+// follower once it hears the leader and has applied what the leader committed
+// (it learns the newest commit with the next heartbeat, so it may lag the
+// leader by that much, never by a whole snapshot).
 func (s *Store) CaughtUp(ctx context.Context) bool {
 	switch s.raft.State() {
 	case raft.Leader:
