@@ -155,6 +155,33 @@ func TestAdopt_手で入れたモジュールをクラスタのものにする(t
 	}
 }
 
+func TestAdoptとSync_提供終了のモジュールは記録せず入れにも行かない(t *testing.T) {
+	s, apt := newService(t)
+	apt.installed["db-branch-masking"] = "0.2.0"
+	if err := s.Adopt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.List(ctx); len(list) != 0 {
+		t.Fatalf("a discontinued package installed by hand was recorded: %+v", list)
+	}
+	// A module recorded before the discontinuation is never installed on a node that lacks it.
+	if err := s.Store.PutModule(ctx, domain.ModuleSpec{Name: "diff", Version: "0.2.0", Wanted: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SyncReport(ctx)
+	if err != nil || res.Changed || len(res.Failed) != 0 || len(apt.ran) != 0 {
+		t.Errorf("sync = %+v %v ran %v", res, err, apt.ran)
+	}
+	// Removing it still removes the package.
+	apt.installed["db-branch-diff"] = "0.2.0"
+	if err := s.Remove(ctx, "diff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sync(ctx); err != nil || strings.Join(apt.ran, ",") != "remove db-branch-diff" {
+		t.Errorf("ran %v %v", apt.ran, err)
+	}
+}
+
 func Test失敗はそのまま返す(t *testing.T) {
 	for _, op := range []string{"installed", "install", "remove"} {
 		s, apt := newService(t)
