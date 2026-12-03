@@ -357,6 +357,7 @@ ZFS のスナップショット・クローン・ロールバック・`zfs send/
 2. **配布・署名検証モデル**:
    - **APT 署名済みパッケージ**: APT リポジトリの GPG 署名（[docs/distribution.md](distribution.md)）により検証され、`/usr/lib/db-branch/runtimes/<engine>/` に `root:root` 所有・`0755`（`perm & 0o022 == 0`）で配置されたものを信頼する。
    - **サードパーティ外部配布**: `manifest.json.sig`（Ed25519 / Cosign 等、バイナリとカタログの SHA-256 を含む）を `/etc/db-branch/trusted-keys/` の公開鍵で検証できた場合のみロードする。未署名は既定で拒否し、検証環境向けオプトイン（`config.toml` の `allow_unsigned_runtimes = true`）でのみ明確な警告ログ（および `/v1/capabilities` / コンソールへの警告表示）付きで許可する。
+   - **鍵のエンジンへの結び付け**: `/etc/db-branch/trusted-keys/` はすべてのエンジンで共有されるため、署名が有効なだけでは「どの鍵でも、どのエンジンのマニフェストにも署名できる」ことになる。そこで、導入時に承認した鍵の `key_id` を `.source.json` に記録し、読み込み時に `manifest.json.sig` の `key_id` との一致を要求する。一致しない場合と、`.source.json` があるのに未署名の場合は、`allow_unsigned_runtimes` でも読み込まない（`ErrKeyNotBound`）。`.source.json` のない導入（`.deb`）は従来どおりで、`Loaded.KeyBound` が偽になる。
 3. **カタログ（上流 DB バイナリ）の検証と SSRF 防止**:
    - マニフェストが指す `catalog`（または `Catalog()` RPC）の全アーティファクトに **SHA-256 ダイジェスト**を必須とし、コアの `ArtifactCache` がダウンロード時に検証を強制する。
    - 外部モジュールが `Catalog()` で返すダウンロード URL に対しては `https://` スキームのみを許可し、ループバック・リンクローカル（`169.254.0.0/16` 等）・プライベート IP アドレスへのリダイレクト／アクセスを拒否して SSRF を防止する。
