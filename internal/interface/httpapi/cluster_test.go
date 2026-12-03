@@ -1518,3 +1518,78 @@ func TestCluster_AvailableとInstallはリーダーへ転送し全プラット�
 		t.Fatalf("PutRuntimeArtifacts error = %d del=%v, want 503 + rollback", resp.StatusCode, fcLead.delArts)
 	}
 }
+
+func Testランタイム導入_混在クラスターでMariaDBは503を返し転送や導入を行わない(t *testing.T) {
+	f := newFixture(t)
+	rr := &fakeResolverRuntimes{
+		fakeRuntimes: f.runtimes,
+		resolveArts:  []domain.Artifact{{URL: "https://example.invalid/mariadb.tar.gz", SHA256: "abc", Size: 10}},
+	}
+	f.srv.Runtimes = rr
+	fc := &fakeClusterWithArtifacts{
+		fakeCluster: &fakeCluster{
+			status: httpapi.ClusterStatus{
+				Mode: "cluster", Leader: "n2", Protocol: domain.ProtocolRuntimeArtifacts,
+				Nodes: []httpapi.NodeStatus{
+					{Name: "node1", Protocol: domain.ProtocolMariaDB},
+					{Name: "n2", Leader: true, Protocol: domain.ProtocolRuntimeArtifacts},
+				},
+			},
+		},
+	}
+	f.srv.Cluster = fc
+
+	resp, body := f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mariadb@10.11.20"})
+	if resp.StatusCode != http.StatusServiceUnavailable || errCode(body) != "cluster_upgrading" {
+		t.Fatalf("mixed cluster MariaDB install = %d %v, want 503 cluster_upgrading", resp.StatusCode, body)
+	}
+	if len(fc.forwarded) != 0 || len(fc.putArts) != 0 || len(fc.added) != 0 || len(f.runtimes.installed) != 0 {
+		t.Fatalf("unexpected side effects: forwarded=%v putArts=%v added=%v installed=%v", fc.forwarded, fc.putArts, fc.added, f.runtimes.installed)
+	}
+
+	// Once the cluster reaches ProtocolMariaDB, follower forwards the intact request body to leader.
+	fc.status.Protocol = domain.ProtocolMariaDB
+	resp, body = f.do(t, "POST", "/v1/runtimes", map[string]any{"runtime": "mariadb@10.11.20"})
+	if resp.StatusCode != http.StatusAccepted || body["id"] != "op_remote" {
+		t.Fatalf("upgraded follower MariaDB forward = %d %v, want 202 op_remote", resp.StatusCode, body)
+	}
+	if len(fc.forwarded) != 1 || !strings.HasPrefix(fc.forwarded[0], "n2 POST /v1/runtimes ") || !strings.Contains(fc.forwarded[0], `"mariadb@10.11.20"`) {
+		t.Fatalf("forwarded = %v, want intact body forwarded to n2", fc.forwarded)
+	}
+
+	// Explicit ?node= forwards to the target node rather than the leader.
+	fc.forwarded = nil
+	resp, _ = f.do(t, "POST", "/v1/runtimes?node=n2", map[string]any{"runtime": "mysql@8.0.39"})
+	if resp.StatusCode != http.StatusAccepted || len(fc.forwarded) != 1 || !strings.HasPrefix(fc.forwarded[0], "n2 POST /v1/runtimes ") || !strings.Contains(fc.forwarded[0], `"mysql@8.0.39"`) {
+		t.Fatalf("targeted ?node=n2 forward = %d %v", resp.StatusCode, fc.forwarded)
+	}
+}
+
+func Testベース作成_混在クラスターでMariaDBは503を返し転送しない(t *testing.T) {
+	f := newFixture(t)
+	fc := &fakeCluster{
+		status: httpapi.ClusterStatus{
+			Mode: "cluster", Leader: "n2", Protocol: domain.ProtocolRuntimeArtifacts,
+			Nodes: []httpapi.NodeStatus{
+				{Name: "node1", Protocol: domain.ProtocolMariaDB},
+				{Name: "n2", Leader: true, Protocol: domain.ProtocolRuntimeArtifacts},
+			},
+		},
+	}
+	f.srv.Cluster = fc
+
+	resp, body := f.do(t, "POST", "/v1/bases", map[string]any{"name": "mdb", "runtime": "mariadb@10.11.20", "node": "n2"})
+	if resp.StatusCode != http.StatusServiceUnavailable || errCode(body) != "cluster_upgrading" {
+		t.Fatalf("mixed cluster MariaDB base create = %d %v, want 503 cluster_upgrading", resp.StatusCode, body)
+	}
+	if len(fc.forwarded) != 0 {
+		t.Fatalf("mixed cluster MariaDB base create forwarded to old node: %v", fc.forwarded)
+	}
+
+	// Cluster.Status failure inside requireClusterProtocol returns 500 without forwarding.
+	fc.err = errors.New("cluster status failed")
+	resp, _ = f.do(t, "POST", "/v1/bases", map[string]any{"name": "mdb", "runtime": "mariadb@10.11.20", "node": "n2"})
+	if resp.StatusCode != http.StatusInternalServerError || len(fc.forwarded) != 0 {
+		t.Fatalf("status error on MariaDB base create = %d forwarded=%v", resp.StatusCode, fc.forwarded)
+	}
+}

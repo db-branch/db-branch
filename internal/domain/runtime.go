@@ -37,6 +37,11 @@ func (r RuntimeRef) String() string { return string(r.Engine) + "@" + r.Version 
 // upstream runtime artifacts are replicated via Raft.
 const ProtocolRuntimeArtifacts = 33
 
+// ProtocolMariaDB is the cluster protocol from which MariaDB runtimes, bases,
+// and branches are replicated via Raft. Older nodes (0.4.5 and earlier) reject
+// "mariadb" in RuntimeRef.UnmarshalText when decoding Raft commands or snapshots.
+const ProtocolMariaDB = 36
+
 // Artifact is a downloadable runtime archive pinned by its SHA-256 digest.
 type Artifact struct {
 	URL    string `json:"url"`

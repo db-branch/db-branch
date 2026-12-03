@@ -558,4 +558,22 @@ func TestClusterExtensions_リーダー転送_アーティファクト複製_ロ
 		t.Fatalf("post-preflight DELETE failure = %d, want 500", resp.StatusCode)
 	}
 	rt2.removeOnlyErr = nil
+
+	// Mixed cluster (< Protocol 34) refuses install and remove with 503 cluster_upgrading before forwarding to an older leader.
+	fcLead.status.Leader = "n2"
+	fcLead.status.Protocol = domain.ProtocolRuntimeArtifacts
+	fcLead.forwarded = nil
+	rt2.removedExts = nil
+	if resp, body := fLead2.do(t, "POST", "/v1/runtimes/postgres/18.7/extensions", map[string]any{"extension": "pgvector"}); resp.StatusCode != 503 || errCode(body) != "cluster_upgrading" {
+		t.Fatalf("mixed cluster POST extension = %d %v, want 503 cluster_upgrading", resp.StatusCode, body)
+	}
+	if len(fcLead.forwarded) != 0 {
+		t.Fatalf("mixed cluster POST extension forwarded to old leader: %v", fcLead.forwarded)
+	}
+	if resp, body := fLead2.do(t, "DELETE", "/v1/runtimes/postgres/18.7/extensions/pgvector", nil); resp.StatusCode != 503 || errCode(body) != "cluster_upgrading" {
+		t.Fatalf("mixed cluster DELETE extension = %d %v, want 503 cluster_upgrading", resp.StatusCode, body)
+	}
+	if len(fcLead.forwarded) != 0 || len(rt2.removedExts) != 0 {
+		t.Fatalf("mixed cluster DELETE extension had side effects: forwarded=%v removed=%v", fcLead.forwarded, rt2.removedExts)
+	}
 }

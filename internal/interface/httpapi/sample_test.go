@@ -306,6 +306,24 @@ func TestSampleBase_同名Baseが存在すると409で不正値や未対応エ�
 	if len(clFail.added) != 0 {
 		t.Errorf("failed install must not call Cluster.AddRuntime, got %v", clFail.added)
 	}
+
+	// Mixed cluster (< ProtocolMariaDB) refuses MariaDB sample base (by engine or runtime) with 503 cluster_upgrading before installing.
+	rt.installErr = nil
+	rt.available[domain.MariaDB] = []domain.RuntimeRef{{Engine: domain.MariaDB, Version: "11.4.14"}}
+	clMixed := &fakeCluster{status: httpapi.ClusterStatus{Mode: "cluster", Leader: "node1", Protocol: domain.ProtocolRuntimeArtifacts}}
+	f.srv.Cluster = clMixed
+	for _, payload := range []map[string]any{
+		{"engine": "mariadb", "name": "mdbshop"},
+		{"runtime": "mariadb@11.4.14", "name": "mdbshop2"},
+	} {
+		resp, body = f.do(t, "POST", "/v1/bases/sample", payload)
+		if resp.StatusCode != http.StatusServiceUnavailable || errCode(body) != "cluster_upgrading" {
+			t.Fatalf("mixed cluster MariaDB sample (%v) = %d %v, want 503 cluster_upgrading", payload, resp.StatusCode, body)
+		}
+	}
+	if len(rt.installs) != 0 || len(clMixed.added) != 0 {
+		t.Errorf("mixed cluster MariaDB sample had side effects: installs=%v added=%v", rt.installs, clMixed.added)
+	}
 }
 
 type sampleInspectBranches struct {
