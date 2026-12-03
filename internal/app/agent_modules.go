@@ -363,6 +363,12 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if ns, ok := svc.Store.(domain.NodeStore); ok {
 		mgr.Nodes = ns.ListNodes // runtime modules wait until every node knows them
 	}
+	// A node that has just started holds the last snapshot, older than the
+	// cluster's decisions; installing or removing a package from it restarts
+	// the agent before it catches up, and so on without end.
+	if cs, ok := svc.Store.(interface{ CaughtUp(context.Context) bool }); ok {
+		mgr.Ready = cs.CaughtUp
+	}
 	srv.ModuleAdmin = mgr
 	notices := newNotifier(nil, cfg.Notify.AllowPrivateIPs, 0)
 	notifyFn := func(ctx context.Context, event, level, subject, text string) {
