@@ -15,22 +15,52 @@ import (
 	"github.com/db-branch/db-branch/pkg/ext/plugin"
 )
 
-// privModuleDir holds the test module as 10-test, started with info (what the
-// module declares in its handshake), and its manifest when manifest is not empty.
+// modOpts describes the module a test installs as 10-test (or Binary).
+type modOpts struct {
+	Info     string // what the module declares in the handshake
+	Manifest string
+	Binary   string // file name, default 10-test
+	Name     string // Info.Name, default the binary's name
+	Full     bool   // the module has every port (default: none that decides or records trust)
+}
+
 func privModuleDir(t *testing.T, info, manifest string) string {
 	t.Helper()
-	dir := trustedTempDir(t)
+	return privModuleIn(t, trustedTempDir(t), modOpts{Info: info, Manifest: manifest})
+}
+
+// privModuleIn installs a module in dir: a launcher that notes it was started
+// (dir/<binary>.started) and runs this test binary as the module.
+func privModuleIn(t *testing.T, dir string, o modOpts) string {
+	t.Helper()
+	if o.Binary == "" {
+		o.Binary = "10-test"
+	}
+	if o.Name == "" {
+		o.Name = o.Binary
+	}
 	self, _ := os.Executable()
-	script := "#!/bin/sh\nDBB_TEST_MODULE_OUT=" + filepath.Join(t.TempDir(), "audit.jsonl") +
-		" DBB_TEST_MODULE_PRIVILEGE=" + info + " exec " + self + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "10-test"), []byte(script), 0o755); err != nil {
+	lean := " DBB_TEST_MODULE_LEAN=1"
+	if o.Full {
+		lean = ""
+	}
+	script := "#!/bin/sh\ntouch " + filepath.Join(dir, o.Binary+".started") + "\nDBB_TEST_MODULE_OUT=" + filepath.Join(t.TempDir(), "audit.jsonl") +
+		" DBB_TEST_MODULE_NAME=" + o.Name + " DBB_TEST_MODULE_PRIVILEGE=" + o.Info + lean + " exec " + self + "\n"
+	bin := filepath.Join(dir, o.Binary)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "10-test"), 0o755); err != nil {
+	if err := os.Chmod(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if manifest != "" {
-		writeManifest(t, dir, manifest, 0o644)
+	if o.Manifest != "" {
+		p := filepath.Join(dir, o.Binary+plugin.ManifestSuffix)
+		if err := os.WriteFile(p, []byte(o.Manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
@@ -323,5 +353,137 @@ func TestLoad_宣言より低い権限で起動されたモジュールは理由
 		for _, m := range mods {
 			m.Close()
 		}
+	}
+}
+
+func started(dir, binary string) bool {
+	_, err := os.Stat(filepath.Join(dir, binary+".started"))
+	return err == nil
+}
+
+func TestLoad_service以下のモジュールは起動の前にディレクトリを用意し_失敗したら起動しない(t *testing.T) {
+	type call struct {
+		name     string
+		cred     *syscall.Credential
+		wasAlive bool
+	}
+	for _, priv := range []string{"service", "isolated"} {
+		t.Run(priv, func(t *testing.T) {
+			dir := privModuleDir(t, priv, `{"privilege":"`+priv+`"}`)
+			var calls []call
+			prepare := func(name string, cred *syscall.Credential) error {
+				calls = append(calls, call{name, cred, started(dir, "10-test")})
+				return nil
+			}
+			mods, err := plugin.LoadForTestWith(dir, dir, asRoot, (&credProbe{}).cred, prepare, quiet())
+			if err != nil || len(mods) != 1 {
+				t.Fatalf("Load = %v %v", mods, err)
+			}
+			mods[0].Close()
+			if len(calls) != 1 || calls[0].name != "10-test" || calls[0].cred == nil || calls[0].wasAlive {
+				t.Errorf("prepare calls = %+v, want one for 10-test with a credential, before the process started", calls)
+			}
+		})
+	}
+
+	// 失敗したら、プロセスは起動されない。
+	dir := privModuleDir(t, "isolated", `{"privilege":"isolated"}`)
+	boom := errors.New("cannot re-own")
+	mods, err := plugin.LoadForTestWith(dir, dir, asRoot, (&credProbe{}).cred, func(string, *syscall.Credential) error { return boom }, quiet())
+	for _, m := range mods {
+		m.Close()
+	}
+	if len(mods) != 0 || !errors.Is(err, boom) || started(dir, "10-test") {
+		t.Fatalf("mods = %d, err = %v, started = %v; want a failure that never started the module", len(mods), err, started(dir, "10-test"))
+	}
+}
+
+func TestLoad_rootのモジュールでは起動前の準備を呼ばない(t *testing.T) {
+	// root の DataDir は、申告した名前(Info.Name)で起動後に用意される。
+	dir := privModuleDir(t, "root", `{"privilege":"root"}`)
+	called := false
+	mods, err := plugin.LoadForTestWith(dir, dir, asRoot, (&credProbe{}).cred, func(string, *syscall.Credential) error { called = true; return nil }, quiet())
+	if err != nil || len(mods) != 1 {
+		t.Fatalf("Load = %v %v", mods, err)
+	}
+	mods[0].Close()
+	if called {
+		t.Error("prepare was called for a root module")
+	}
+}
+
+func TestLoad_root以外のモジュールの名前はバイナリ名と同じでなければならない(t *testing.T) {
+	// 攻撃: モジュールが別のモジュール(例: root の audit)の名前を名乗り、その DataDir を自分の所有に付け替えさせる。
+	for _, priv := range []string{"service", "isolated"} {
+		dir := privModuleIn(t, trustedTempDir(t), modOpts{Info: priv, Manifest: `{"privilege":"` + priv + `"}`, Name: "audit"})
+		mods, err := plugin.LoadForTestAs(dir, dir, asRoot, (&credProbe{}).cred, quiet())
+		for _, m := range mods {
+			m.Close()
+		}
+		if len(mods) != 0 || err == nil || !strings.Contains(err.Error(), "named like its binary") {
+			t.Errorf("%s: mods = %d, err = %v; want a refusal that says the name must be the binary's", priv, len(mods), err)
+		}
+	}
+	// root の古いモジュールは、名前がバイナリ名と違ってもよい(互換)。
+	dir := privModuleIn(t, trustedTempDir(t), modOpts{Name: "other-name"})
+	mods, err := plugin.LoadForTestAs(dir, dir, asRoot, (&credProbe{}).cred, quiet())
+	if err != nil || len(mods) != 1 || mods[0].Info.Name != "other-name" {
+		t.Errorf("legacy root module with another name: %v %v", mods, err)
+	}
+	for _, m := range mods {
+		m.Close()
+	}
+}
+
+func TestLoad_パスの要素にならない名前のモジュールは_どの権限でも起動しない(t *testing.T) {
+	for _, name := range []string{"../../etc", "a/b", "..", ".", "a\x01b"} {
+		for _, manifest := range []string{"", `{"privilege":"root"}`} {
+			dir := privModuleIn(t, trustedTempDir(t), modOpts{Name: name, Manifest: manifest})
+			mods, err := plugin.LoadForTestAs(dir, dir, asRoot, (&credProbe{}).cred, quiet())
+			for _, m := range mods {
+				m.Close()
+			}
+			if len(mods) != 0 || err == nil {
+				t.Errorf("name %q (manifest %q): mods = %d, err = %v; want a refusal", name, manifest, len(mods), err)
+			}
+		}
+	}
+}
+
+func TestLoad_serviceでは認証や認可や監査を決めるポートを持つモジュールを起動しない(t *testing.T) {
+	// service は DB サーバーと同じアカウント。DB サーバーを乗っ取った者がソケットを差し替えれば、
+	// 認可が「誰でも許可」になる。そうしたポートは root か isolated に置く。
+	full := modOpts{Full: true}
+	for _, tc := range []struct {
+		priv string
+		ok   bool
+	}{{"service", false}, {"isolated", true}, {"root", true}} {
+		o := full
+		o.Manifest = `{"privilege":"` + tc.priv + `"}`
+		dir := privModuleIn(t, trustedTempDir(t), o)
+		mods, err := plugin.LoadForTestAs(dir, dir, asRoot, (&credProbe{}).cred, quiet())
+		for _, m := range mods {
+			m.Close()
+		}
+		switch {
+		case tc.ok && (err != nil || len(mods) != 1):
+			t.Errorf("%s with every port: %v %v", tc.priv, mods, err)
+		case !tc.ok && (len(mods) != 0 || err == nil || !strings.Contains(err.Error(), "authorizer")):
+			t.Errorf("%s with every port: mods = %d, err = %v; want a refusal that names the ports", tc.priv, len(mods), err)
+		}
+	}
+}
+
+func TestLoad_同じ名前を名乗る2つ目のモジュールは起動しない(t *testing.T) {
+	dir := trustedTempDir(t)
+	privModuleIn(t, dir, modOpts{Binary: "10-first", Name: "same"})
+	privModuleIn(t, dir, modOpts{Binary: "20-second", Name: "same"})
+	mods, err := plugin.LoadForTestAs(dir, dir, asRoot, (&credProbe{}).cred, quiet())
+	for _, m := range mods {
+		defer m.Close()
+	}
+	var le *plugin.LoadError
+	if len(mods) != 1 || mods[0].Path != filepath.Join(dir, "10-first") || !errors.As(err, &le) || le.Name != "20-second" {
+		t.Fatalf("mods = %d, err = %v; want only 10-first and a LoadError for 20-second", len(mods), err)
 	}
 }

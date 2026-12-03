@@ -25,7 +25,7 @@ db-branch は組み込みの MySQL / PostgreSQL に加え、サードパーテ�
   - **対話端末（TTY）**: 鍵 ID と SHA-256 指紋を表示し、`y/N` の明示確認を求めます。
   - **非対話環境（CI / Ansible 等）**: `--trust-key sha256:<64桁小文字hex>` で期待する指紋を明示しない限り終了コード `3` で拒否します。
   - **既知の `key_id` の保護**: 既に登録済みの `key_id` で署名検証に失敗した場合、同梱公開鍵で上書きしたり再確認したりせず即座に拒否します。
-- **鍵はエンジンに結び付きます**: 導入時に承認した鍵の `key_id` は、そのエンジンの `.source.json` に記録されます。読み込みのたびに、`manifest.json.sig` の `key_id` が `.source.json` のものと一致することを確かめ、**一致しなければ読み込みません**(`runtime module is not signed by the key it was installed with`)。`trusted-keys` に別の理由で入っている鍵(別のエンジンのために承認した鍵など)が、このエンジンの `manifest.json` に署名し直しても受け付けません。署名を消した(未署名の)モジュールも、`allow_unsigned_runtimes = true` であっても、鍵つきで導入されたものは読み込みません。別の鍵に替えたいときは、`sudo db-branch module install ... --upgrade` で入れ直してください(新しい鍵の承認を求められます)。
+- **鍵はエンジンに結び付きます**: 導入時に承認した鍵の `key_id` は、そのエンジンの `.source.json` に記録されます。読み込みのたびに、`manifest.json.sig` の `key_id` が `.source.json` のものと一致することを確かめ、**一致しなければ読み込みません**(`runtime module is not signed by the key it was installed with`)。`trusted-keys` に別の理由で入っている鍵(別のエンジンのために承認した鍵など)が、このエンジンの `manifest.json` に署名し直しても受け付けません。署名を消した(未署名の)モジュールも、`allow_unsigned_runtimes = true` であっても、鍵つきで導入されたものは読み込みません。鍵が食い違って読み込めなくなったエンジンは、`--upgrade` では入れ直せません(既存のモジュールを読めないため)。`sudo db-branch module remove <engine>` で外してから、`sudo db-branch module install ...` で入れ直してください(新しい鍵の承認を求められます)。正常なインストールを別の鍵に替える `--upgrade` は、これまでどおり警告つきで通ります(新しい鍵が `.source.json` に記録されます)。
   - `.source.json` のないモジュール(`.deb` で入れたもの、この版より前に手で置いたもの)は、結び付けのないまま従来どおり読み込みます。`.source.json` が壊れていて読めないものは、鍵を確かめられないので読み込みません。
 
 > **重要（別経路での指紋確認）**  

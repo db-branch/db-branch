@@ -213,7 +213,7 @@ func (l Loader) checkKeyBinding(dir, engine, signedBy string) (bool, error) {
 		if got == "" {
 			got = "no key (unsigned)"
 		}
-		return false, fmt.Errorf("%w: %s was installed with key %q but is signed by %s; reinstall it (db-branch module install) to accept a different key", ErrKeyNotBound, engine, src.KeyID, got)
+		return false, fmt.Errorf("%w: %s was installed with key %q but is signed by %s; remove it (db-branch module remove) and install it again to accept a different key", ErrKeyNotBound, engine, src.KeyID, got)
 	}
 	return true, nil
 }

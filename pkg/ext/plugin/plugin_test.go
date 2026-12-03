@@ -25,14 +25,23 @@ var ctx = context.Background()
 // The test binary doubles as a module when started with this variable.
 func TestMain(m *testing.M) {
 	if out := os.Getenv("DBB_TEST_MODULE_OUT"); out != "" {
-		plugin.Serve(ext.Module{Name: "test-module", Version: "0.1.0",
+		name := os.Getenv("DBB_TEST_MODULE_NAME")
+		if name == "" {
+			name = "test-module"
+		}
+		priv := ext.Privilege(os.Getenv("DBB_TEST_MODULE_PRIVILEGE"))
+		if os.Getenv("DBB_TEST_MODULE_LEAN") != "" { // a module with no port that decides or records trust
+			plugin.Serve(ext.Module{Name: name, Version: "0.1.0", Handler: hello{}, Privilege: priv})
+			return
+		}
+		plugin.Serve(ext.Module{Name: name, Version: "0.1.0",
 			Authenticator: tokens{}, Authorizer: readOnly{}, AuditSink: fileSink(out),
 			Router: noRouter{}, Ports: map[string]int{"mysql": 6033},
 			Settings: []ext.Setting{{Key: "k", Type: "string"}}, Configurable: noConfig{},
 			Handler: hello{}, Pages: []ext.Page{{Path: "/ui/", Title: "Test"}}, Starter: &keeper{}, RequiresLicense: true,
 			PublicPaths: []string{"/sso/"}, LoginMethods: []ext.LoginMethod{{Label: "SSO", Path: "/sso/start"}},
 			BranchPolicy: twoMax{}, PrincipalResolver: tokens{},
-			Privilege: ext.Privilege(os.Getenv("DBB_TEST_MODULE_PRIVILEGE"))})
+			Privilege: priv})
 		return
 	}
 	os.Exit(m.Run())

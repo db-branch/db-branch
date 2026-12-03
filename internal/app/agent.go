@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -280,7 +281,13 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	if cl != nil {
 		problems.onChange = cl.beatNow
 	}
-	mods, err := plugin.LoadAs(ModulesDir, log, moduleServiceCredential(log))
+	modulesRoot := filepath.Join(cfg.DataDir, "modules")
+	mods, err := plugin.LoadWith(ModulesDir, log, plugin.Options{
+		ServiceCred: moduleServiceCredential(log),
+		PrepareDir: func(name string, cred *syscall.Credential) error {
+			return prepareModuleDir(modulesRoot, name, cred)
+		},
+	})
 	if err != nil {
 		log.Error("loading modules", "err", err)
 		recordLoadErrors(problems, err)

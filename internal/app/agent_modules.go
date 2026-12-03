@@ -895,8 +895,11 @@ func (s *moduleStarter) runDue(ctx context.Context, force bool) {
 		go func(m *plugin.Loaded) {
 			defer wg.Done()
 			h := s.hostOf(m.Info.Name)
-			if h.DataDir != "" {
-				if err := prepareModuleDir(h.DataDir, m.Cred); err != nil {
+			// A module run as an unprivileged account had its directory made before
+			// its process started (plugin.Options.PrepareDir); root's is made here,
+			// under the name it gave.
+			if h.DataDir != "" && m.Cred == nil {
+				if err := prepareModuleDir(filepath.Dir(h.DataDir), filepath.Base(h.DataDir), nil); err != nil {
 					s.finishAttempt(m, fmt.Errorf("module directory: %w", err))
 					return
 				}
@@ -1234,10 +1237,10 @@ func moduleServiceCredential(log *slog.Logger) func(user string) (*syscall.Crede
 
 // prepareModuleDir gives a module its node-local directory, owned by the
 // account the module runs as: the agent's own (root) when cred is nil.
-func prepareModuleDir(dir string, cred *syscall.Credential) error {
+func prepareModuleDir(root, name string, cred *syscall.Credential) error {
 	uid, gid := os.Geteuid(), os.Getegid()
 	if cred != nil {
 		uid, gid = int(cred.Uid), int(cred.Gid)
 	}
-	return fsutil.EnsureModuleDir(dir, uid, gid, nil)
+	return fsutil.EnsureModuleDir(root, name, uid, gid)
 }

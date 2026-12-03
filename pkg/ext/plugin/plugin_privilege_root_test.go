@@ -59,7 +59,7 @@ func TestLoad_rootで動かないモジュールはrootの資源に触れない(
 	if err := os.Mkdir(modules, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nDBB_TEST_MODULE_OUT=" + filepath.Join(base, "audit.jsonl") + " DBB_TEST_MODULE_PRIVILEGE=isolated exec " + copied + "\n"
+	script := "#!/bin/sh\nDBB_TEST_MODULE_OUT=" + filepath.Join(base, "audit.jsonl") + " DBB_TEST_MODULE_NAME=10-test DBB_TEST_MODULE_LEAN=1 DBB_TEST_MODULE_PRIVILEGE=isolated exec " + copied + "\n"
 	if err := os.WriteFile(filepath.Join(modules, "10-test"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +93,9 @@ func TestLoad_rootで動かないモジュールはrootの資源に触れない(
 	}
 	if strings.Contains(string(id.Body), " 0") || strings.Contains(string(id.Body), "[0") {
 		t.Errorf("module kept a root group: %q", id.Body)
+	}
+	if rest := strings.TrimSpace(strings.Join(fields[2:], " ")); rest != "[]" {
+		t.Errorf("module kept supplementary groups %s (the agent's db-branch-admin, for one)", rest)
 	}
 	if r, _ := h.Serve(ctx, ext.Request{Path: "/read", RawQuery: secret}); r.Status != 403 {
 		t.Errorf("module read a root-only file: status %d body %q", r.Status, r.Body)
