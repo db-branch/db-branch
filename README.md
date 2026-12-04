@@ -155,7 +155,7 @@ A base is a ZFS dataset holding a loaded database. A branch is a ZFS clone of a 
 
 - **Core (this repository), Apache-2.0:** branches, bases, unlimited console users (`admin` and email-based admins via Web/API/CLI), runtimes, clustering, CLI, API, web console, MCP, monitoring, notifications, anonymous (no sign-in) branches with limits, scheduled base refresh, backup of cluster state.
 - **Free modules** in the same apt repository: `proxysql` (routing).
-- **Paid modules** (roles/teams/SSO via `auth`, `audit`, `history`) are separate, closed-source packages, self-hosted and enabled with a license key (monthly or yearly). See [docs/modules.md](docs/modules.md) for the extension points they use.
+- **Paid modules** (roles/teams/SSO via `auth`, `audit`, `history`, `fsx` storage) are separate, closed-source packages, self-hosted and enabled with a license key (monthly or yearly). See [docs/modules.md](docs/modules.md) for the extension points they use.
 
 There is no hosted or cloud version of db-branch.
 
@@ -185,7 +185,7 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## 日本語
 
-db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブランチを発行・リセット・破棄するツールです。コアは Apache-2.0 で、有償モジュール（認証/SSO・監査・履歴）は別パッケージ（クローズドソース、セルフホスト、ライセンスキー）です。
+db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブランチを発行・リセット・破棄するツールです。コアは Apache-2.0 で、有償モジュール（認証/SSO・監査・履歴・FSx ストレージ）は別パッケージ（クローズドソース、セルフホスト、ライセンスキー）です。
 
 APT 公開鍵の指紋（`3F404C4E5D49FA653F8385692C6E89E341D4D7A5`）は `gpg --show-keys` で照合でき、[GitHub Releases](https://github.com/db-branch/db-branch/releases) に添付される `.deb` と `SHA256SUMS`（`sha256sum -c`）の検証、またはソースからのビルド（`make build` / `make deb-oss`）も利用できます。手順は [Install](#install) を参照してください。
 

@@ -83,12 +83,13 @@ func setup(t *testing.T) (*licensing.Service, license.LocalSigner, *fakeModules,
 func TestVerify_提供終了のモジュールは対象に入れずUnavailableにする(t *testing.T) {
 	s, root, mods, _ := setup(t)
 	mods.available["masking"] = "Masking"
-	key := keyFor(t, root, license.License{ID: "L9", Modules: []string{"audit", "masking"}, MaxNodes: 5, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
+	mods.available["fsx"] = "FSx storage"
+	key := keyFor(t, root, license.License{ID: "L9", Modules: []string{"audit", "fsx", "masking"}, MaxNodes: 5, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
 	r, err := s.Verify(ctx, key)
-	if err != nil || !slices.Equal(r.Modules, []string{"audit"}) || !slices.Equal(r.Unavailable, []string{"masking"}) {
+	if err != nil || !slices.Equal(r.Modules, []string{"audit", "fsx"}) || !slices.Equal(r.Unavailable, []string{"masking"}) {
 		t.Fatalf("modules %v unavailable %v err %v", r.Modules, r.Unavailable, err)
 	}
-	if r, err := s.Apply(ctx, key); err != nil || slices.Contains(r.Enabled, "masking") {
+	if r, err := s.Apply(ctx, key); err != nil || slices.Contains(r.Enabled, "masking") || !slices.Contains(r.Enabled, "fsx") {
 		t.Errorf("Apply = %+v %v", r, err)
 	}
 }

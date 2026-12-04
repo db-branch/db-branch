@@ -114,6 +114,7 @@ func main() {
 |---|---|---|
 | `proxysql`(core 同梱) | `root` | 管理用の資格情報のファイルが `/var/lib/db-branch/proxysql/admin.json`(root 所有)にある。ルーティングを変えられる資格情報を、DB のアカウントに渡さない。DataDir へ移せば `isolated` にできる |
 | `audit` | `root` | ジャーナルの改ざん検知(ハッシュの連鎖)を、DB のアカウントと他のモジュールから守る |
+| `fsx` | `root` | NFS のマウントとアンマウント |
 | `auth` | `isolated` | RPC と IdP への HTTPS だけ。認証を決めるので `service` にはしない |
 | `history` | `service` | ブランチのデータとソケットに触れる |
 
@@ -173,14 +174,13 @@ func main() {
 | `anon`・`greenmask`・`greenmask-mysql` | マスカー |
 | `masking` | マスク管理（有償） |
 | `diff` | ブランチの比較（有償） |
-| `fsx` | Amazon FSx for OpenZFS のストレージ（有償） |
 
 - **すでに入れている環境**: そのまま動く。新しい版は公開されない。`db-branch module remove <名前>` で外せる（従来どおり）
 - **新規の導入**: `db-branch module install <名前>` と `POST /v1/modules` は `410 module_discontinued`（CLI は終了コード 1 相当のエラー）で、理由付きで断る。何も記録しない
 - **表示**: `db-branch module list` は `(discontinued)`、コンソールは「提供終了」バッジを付ける。`available` には載せない（`modules.listed` が `*` でも同じ）
 - **ノードを足す・作り直すとき**: クラスターが記録している提供終了のモジュールは、新しいノードには入らない（索引に無く、入れに行っても毎回失敗するため。agent は入れに行かない）。手で `apt install` したものも、クラスターの記録にはしない。そのモジュールを全ノードで使い続けたいなら、ノードを足す前に入れる版を手元に残し、不要なら先に `db-branch module remove <名前>` で外す
-- **APT**: 次のリリースから、`db-branch-anon`・`db-branch-greenmask`・`db-branch-greenmask-mysql`・`db-branch-masking`・`db-branch-diff`・`db-branch-fsx` は APT の索引に載らない（一覧は `scripts/apt-discontinued-packages`）。入っているものは、そのまま残る。`apt update` は失敗しない
-- **拡張点**: `pkg/ext` の `Masker`・`MaskPolicy`・`Storage` などは 1.0 の公開契約なので残す。同梱するモジュールも公式のモジュールも無い。自分で作って組み込むことはできる
+- **APT**: 次のリリースから、`db-branch-anon`・`db-branch-greenmask`・`db-branch-greenmask-mysql`・`db-branch-masking`・`db-branch-diff` は APT の索引に載らない（一覧は `scripts/apt-discontinued-packages`）。入っているものは、そのまま残る。`apt update` は失敗しない
+- **拡張点**: `pkg/ext` の `Masker`・`MaskPolicy` などは 1.0 の公開契約なので残す。これらを使う同梱・公式モジュールは無い（自分で作って組み込むことはできる）
 - **ライセンス**: `license.FeatureMasking`・`license.FeatureDiff` の定数は互換のため残す。プランの説明と料金ページからは外した
 
 ## プラグイン互換性・起動タイムアウト・部分障害の扱い

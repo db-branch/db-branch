@@ -180,16 +180,18 @@ func TestAptRestorePool_提供終了のパッケージは取り込まず他は�
 	keepSum := sha256.Sum256(keep)
 	var fetchedDropped atomic.Bool
 	index := ""
-	for _, name := range []string{"db-branch-anon", "db-branch-greenmask", "db-branch-greenmask-mysql", "db-branch-masking", "db-branch-diff", "db-branch-fsx"} {
+	for _, name := range []string{"db-branch-anon", "db-branch-greenmask", "db-branch-greenmask-mysql", "db-branch-masking", "db-branch-diff"} {
 		// The checksum is wrong on purpose: a dropped package must not even be verified.
 		index += fmt.Sprintf("Package: %s\nVersion: 0.2.7\nFilename: pool/main/x/%s/%s_0.2.7_amd64.deb\nSHA256: %s\n\n", name, name, name, strings.Repeat("0", 64))
 	}
 	index += fmt.Sprintf("Package: db-branch-audit\nVersion: 0.2.7\nFilename: pool/main/d/db-branch-audit/db-branch-audit_0.2.7_amd64.deb\nSHA256: %s\n\n", hex.EncodeToString(keepSum[:]))
+	index += fmt.Sprintf("Package: db-branch-fsx\nVersion: 0.2.7\nFilename: pool/main/d/db-branch-fsx/db-branch-fsx_0.2.7_amd64.deb\nSHA256: %s\n\n", hex.EncodeToString(keepSum[:]))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/dists/stable/main/binary-amd64/Packages":
 			fmt.Fprint(w, index)
-		case strings.HasSuffix(r.URL.Path, "db-branch-audit_0.2.7_amd64.deb"):
+		case strings.HasSuffix(r.URL.Path, "db-branch-audit_0.2.7_amd64.deb"),
+			strings.HasSuffix(r.URL.Path, "db-branch-fsx_0.2.7_amd64.deb"):
 			_, _ = w.Write(keep)
 		case strings.HasSuffix(r.URL.Path, ".deb"):
 			fetchedDropped.Store(true)
@@ -205,11 +207,16 @@ func TestAptRestorePool_提供終了のパッケージは取り込まず他は�
 	if err != nil {
 		t.Fatalf("restore failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "restored 1 files") || fetchedDropped.Load() {
+	if !strings.Contains(out, "restored 2 files") || fetchedDropped.Load() {
 		t.Errorf("output = %q, dropped package fetched = %v", out, fetchedDropped.Load())
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "pool/main/d/db-branch-audit/db-branch-audit_0.2.7_amd64.deb")); err != nil {
-		t.Errorf("a package that is still offered was not restored: %v", err)
+	for _, rel := range []string{
+		"pool/main/d/db-branch-audit/db-branch-audit_0.2.7_amd64.deb",
+		"pool/main/d/db-branch-fsx/db-branch-fsx_0.2.7_amd64.deb",
+	} {
+		if _, err := os.Stat(filepath.Join(outDir, rel)); err != nil {
+			t.Errorf("a package that is still offered (%s) was not restored: %v", rel, err)
+		}
 	}
 }
 
