@@ -94,7 +94,7 @@ func (s *Service) Verify(ctx context.Context, key string) (Report, error) {
 		switch _, ok := available[m]; {
 		case m == "*":
 			r.All = true
-		case ok:
+		case ok && !domain.IsDiscontinuedModule(m):
 			r.Modules = append(r.Modules, m)
 		default:
 			r.Unavailable = append(r.Unavailable, m)

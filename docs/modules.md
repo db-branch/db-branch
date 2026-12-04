@@ -114,14 +114,10 @@ func main() {
 |---|---|---|
 | `proxysql`(core 同梱) | `root` | 管理用の資格情報のファイルが `/var/lib/db-branch/proxysql/admin.json`(root 所有)にある。ルーティングを変えられる資格情報を、DB のアカウントに渡さない。DataDir へ移せば `isolated` にできる |
 | `audit` | `root` | ジャーナルの改ざん検知(ハッシュの連鎖)を、DB のアカウントと他のモジュールから守る |
-| `fsx` | `root` | NFS のマウントとアンマウント |
-| `masking` | `root` | 認可・ブランチ方針・マスク方針を決める。データベースのソケットにも触れる |
 | `auth` | `isolated` | RPC と IdP への HTTPS だけ。認証を決めるので `service` にはしない |
-| `history`・`diff` | `service` | ブランチのデータとソケットに触れる |
-| `greenmask`・`greenmask-mysql` | `service` | 管理者が書いたルールをマスカーに渡す。データベースのソケットに触れる |
-| `anon` | `root` | 拡張パッケージの展開だけは root が要る |
+| `history` | `service` | ブランチのデータとソケットに触れる |
 
-有償モジュールとマスカーの宣言は、それぞれのリポジトリの変更で行う。
+有償モジュールの宣言は、それぞれのリポジトリの変更で行う。
 
 ## 未実装
 
@@ -154,9 +150,9 @@ func main() {
 - `GET /v1/branches/{name}/checkpoints` は `lines`（線の構造: 番号・現在の線か・親の線・元のチェックポイント）、`live`、`head` を足して返す。コンソールのグラフはこれで描く
 - ライセンス: `license.FeatureHistory`（`history`）。どのプランに入れるかは `pkg/ext/license` の `planFeatures` の 1 か所
 
-## 自分のモジュールを他のノードで呼ぶ（diff モジュール向け）
+## 自分のモジュールを他のノードで呼ぶ
 
-2 つのブランチのデータとスキーマを比べる有償モジュール `diff`（`db-branch-modules` の `docs/diff.md`）のために足した拡張点。追加のみ。古い agent では `Host.API` が nil になる。
+2 つのブランチのデータとスキーマを比べる有償モジュール `diff`（提供終了）のために足した拡張点。追加のみ。互換のため残している。古い agent では `Host.API` が nil になる。
 
 | 拡張点 | 内容 |
 |---|---|
@@ -165,9 +161,27 @@ func main() {
 
 - 用途: ブランチ A のノードで動くモジュールが、別のノードにあるブランチ B の中身（チェックサムや行）を、B のノードのモジュールに頼む。データベースの認証情報はノードの外に出ない（各ノードのモジュールがローカルのソケットで自分のブランチだけを読み、結果だけが agent 間の相互 TLS を通る）
 - `Principal` は呼び出し元のモジュールが責任を持つ（モジュールは agent と同じ信頼の内側で動く）。受けた要求の利用者をそのまま渡すこと
-- ライセンス（masking）: `license.FeatureMasking` はどのプランにも入れない（トライアルにも入らない）。`Modules` に `masking` を名指しで書いたライセンスだけが `Has` で真になる（`*` は含まない）
-- ライセンス（diff）: `license.FeatureDiff`（`diff`）もどのプランにも入れない（オプトイン。`Modules` に `diff` を名指しで書いたライセンスだけが `Has` で真になる）。Lite は `history` で 3 ノードまで、Team は `roles`・`teams`・`history` で 5 ノードまで（無制限のコンソールユーザー自体は OSS コア標準）、Business は `roles`・`teams`・`audit`・`sso`・`history` で 10 ノードまで（`planFeatures` の 1 か所）。
+- ライセンス（masking・diff）: `license.FeatureMasking`・`license.FeatureDiff` の定数は互換のため残すが、モジュールが提供終了のため、どのプランの説明にも載せない（どのプランにも入らない）。Lite は `history` で 3 ノードまで、Team は `roles`・`teams`・`history` で 5 ノードまで（無制限のコンソールユーザー自体は OSS コア標準）、Business は `roles`・`teams`・`audit`・`sso`・`history` で 10 ノードまで（`planFeatures` の 1 か所）。
 - `ext.Host.Users`（`ext.UserStore`）: `auth` モジュールとコアのユーザーストアを単一ソースで統合するポート。メールアドレス単位のアカウント作成・更新・削除・無効化・パスワード検証（client ごとのレート制限含む）をコアへ委譲し、モジュールのアンインストールやライセンス期限切れ時もパスワード付きコアユーザー（`admin` 同等）のままフォールバックする。また `Chain.Authenticate` は `ext.ErrStopAuth` を含むエラーを受け取った場合に後続の認証器へフォールバックしない。
+
+## 提供を終了したモジュール
+
+2026-12-04 に、次のモジュールの提供を終了した。主要なモジュール（`audit`・`auth`・`history`・`proxysql`、外付けの runtime モジュール）に集中するため。
+
+| モジュール | 内容 |
+|---|---|
+| `anon`・`greenmask`・`greenmask-mysql` | マスカー |
+| `masking` | マスク管理（有償） |
+| `diff` | ブランチの比較（有償） |
+| `fsx` | Amazon FSx for OpenZFS のストレージ（有償） |
+
+- **すでに入れている環境**: そのまま動く。新しい版は公開されない。`db-branch module remove <名前>` で外せる（従来どおり）
+- **新規の導入**: `db-branch module install <名前>` と `POST /v1/modules` は `410 module_discontinued`（CLI は終了コード 1 相当のエラー）で、理由付きで断る。何も記録しない
+- **表示**: `db-branch module list` は `(discontinued)`、コンソールは「提供終了」バッジを付ける。`available` には載せない（`modules.listed` が `*` でも同じ）
+- **ノードを足す・作り直すとき**: クラスターが記録している提供終了のモジュールは、新しいノードには入らない（索引に無く、入れに行っても毎回失敗するため。agent は入れに行かない）。手で `apt install` したものも、クラスターの記録にはしない。そのモジュールを全ノードで使い続けたいなら、ノードを足す前に入れる版を手元に残し、不要なら先に `db-branch module remove <名前>` で外す
+- **APT**: 次のリリースから、`db-branch-anon`・`db-branch-greenmask`・`db-branch-greenmask-mysql`・`db-branch-masking`・`db-branch-diff`・`db-branch-fsx` は APT の索引に載らない（一覧は `scripts/apt-discontinued-packages`）。入っているものは、そのまま残る。`apt update` は失敗しない
+- **拡張点**: `pkg/ext` の `Masker`・`MaskPolicy`・`Storage` などは 1.0 の公開契約なので残す。同梱するモジュールも公式のモジュールも無い。自分で作って組み込むことはできる
+- **ライセンス**: `license.FeatureMasking`・`license.FeatureDiff` の定数は互換のため残す。プランの説明と料金ページからは外した
 
 ## プラグイン互換性・起動タイムアウト・部分障害の扱い
 

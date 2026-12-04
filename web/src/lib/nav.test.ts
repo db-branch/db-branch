@@ -5,7 +5,7 @@ const pages = [
   { module: "auth", path: "/users", title: "Users" },
   { module: "audit", path: "/log", title: "Audit log" },
 ];
-const admin = { pages: ["branches", "bases", "cluster", "settings"], canSettings: true, enabled: ["auth", "audit", "masking"], modPages: pages };
+const admin = { pages: ["branches", "bases", "cluster", "settings"], canSettings: true, enabled: ["auth", "audit", "history"], modPages: pages };
 const maintainer = { pages: ["branches", "bases", "cluster"], canSettings: false, enabled: undefined, modPages: [pages[0]] };
 
 function memoryStorage() {
@@ -21,7 +21,7 @@ describe("buildNav", () => {
     const nav = buildNav(admin);
     expect(nav.map((n) => n.id)).toEqual(["page:branches", "page:bases", "page:cluster", "page:settings", "modules"]);
     const modules = nav[4];
-    expect(modules.children?.map((n) => n.id)).toEqual(["overview", "mod:audit", "mod:auth", "mod:masking"]);
+    expect(modules.children?.map((n) => n.id)).toEqual(["overview", "mod:audit", "mod:auth", "mod:history"]);
     const auth = modules.children![2];
     expect(auth.label).toBe("Auth");
     expect(auth.children?.map((n) => [n.label, n.href])).toEqual([

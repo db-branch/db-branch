@@ -148,14 +148,14 @@ A base is a ZFS dataset holding a loaded database. A branch is a ZFS clone of a 
 
 - **Disposable by design (no cross-branch merge or rebase).** Branches are block-level ZFS copy-on-write clones, not hooks into the database engine's MVCC. Divergent writes across separate concurrent branches cannot be merged or rebased back into a base or into another branch like Git (within a single branch, `branch merge` can logically 3-way merge row and schema changes between history lines created by `branch restore`; see [docs/branch-merge.md](docs/branch-merge.md)). db-branch is built for disposable sandboxes (AI agents, CI runs, migration tests) that you reset or throw away.
 - **Clean-shutdown vs. live snapshots.** Because PostgreSQL and MySQL (InnoDB) are crash-consistent, an atomic ZFS snapshot of a running instance (with data files and WAL/redo logs on the same volume) does work—and db-branch uses crash-consistent live snapshots for running-branch checkpoints. However, starting a branch from a live snapshot triggers crash recovery (WAL/redo log replay), which added about 10 s of startup latency in our MySQL testing. Base snapshots are therefore taken after a clean shutdown to keep branch creation sub-second / a few seconds.
-- **Mask at the base, not after branching.** Branches isolate writes from production, but an AI agent or user with access to a branch can still *read* everything in it. If you load unmasked production data, sensitive records remain exposed to `SELECT` queries. Load masked data when creating the base (using a masked dump) rather than relying on post-branch masking.
+- **Mask at the base, not after branching.** Branches isolate writes from production, but an AI agent or user with access to a branch can still *read* everything in it. If you load unmasked production data, sensitive records remain exposed to `SELECT` queries. Load masked data when creating the base (using a masked dump) rather than relying on post-branch masking. There is no official masker module (`greenmask`, `anon` and the paid `masking` were discontinued on 2026-12-04); see [docs/masking.md](docs/masking.md).
 - **ZFS `recordsize` tuning.** ZFS's default `recordsize` (128K) does not match database page sizes, causing double copy-on-write / `fsync` write amplification and hurting random I/O. Matching `recordsize` to the engine's page size—`16K` for MySQL/InnoDB and `8K` for PostgreSQL—avoids this overhead. (`db-branch` automatically sets `recordsize=16K` on base datasets, matching InnoDB; for PostgreSQL workloads sensitive to random I/O, `8K` is the page-matched setting, trading some `lz4` compression efficiency.)
 
 ## Editions
 
 - **Core (this repository), Apache-2.0:** branches, bases, unlimited console users (`admin` and email-based admins via Web/API/CLI), runtimes, clustering, CLI, API, web console, MCP, monitoring, notifications, anonymous (no sign-in) branches with limits, scheduled base refresh, backup of cluster state.
 - **Free modules** in the same apt repository: `proxysql` (routing).
-- **Paid modules** (roles/teams/SSO via `auth`, `audit`, `history`, `diff`, `fsx` storage) are separate, closed-source packages, self-hosted and enabled with a license key (monthly or yearly). See [docs/modules.md](docs/modules.md) for the extension points they use.
+- **Paid modules** (roles/teams/SSO via `auth`, `audit`, `history`) are separate, closed-source packages, self-hosted and enabled with a license key (monthly or yearly). See [docs/modules.md](docs/modules.md) for the extension points they use.
 
 There is no hosted or cloud version of db-branch.
 
@@ -185,7 +185,7 @@ Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## 日本語
 
-db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブランチを発行・リセット・破棄するツールです。コアは Apache-2.0 で、有償モジュール（認証/SSO・監査・履歴・差分・FSx ストレージ）は別パッケージ（クローズドソース、セルフホスト、ライセンスキー）です。
+db-branch は、ZFS クローンで MySQL / PostgreSQL のデータベースブランチを発行・リセット・破棄するツールです。コアは Apache-2.0 で、有償モジュール（認証/SSO・監査・履歴）は別パッケージ（クローズドソース、セルフホスト、ライセンスキー）です。
 
 APT 公開鍵の指紋（`3F404C4E5D49FA653F8385692C6E89E341D4D7A5`）は `gpg --show-keys` で照合でき、[GitHub Releases](https://github.com/db-branch/db-branch/releases) に添付される `.deb` と `SHA256SUMS`（`sha256sum -c`）の検証、またはソースからのビルド（`make build` / `make deb-oss`）も利用できます。手順は [Install](#install) を参照してください。
 

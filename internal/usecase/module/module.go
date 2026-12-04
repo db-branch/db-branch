@@ -111,6 +111,9 @@ func (s *Service) Install(ctx context.Context, name, version string) (domain.Mod
 	if err := domain.ValidModuleName(name); err != nil {
 		return domain.ModuleSpec{}, err
 	}
+	if err := domain.CheckModuleOffered(name); err != nil {
+		return domain.ModuleSpec{}, err
+	}
 	if version == "" {
 		v, err := s.Packages.Candidate(ctx, domain.ModulePackage(name))
 		if err != nil {
@@ -429,8 +432,8 @@ func (s *Service) Adopt(ctx context.Context) error {
 	var errs []error
 	for pkg, version := range installed {
 		name := pkg[len(prefix):]
-		if known[name] || domain.ValidModuleName(name) != nil {
-			continue
+		if known[name] || domain.ValidModuleName(name) != nil || domain.IsDiscontinuedModule(name) {
+			continue // a discontinued package installed by hand is not made the cluster's
 		}
 		errs = append(errs, s.Store.PutModule(ctx, domain.ModuleSpec{Name: name, Version: version, Wanted: true}))
 	}
@@ -515,6 +518,11 @@ func (s *Service) SyncReport(ctx context.Context) (SyncResult, error) {
 					res.Changed = true
 				}
 			}
+			continue
+		}
+		if domain.IsDiscontinuedModule(m.Name) && !m.IsRuntime() {
+			// The package is no longer in the index: installing it would fail on
+			// every pass. A node that has it keeps it; one that does not, stays without.
 			continue
 		}
 		if ok && have != "" {

@@ -174,3 +174,57 @@ func TestAptRestorePool_200でプール取得とリトライとSHA256検証を�
 		t.Fatalf("path traversal filename: expected failure, got 0\n%s", out4)
 	}
 }
+
+func TestAptRestorePool_提供終了のパッケージは取り込まず他は取り込む(t *testing.T) {
+	keep := []byte("keep\n")
+	keepSum := sha256.Sum256(keep)
+	var fetchedDropped atomic.Bool
+	index := ""
+	for _, name := range []string{"db-branch-anon", "db-branch-greenmask", "db-branch-greenmask-mysql", "db-branch-masking", "db-branch-diff", "db-branch-fsx"} {
+		// The checksum is wrong on purpose: a dropped package must not even be verified.
+		index += fmt.Sprintf("Package: %s\nVersion: 0.2.7\nFilename: pool/main/x/%s/%s_0.2.7_amd64.deb\nSHA256: %s\n\n", name, name, name, strings.Repeat("0", 64))
+	}
+	index += fmt.Sprintf("Package: db-branch-audit\nVersion: 0.2.7\nFilename: pool/main/d/db-branch-audit/db-branch-audit_0.2.7_amd64.deb\nSHA256: %s\n\n", hex.EncodeToString(keepSum[:]))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/dists/stable/main/binary-amd64/Packages":
+			fmt.Fprint(w, index)
+		case strings.HasSuffix(r.URL.Path, "db-branch-audit_0.2.7_amd64.deb"):
+			_, _ = w.Write(keep)
+		case strings.HasSuffix(r.URL.Path, ".deb"):
+			fetchedDropped.Store(true)
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	outDir := t.TempDir()
+	out, err := runAptRestorePool(t, srv.URL, outDir, "APT_RESTORE_RETRY=0")
+	if err != nil {
+		t.Fatalf("restore failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "restored 1 files") || fetchedDropped.Load() {
+		t.Errorf("output = %q, dropped package fetched = %v", out, fetchedDropped.Load())
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "pool/main/d/db-branch-audit/db-branch-audit_0.2.7_amd64.deb")); err != nil {
+		t.Errorf("a package that is still offered was not restored: %v", err)
+	}
+}
+
+func TestAptRestorePool_Package行を欠く不完全なstanzaを拒否する(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dists/stable/main/binary-amd64/Packages" {
+			fmt.Fprint(w, "Version: 0.2.7\nFilename: pool/main/x/broken/broken_0.2.7_amd64.deb\n\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	out, err := runAptRestorePool(t, srv.URL, t.TempDir(), "APT_RESTORE_RETRY=0")
+	if err == nil || !strings.Contains(out, "incomplete package stanza in index") {
+		t.Fatalf("incomplete stanza without Package: got err=%v out=%q", err, out)
+	}
+}

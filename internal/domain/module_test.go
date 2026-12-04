@@ -3,6 +3,8 @@ package domain_test
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -88,20 +90,20 @@ func TestFilterListedModules_既定_変更_アスタリスクで絞り込む(t *
 		t.Errorf("default filter = %v", def)
 	}
 
-	// Custom list (with spaces around commas).
-	custom := domain.FilterListedModules(avail, "audit, diff")
-	if len(custom) != 2 || custom["audit"] != "Audit trail" || custom["diff"] != "Diff" {
+	// Custom list (with spaces around commas). A discontinued module is never listed.
+	custom := domain.FilterListedModules(avail, "audit, history, diff")
+	if len(custom) != 2 || custom["audit"] != "Audit trail" || custom["history"] != "History" {
 		t.Errorf("custom filter = %v", custom)
 	}
 
-	// Wildcard returns all available modules.
+	// Wildcard returns every available module that is still offered.
 	all := domain.FilterListedModules(avail, "*")
-	if len(all) != len(avail) {
-		t.Errorf("wildcard len = %d, want %d", len(all), len(avail))
+	if len(all) != 4 || all["masking"] != "" || all["proxysql"] == "" {
+		t.Errorf("wildcard = %v, want the 4 modules still offered", all)
 	}
 	// Returned map is a fresh copy, not aliasing avail.
-	all["diff"] = "mutated"
-	if avail["diff"] != "Diff" {
+	all["audit"] = "mutated"
+	if avail["audit"] != "Audit trail" {
 		t.Errorf("FilterListedModules mutated input map")
 	}
 
@@ -121,5 +123,25 @@ func TestIsBetaModule_既定4つ以外はベータと判定する(t *testing.T) 
 		if !domain.IsBetaModule(beta) {
 			t.Errorf("IsBetaModule(%q) = false, want true", beta)
 		}
+	}
+}
+
+func TestCheckModuleOffered_提供終了のモジュールだけ理由付きで断る(t *testing.T) {
+	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff", "fsx"} {
+		err := domain.CheckModuleOffered(name)
+		if !errors.Is(err, domain.ErrModuleDiscontinued) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), domain.DiscontinuedSince) {
+			t.Errorf("CheckModuleOffered(%q) = %v", name, err)
+		}
+		if !domain.IsDiscontinuedModule(name) {
+			t.Errorf("IsDiscontinuedModule(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"audit", "auth", "history", "proxysql", "rt-clickhouse", "greenmask2"} {
+		if err := domain.CheckModuleOffered(name); err != nil {
+			t.Errorf("CheckModuleOffered(%q) = %v", name, err)
+		}
+	}
+	if got := domain.DiscontinuedModules(); !reflect.DeepEqual(got, []string{"anon", "diff", "fsx", "greenmask", "greenmask-mysql", "masking"}) {
+		t.Errorf("DiscontinuedModules = %v", got)
 	}
 }

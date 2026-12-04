@@ -16,7 +16,7 @@ The documents in this directory are written in **Japanese**. English user docume
 | [mixed-os.md](mixed-os.md) | Running nodes of different distributions in one cluster: what each node reports and why PostgreSQL branches stay on the distribution their base was made on |
 | [service-user-ids.md](service-user-ids.md) | Why every node of a cluster must use the same db-branch uid/gid, how `cluster join` and `cluster align-ids` align them, and how mismatches are reported |
 | [base-refresh.md](base-refresh.md) | Reloading a base from a source database on a schedule |
-| [masking.md](masking.md) | Data masking workflow and external masker modules (separate repositories; `base mask` is hidden in 1.0) |
+| [masking.md](masking.md) | Masked bases: load a masked dump (the masker modules were discontinued on 2026-12-04) |
 | [modules.md](modules.md) | Writing and deploying extension modules: ports, plugin protocol, settings, module APIs and pages, cluster-wide install |
 | [runtime-module-install.md](runtime-module-install.md) | Installing, verifying, trusting and removing external runtime modules from GitHub Releases across a single node or cluster |
 | [runtime-modules-standard.md](runtime-modules-standard.md) | Standard specification for external third-party database engine runtime modules (`RuntimeProvider` / gRPC contract) |

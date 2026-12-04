@@ -116,6 +116,23 @@ describe("LicenseCard", () => {
   });
 });
 
+describe("ModuleRow の提供終了", () => {
+  it("提供終了のモジュールには バッジを付け、導入済みなら Disable だけ、削除済みなら Enable を出さない", () => {
+    const on = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(on).toContain(">Discontinued</span>");
+    expect(on).toContain(">Disable</button>");
+    expect(on).not.toContain("Beta");
+    const removed = renderToStaticMarkup(<ModuleRow name="masking" beta={true} state={mod({ name: "masking", discontinued: true, wanted: false })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(removed).toContain(">Discontinued</span>");
+    expect(removed).not.toContain(">Enable</button>");
+    expect(removed).not.toContain(">Beta</span>");
+    setLanguage("ja");
+    const ja = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    expect(ja).toContain(">提供終了</span>");
+    setLanguage("en");
+  });
+});
+
 describe("ModuleRow の Beta バッジ", () => {
   it("beta=true のとき英語で Beta、日本語で ベータ のバッジを表示し、false では表示しない", () => {
     const off = renderToStaticMarkup(<ModuleRow name="audit" state={mod({ wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);

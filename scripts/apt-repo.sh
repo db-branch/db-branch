@@ -25,6 +25,11 @@ for f in "$@"; do
 	mkdir -p "$repo/pool/main/$letter/$pkg"
 	cp -f "$f" "$repo/pool/main/$letter/$pkg/"
 done
+# A discontinued package is never indexed, even if a stray file is in the pool.
+here=$(cd "$(dirname "$0")" && pwd)
+for pkg in $(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$here/apt-discontinued-packages"); do
+	rm -rf "$repo/pool/main/$(printf %s "$pkg" | cut -c1)/$pkg"
+done
 cd "$repo"
 for arch in amd64 arm64; do
 	mkdir -p "dists/stable/main/binary-$arch"

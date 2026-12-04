@@ -155,6 +155,33 @@ func TestAdopt_手で入れたモジュールをクラスタのものにする(t
 	}
 }
 
+func TestAdoptとSync_提供終了のモジュールは記録せず入れにも行かない(t *testing.T) {
+	s, apt := newService(t)
+	apt.installed["db-branch-masking"] = "0.2.0"
+	if err := s.Adopt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.List(ctx); len(list) != 0 {
+		t.Fatalf("a discontinued package installed by hand was recorded: %+v", list)
+	}
+	// A module recorded before the discontinuation is never installed on a node that lacks it.
+	if err := s.Store.PutModule(ctx, domain.ModuleSpec{Name: "diff", Version: "0.2.0", Wanted: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SyncReport(ctx)
+	if err != nil || res.Changed || len(res.Failed) != 0 || len(apt.ran) != 0 {
+		t.Errorf("sync = %+v %v ran %v", res, err, apt.ran)
+	}
+	// Removing it still removes the package.
+	apt.installed["db-branch-diff"] = "0.2.0"
+	if err := s.Remove(ctx, "diff"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Sync(ctx); err != nil || strings.Join(apt.ran, ",") != "remove db-branch-diff" {
+		t.Errorf("ran %v %v", apt.ran, err)
+	}
+}
+
 func Test失敗はそのまま返す(t *testing.T) {
 	for _, op := range []string{"installed", "install", "remove"} {
 		s, apt := newService(t)
@@ -208,7 +235,7 @@ func TestAvailable_リポジトリにあるモジュールを説明つきで返�
 
 func TestListedAvailable_既定_設定変更_ワイルドカードで絞り込み一覧外も名前指定InstallとListできる(t *testing.T) {
 	s, apt := newService(t)
-	apt.candidates["db-branch-diff"] = "0.2.0"
+	apt.candidates["db-branch-history"] = "0.2.0"
 
 	// Default: only audit, auth, history, proxysql.
 	got, err := s.ListedAvailable(ctx)
@@ -225,17 +252,17 @@ func TestListedAvailable_既定_設定変更_ワイルドカードで絞り込�
 	}
 
 	// Custom modules.listed setting expands or changes the list.
-	listed := "audit, diff"
+	listed := "audit, history, diff"
 	s.Listed = func(context.Context) string { return listed }
 	got, err = s.ListedAvailable(ctx)
-	if err != nil || len(got) != 2 || got["audit"] == "" || got["diff"] == "" {
+	if err != nil || len(got) != 2 || got["audit"] == "" || got["history"] == "" || got["diff"] != "" {
 		t.Errorf("custom ListedAvailable = %v %v", got, err)
 	}
 
-	// "*" shows every valid module offered by APT.
+	// "*" shows every valid module APT offers, except the discontinued ones.
 	listed = "*"
 	got, err = s.ListedAvailable(ctx)
-	if err != nil || len(got) != 10 || got["masking"] == "" {
+	if err != nil || len(got) != 4 || got["masking"] != "" {
 		t.Errorf("wildcard ListedAvailable = %v %v", got, err)
 	}
 
@@ -248,11 +275,11 @@ func TestListedAvailable_既定_設定変更_ワイルドカードで絞り込�
 
 	// Even when hidden from ListedAvailable, Install and List keep working for any module.
 	listed = "audit,auth,history,proxysql"
-	if m, err := s.Install(ctx, "diff", ""); err != nil || !m.Wanted || m.Name != "diff" {
+	if m, err := s.Install(ctx, "history", ""); err != nil || !m.Wanted || m.Name != "history" {
 		t.Fatalf("Install unlisted module = %+v %v", m, err)
 	}
 	list, err := s.List(ctx)
-	if err != nil || len(list) != 1 || list[0].Name != "diff" {
+	if err != nil || len(list) != 1 || list[0].Name != "history" {
 		t.Errorf("List after installing unlisted module = %+v %v", list, err)
 	}
 }
@@ -852,5 +879,20 @@ func TestSync_ログに追いつくまでaptに触れずAdoptも記録を書か�
 	}
 	if err := s.Adopt(ctx); err != nil {
 		t.Errorf("adopt after catching up: %v", err)
+	}
+}
+
+func TestInstall_提供終了のモジュールは何も記録せず理由付きで断る(t *testing.T) {
+	s, apt := newService(t)
+	apt.candidates["db-branch-masking"] = "0.2.0"
+	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff", "fsx"} {
+		for _, version := range []string{"", "0.2.0"} {
+			if _, err := s.Install(ctx, name, version); !errors.Is(err, domain.ErrModuleDiscontinued) {
+				t.Errorf("Install(%q, %q) = %v, want ErrModuleDiscontinued", name, version, err)
+			}
+		}
+	}
+	if list, err := s.List(ctx); err != nil || len(list) != 0 {
+		t.Errorf("a refused install recorded %v %v", list, err)
 	}
 }

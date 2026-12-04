@@ -161,7 +161,12 @@ export function ModuleRow({
       <header className="module-head">
         <span className="mono strong">{name}</span>
         {state?.kind === "runtime" && <span className="badge">{t("Runtime")}</span>}
-        {beta && <span className="beta-badge">{t("Beta")}</span>}
+        {beta && !state?.discontinued && <span className="beta-badge">{t("Beta")}</span>}
+        {state?.discontinued && (
+          <span className="beta-badge" title={t("No longer offered. It keeps working where it is installed; Disable removes it, and it cannot be enabled again.")}>
+            {t("Discontinued")}
+          </span>
+        )}
         {state?.source === "github" && state.repo && (
           <span className="mono muted small">
             {state.repo}
@@ -213,7 +218,7 @@ export function ModuleRow({
             {t("Forget")}
           </button>
         )}
-        {on ? <button onClick={onDisable}>{t("Disable")}</button> : <button onClick={onEnable}>{t("Enable")}</button>}
+        {on ? <button onClick={onDisable}>{t("Disable")}</button> : !state?.discontinued && <button onClick={onEnable}>{t("Enable")}</button>}
       </header>
       {scope && scope.settings.length > 0 && <ScopeForm scope={scope} bare />}
     </article>

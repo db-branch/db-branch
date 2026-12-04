@@ -76,6 +76,9 @@ type moduleJSON struct {
 	RequiresLicense bool `json:"requires_license"`
 	// Beta: true when the module is outside the default listed set.
 	Beta bool `json:"beta,omitempty"`
+	// Discontinued: the module is no longer offered. An existing install keeps
+	// working; a new install is refused.
+	Discontinued bool `json:"discontinued,omitempty"`
 }
 
 // loadedModules maps node -> module -> version from heartbeats (or this
@@ -148,7 +151,8 @@ func (s *Server) listModules(w http.ResponseWriter, r *http.Request) {
 			KeyID:           m.KeyID,
 			Nodes:           []moduleNodeJSON{},
 			RequiresLicense: slices.Contains(s.PaidModules, m.Name),
-			Beta:            domain.IsBetaModule(m.Name),
+			Beta:            domain.IsBetaModule(m.Name) && !domain.IsDiscontinuedModule(m.Name),
+			Discontinued:    domain.IsDiscontinuedModule(m.Name),
 		}
 		for _, n := range nodes {
 			got := loaded[n][m.Name]

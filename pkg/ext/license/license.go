@@ -70,8 +70,9 @@ const (
 )
 
 // Plans. Lite: history, on up to 3 nodes. Team adds accounts with roles and
-// teams, on up to 5. Business adds single sign-on, the audit log and masking
-// governance, on up to 10. No plan includes diff.
+// teams, on up to 5. Business adds single sign-on and the audit log, on up to
+// 10. No plan includes masking or diff: those modules were discontinued on
+// 2026-12-04, and their constants stay for compatibility.
 const (
 	Lite     = "lite"
 	Team     = "team"
@@ -83,9 +84,9 @@ const (
 	FeatureUsers   = "users"   // accounts that sign in, their roles and teams (auth)
 	FeatureAudit   = "audit"   // the audit log (audit)
 	FeatureSSO     = "sso"     // single sign-on (auth)
-	FeatureMasking = "masking" // masking governance (masking): in no plan, opt-in (see optIn)
+	FeatureMasking = "masking" // masking governance (masking, discontinued): in no plan, opt-in (see optIn)
 	FeatureHistory = "history" // recording a branch's changes and restoring to any point (history)
-	FeatureDiff    = "diff"    // comparing the data and schema of two branches (diff)
+	FeatureDiff    = "diff"    // comparing the data and schema of two branches (diff, discontinued)
 )
 
 // planFeatures is the one place that says which plan includes which feature.
@@ -99,9 +100,9 @@ var planFeatures = map[string][]string{
 
 // optIn are features no plan includes (yet). A licence has one only when its
 // Modules field names the module explicitly: "*" does not count, so neither
-// a plain key of any plan nor the trial enables them. Masking governance is
-// one: it comes back later as an opt-in beta. So is diff: it is offered with no
-// plan for now.
+// a plain key of any plan nor the trial enables them. Masking and diff are
+// such features; their modules are discontinued, and the constants stay so an
+// old licence that names them still reads.
 var optIn = map[string]string{FeatureMasking: "masking", FeatureDiff: "diff"}
 
 var planNodes = map[string]int{Lite: 3, Team: 5, Business: 10}

@@ -6,10 +6,14 @@
 # usage: scripts/apt-restore-pool.sh <repo-url> <outdir>
 #   <repo-url> is the repository root, e.g. https://apt.db-branch.com
 #   Nothing to restore (first release, 404) is not an error.
+#   Packages listed in scripts/apt-discontinued-packages are not restored.
 set -eu
 url=${1:?usage: apt-restore-pool.sh <repo-url> <outdir>}
 url=${url%/}
 out=${2:?missing outdir}
+here=$(cd "$(dirname "$0")" && pwd)
+# Names to leave out, space separated (comments and blank lines ignored).
+skip=$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$here/apt-discontinued-packages" | tr -s '[:space:]' ' ')
 ua="db-branch-publish/1.0"
 retry=${APT_RESTORE_RETRY:-3}
 retry_delay=${APT_RESTORE_RETRY_DELAY:-2}
@@ -36,17 +40,21 @@ for arch in amd64 arm64; do
 		exit 1
 	fi
 	# One "<Filename> <SHA256>" pair per package, independent of field order.
-	awk '
+	awk -v skip="$skip" '
+		BEGIN { n = split(skip, names, " "); for (i = 1; i <= n; i++) if (names[i] != "") drop[names[i]] = 1 }
 		function flush() {
-			if (f != "" && s != "") {
+			if (p != "" && (p in drop)) {
+				# A discontinued package: leave it out of the pool.
+			} else if (f != "" && s != "") {
 				print f, s
 			} else if (f != "" || s != "") {
 				print "incomplete package stanza in index" > "/dev/stderr"
 				exit 1
 			}
-			f = ""; s = ""
+			f = ""; s = ""; p = ""
 		}
 		/^[[:space:]]*$/ { flush(); next }
+		/^Package: / { p = $2 }
 		/^Filename: / { f = $2 }
 		/^SHA256: / { s = $2 }
 		END { flush() }
