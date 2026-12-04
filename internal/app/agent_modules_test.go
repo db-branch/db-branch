@@ -231,7 +231,7 @@ func TestWireModulesAndSettings_modulesListedを検証しModuleAdminの一覧に
 		t.Fatalf("custom ListedAvailable = %v %v", listed, err)
 	}
 
-	// Wildcard "*" shows all modules.
+	// Wildcard "*" shows all offered modules (discontinued ones stay hidden).
 	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{domain.ModulesListedSetting: "*"}); err != nil {
 		t.Fatalf("Put wildcard modules.listed: %v", err)
 	}

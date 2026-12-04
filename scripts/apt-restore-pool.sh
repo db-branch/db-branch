@@ -41,9 +41,9 @@ for arch in amd64 arm64; do
 	fi
 	# One "<Filename> <SHA256>" pair per package, independent of field order.
 	awk -v skip="$skip" '
-		BEGIN { n = split(skip, names, " "); for (i = 1; i <= n; i++) drop[names[i]] = 1 }
+		BEGIN { n = split(skip, names, " "); for (i = 1; i <= n; i++) if (names[i] != "") drop[names[i]] = 1 }
 		function flush() {
-			if (p in drop) {
+			if (p != "" && (p in drop)) {
 				# A discontinued package: leave it out of the pool.
 			} else if (f != "" && s != "") {
 				print f, s

@@ -212,3 +212,19 @@ func TestAptRestorePool_提供終了のパッケージは取り込まず他は�
 		t.Errorf("a package that is still offered was not restored: %v", err)
 	}
 }
+
+func TestAptRestorePool_Package行を欠く不完全なstanzaを拒否する(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dists/stable/main/binary-amd64/Packages" {
+			fmt.Fprint(w, "Version: 0.2.7\nFilename: pool/main/x/broken/broken_0.2.7_amd64.deb\n\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	out, err := runAptRestorePool(t, srv.URL, t.TempDir(), "APT_RESTORE_RETRY=0")
+	if err == nil || !strings.Contains(out, "incomplete package stanza in index") {
+		t.Fatalf("incomplete stanza without Package: got err=%v out=%q", err, out)
+	}
+}
