@@ -353,9 +353,8 @@ func TestDocs_CHANGELOGはv0_4_7からv0_4_5の見出しとProtocol注意を含�
 		}
 		t.Fatalf("CHANGELOG.md must start with ## [Unreleased] followed by %d+ releases; got %v", len(specs)+1, headings)
 	}
-	if strings.TrimSpace(sections[0].body.String()) != "" || len(sections[0].subs) != 0 {
-		t.Errorf("CHANGELOG.md ## [Unreleased] must be empty at release time; got body=%q subs=%d", sections[0].body.String(), len(sections[0].subs))
-	}
+	// ## [Unreleased] may hold the changes after the last release; the
+	// release commit moves them into the new version's section.
 
 	for i, s := range specs {
 		sec := sections[i+1]

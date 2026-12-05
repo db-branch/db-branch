@@ -773,11 +773,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		} else {
 			p = resolved
 			who = p
-			sess, err = s.Auth.Begin(p.ID, p.Name, p.Roles)
+			// A new person is turned away once the licence's seats are used;
+			// the built-in admin and everyone already counted pass.
+			if s.Seats != nil {
+				err = s.Seats.AdmitLogin(ctx, p.ID)
+			}
+			if err == nil {
+				sess, err = s.Auth.Begin(p.ID, p.Name, p.Roles)
+			}
 		}
 	}
 	if err != nil {
-		s.audit(r, who, "auth.login", ext.Resource{Kind: "auth"}, ext.OutcomeFailed, http.StatusUnauthorized)
+		status := http.StatusUnauthorized
+		if errors.Is(err, domain.ErrSeatLimit) {
+			status = http.StatusForbidden
+		}
+		s.audit(r, who, "auth.login", ext.Resource{Kind: "auth"}, ext.OutcomeFailed, status)
 		fail(w, err)
 		return
 	}
@@ -786,6 +797,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		res.Name = "builtin-fallback" // a module did not answer; see recovery.go
 	}
 	s.audit(r, who, "auth.login", res, ext.OutcomeOK, http.StatusOK)
+	if s.Seats != nil {
+		if err := s.Seats.RecordLogin(ctx, p.ID); err != nil && s.Log != nil {
+			s.Log.Warn("could not record the sign-in in the seat ledger", "user", p.ID, "err", err)
+		}
+	}
 	setSessionCookie(w, sess)
 	writeJSON(w, http.StatusOK, s.sessionView(r.Context(), sess))
 }

@@ -1400,19 +1400,20 @@ export class DemoBackend {
       return ok(undefined, 204);
     });
 
-    // Licence: the demo is in its trial and cannot check a key.
+    // Licence: the demo has no key (Free: five people) and cannot check one.
     a("GET", "/v1/license", "admin", () =>
       ok({
         configured: false,
         report: {
-          license: { id: "trial", customer: "", modules: [], max_nodes: 0, expires: new Date(Date.now() + 23 * DAY).toISOString(), grace_days: 0 },
+          license: { id: "free", customer: "", modules: ["*"], max_nodes: 0, expires: "9999-12-31T00:00:00Z", grace_days: 0, plan: "free" },
           state: "valid",
-          trial: true,
+          free: true,
           all: true,
           modules: [],
           unavailable: [],
           enabled: [],
         },
+        seats: { enabled: true, used: 4, limit: 5, window_days: 30, over: false },
       }),
     );
     const license = (c: Ctx) => (String(c.body.key ?? "").trim() ? fail(422, "invalid_license", "license keys cannot be checked in the demo") : fail(400, "invalid_request", "key is empty"));

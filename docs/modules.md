@@ -149,7 +149,7 @@ func main() {
 - ストアは、既存のブランチを書き換えるとき `Record` を保存済みの値のまま変えない（`PutBranch`）。API・CLI・コンソールに記録を切り替える手段は無い。Raft のコマンドの意味は変わらない（プロトコルは 15 のまま）
 - `POST /v1/branches` の `record: true` は `ServerOptioner` が受け付けたときだけ通る。`GET /v1/capabilities` の `record` が true のとき、コンソールは作成画面にだけチェックボックスを出す（作ったあとは「Recording: on / off」と表示するだけ）
 - `GET /v1/branches/{name}/checkpoints` は `lines`（線の構造: 番号・現在の線か・親の線・元のチェックポイント）、`live`、`head` を足して返す。コンソールのグラフはこれで描く
-- ライセンス: `license.FeatureHistory`（`history`）。どのプランに入れるかは `pkg/ext/license` の `planFeatures` の 1 か所
+- ライセンス: `license.FeatureHistory`（`history`）。どのプランも全機能が使える（`pkg/ext/license` の `planFeatures`。違いは人数だけ。[license-seats.md](license-seats.md)）
 
 ## 自分のモジュールを他のノードで呼ぶ
 
@@ -162,7 +162,7 @@ func main() {
 
 - 用途: ブランチ A のノードで動くモジュールが、別のノードにあるブランチ B の中身（チェックサムや行）を、B のノードのモジュールに頼む。データベースの認証情報はノードの外に出ない（各ノードのモジュールがローカルのソケットで自分のブランチだけを読み、結果だけが agent 間の相互 TLS を通る）
 - `Principal` は呼び出し元のモジュールが責任を持つ（モジュールは agent と同じ信頼の内側で動く）。受けた要求の利用者をそのまま渡すこと
-- ライセンス（masking・diff）: `license.FeatureMasking`・`license.FeatureDiff` の定数は互換のため残すが、モジュールが提供終了のため、どのプランの説明にも載せない（どのプランにも入らない）。Lite は `history` で 3 ノードまで、Team は `roles`・`teams`・`history` で 5 ノードまで（無制限のコンソールユーザー自体は OSS コア標準）、Business は `roles`・`teams`・`audit`・`sso`・`history` で 10 ノードまで（`planFeatures` の 1 か所）。
+- ライセンス（masking・diff）: `license.FeatureMasking`・`license.FeatureDiff` の定数は互換のため残すが、モジュールが提供終了のため、どのプランの説明にも載せない（どのプランにも入らない）。どのプランも有償モジュールをすべて使え、ノード数に制限はない。違いは有償モジュールを使う人の数だけ（Free 5 人、Team 20 人、Business 無制限。[license-seats.md](license-seats.md)）。
 - `ext.Host.Users`（`ext.UserStore`）: `auth` モジュールとコアのユーザーストアを単一ソースで統合するポート。メールアドレス単位のアカウント作成・更新・削除・無効化・パスワード検証（client ごとのレート制限含む）をコアへ委譲し、モジュールのアンインストールやライセンス期限切れ時もパスワード付きコアユーザー（`admin` 同等）のままフォールバックする。また `Chain.Authenticate` は `ext.ErrStopAuth` を含むエラーを受け取った場合に後続の認証器へフォールバックしない。
 
 ## 提供を終了したモジュール

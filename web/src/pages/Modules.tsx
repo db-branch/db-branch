@@ -8,6 +8,7 @@ import { billingLabel, Renewal, renewalInfo, resultLabel } from "../lib/license"
 import { useLive } from "../lib/live";
 import { t } from "../lib/i18n";
 import { moduleLabel, planLabel } from "../lib/modules";
+import { type Seats, seatsLine } from "../lib/seats";
 
 // visibleModuleNames combines the listed repository modules with every module
 // already recorded on the cluster (enabled, disabled, or removing).
@@ -53,7 +54,7 @@ export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: strin
         beta={isBetaModule(n, state, modules?.beta_available)}
         licensed={covered(n)}
         licenseAll={!!lic?.report?.all}
-        trial={!!lic?.report?.trial}
+        free={!!lic?.report?.free}
         scope={detail && state?.wanted ? scopes?.find((s) => s.scope === n) : undefined}
         onConfigure={!detail && state?.wanted ? () => onOpen?.(n) : undefined}
         onEnable={() => run(api.installModule(n))}
@@ -130,7 +131,7 @@ export function ModuleRow({
   beta,
   licensed,
   licenseAll,
-  trial,
+  free,
   state,
   scope,
   onConfigure,
@@ -144,7 +145,8 @@ export function ModuleRow({
   licensed: boolean;
   // licenseAll: the licence covers every module (a wildcard), so "covered" says nothing about this one being paid.
   licenseAll?: boolean;
-  trial: boolean;
+  // free: no key is saved; the paid modules work for up to five people.
+  free?: boolean;
   state?: ModuleState;
   scope?: SettingScope;
   onConfigure?: () => void;
@@ -173,13 +175,19 @@ export function ModuleRow({
             {state.tag ? `@${state.tag}` : ""}
           </span>
         )}
-        {(state?.requires_license || (licensed && !trial && !licenseAll)) && (
+        {(state?.requires_license || (licensed && !free && !licenseAll)) && (
           <a
             href="/admin/modules#license"
             className={`paid-badge ${licensed ? "ok" : "need"}`}
-            title={licensed ? (trial ? t("Works without a key during the trial") : t("Your license covers this module")) : t("This module works only with a license key that covers it")}
+            title={
+              licensed
+                ? free
+                  ? t("Works without a key for up to {n} people", { n: 5 })
+                  : t("Your license covers this module")
+                : t("This module works only with a license key that covers it")
+            }
           >
-            {licensed ? (trial ? t("Paid · trial") : t("Paid · licensed")) : t("Paid · needs license")}
+            {licensed ? (free ? t("Paid · free") : t("Paid · licensed")) : t("Paid · needs license")}
           </a>
         )}
         {on && <span className="mono muted">{state!.version}</span>}
@@ -228,7 +236,7 @@ export function ModuleRow({
 
 // LicenseCard is where paid modules are unlocked: paste the key, Verify;
 // a good key is saved and the modules it covers are enabled on every node.
-export function LicenseCard({ current, paid, onApplied }: { current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal }; paid: string[]; onApplied: () => void }) {
+export function LicenseCard({ current, paid, onApplied }: { current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal; seats?: Seats }; paid: string[]; onApplied: () => void }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -262,29 +270,33 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
       setBusy(false);
     }
   };
-  const trial = current?.report?.trial ? current.report : undefined;
-  const rep = trial ? undefined : current?.report;
+  const free = current?.report?.free ? current.report : undefined;
+  const rep = free ? undefined : current?.report;
   const usable = rep && (rep.state === "valid" || rep.state === "grace");
   const renewal = rep ? renewalInfo(rep.license, current?.renewal, isAdmin() || can("license.write")) : undefined;
-  const trialEnd = trial && new Date(trial.license.expires);
-  const trialDays = trialEnd ? Math.max(0, Math.ceil((trialEnd.getTime() - Date.now()) / 86400000)) : 0;
+  const people = seatsLine(current?.seats);
+  const peopleTitle = t("People who signed in to the console during the last {days} days. The built-in admin, API tokens and database connections are not counted.", { days: current?.seats?.window_days ?? 30 });
   return (
     <form id="license" className="license-card" onSubmit={verify}>
       <div className="license-head">
         <h3>{t("License")}</h3>
         <span className="muted small">
-          {t("Paid modules{list} work for 30 days without a key, then only with a license key that covers them. Free modules need none.", { list: paid.length > 0 ? ` (${paid.join(", ")})` : "" })}
+          {t("Paid modules{list} work without a key for up to {n} people. A license key adds people: Team 20, Business no limit. There is no limit on nodes.", { list: paid.length > 0 ? ` (${paid.join(", ")})` : "", n: 5 })}
         </span>
       </div>
       <div className="license-status">
-        {!current?.configured && !trial && <span className="muted">{t("No license key. The 30-day trial begins when the first paid module is enabled.")}</span>}
-        {trial && trial.state === "valid" && (
+        {!current?.configured && !free && <span className="muted">{t("No license key. Every paid module works for up to 5 people.")}</span>}
+        {free && (
           <>
-            <span className="state-badge ok">{t("trial")}</span>
-            <span>{t("Every paid module works without a key until {date} ({n} days left).", { date: formatDate(trial.license.expires), n: trialDays })}</span>
+            <span className="state-badge ok">Free</span>
+            <span>{t("Every paid module works without a key for up to {n} people.", { n: free.license.max_users || 5 })}</span>
           </>
         )}
-        {trial && trial.state !== "valid" && <span className="warn">{t("The 30-day trial ended on {date}: paid modules are inactive until a license key is saved.", { date: formatDate(trial.license.expires) })}</span>}
+        {people && (
+          <span className={current?.seats?.over ? "warn" : "muted"} title={peopleTitle}>
+            {t("People {used} / {limit}", { used: current!.seats!.used, limit: current!.seats!.limit > 0 ? current!.seats!.limit : t("unlimited") })}
+          </span>
+        )}
         {current?.configured && current.error && (
           <span className="warn">
             {t("The saved key cannot be verified:")} <ErrorText error={serverError(current.error)} />
@@ -297,7 +309,6 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
             <span className="plan-badge">{planLabel(rep.license.plan)}</span>
             {billingLabel(rep.license.billing) && <span className="plan-badge">{billingLabel(rep.license.billing)}</span>}
             <span className="muted">{t("until {date}", { date: formatDate(rep.license.expires) })}</span>
-            {rep.license.max_nodes > 0 && <span className="muted">{t("up to {n} nodes", { n: rep.license.max_nodes })}</span>}
             <span className="muted">{t("covers {what}", { what: rep.all ? t("every module") : rep.license.modules.join(", ") })}</span>
           </>
         )}

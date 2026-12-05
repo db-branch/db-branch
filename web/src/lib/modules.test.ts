@@ -2,13 +2,15 @@ import { describe, expect, it } from "vitest";
 import { planLabel } from "./modules";
 
 describe("TestModules_プラン機能表記がlicense仕様と一致する", () => {
-  it("Lite/Team/Business に diff (beta) を含めず、Business に history を含む", () => {
-    expect(planLabel("lite")).toBe("Lite · history");
-    expect(planLabel("team")).toBe("Team · roles, teams, history");
-    expect(planLabel("business")).toBe("Business · roles, teams, SSO, audit, history");
-    expect(planLabel("lite")).not.toContain("diff");
-    expect(planLabel("team")).not.toContain("diff");
-    expect(planLabel("business")).not.toContain("masking");
+  it("どのプランも全モジュールが使え、違いは人数だけ（diff・masking は含めない）", () => {
+    expect(planLabel("free")).toBe("Free · up to 5 people");
+    expect(planLabel("lite")).toBe("Lite · up to 20 people");
+    expect(planLabel("team")).toBe("Team · up to 20 people");
+    expect(planLabel("business")).toBe("Business · unlimited people");
+    for (const p of ["free", "lite", "team", "business"]) {
+      expect(planLabel(p)).not.toContain("diff");
+      expect(planLabel(p)).not.toContain("masking");
+    }
   });
   it("reads a licence without a plan as business and keeps an unknown one", () => {
     expect(planLabel(undefined)).toContain("Business");

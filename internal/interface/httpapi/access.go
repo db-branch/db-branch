@@ -268,10 +268,10 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() && failsOpen(action) {
+		if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed(r.Context()) && failsOpen(action) {
 			// Recorded where it can be; never refused for want of a trail.
 			_ = s.record(r, p, action, res, ext.OutcomeAttempt, 0)
-		} else if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed() {
+		} else if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed(r.Context()) {
 			if s.auditModuleUnavailable() {
 				s.requests.add(action, ext.OutcomeFailed)
 				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
@@ -381,7 +381,13 @@ func (s *Server) auditModuleUnavailable() bool {
 // where a sink works, and always in the agent's log.
 func failsOpen(action string) bool { return action == "license.write" }
 
-func (s *Server) auditFailClosed() bool { return s.AuditFailClosed != nil && s.AuditFailClosed() }
+// auditFailClosed: the setting is on and the licence has the audit log.
+func (s *Server) auditFailClosed(ctx context.Context) bool {
+	if s.AuditFailClosed == nil || !s.AuditFailClosed() {
+		return false
+	}
+	return s.AuditLicensed == nil || s.AuditLicensed(ctx)
+}
 
 func (s *Server) audit(r *http.Request, p ext.Principal, action string, res ext.Resource, outcome string, status int) {
 	_ = s.record(r, p, action, res, outcome, status)

@@ -712,22 +712,28 @@ theorem license_plan_monotonic_team_business (f : Feature)
     ({ plan := .business, modules := [], maxNodes := 0, expires := 10, graceDays := 0 } : License).has f = true := by
   cases f <;> simp [License.has, optInModule, currentPlan, planFeatures] at hOpt ⊢
 
-theorem license_optin_not_granted_by_wildcard_or_trial (p : Plan) (start : Nat) :
+theorem license_optin_not_granted_by_wildcard_or_free (p : Plan) :
     ({ plan := p, modules := ["*"], maxNodes := 0, expires := 10, graceDays := 0 } : License).has .diff = false ∧
     ({ plan := p, modules := ["*"], maxNodes := 0, expires := 10, graceDays := 0 } : License).has .masking = false ∧
-    (trialLicense start).has .diff = false ∧
-    (trialLicense start).has .masking = false := by
-  simp [License.has, optInModule, trialLicense]
+    freeLicense.has .diff = false ∧
+    freeLicense.has .masking = false := by
+  simp [License.has, optInModule, freeLicense]
 
 theorem license_usable_iff_valid_or_grace (l : License) (now nodes : Nat) :
     (l.state now nodes).usable = true ↔
       (l.state now nodes = .valid ∨ l.state now nodes = .grace) := by
   cases h : l.state now nodes <;> simp [LicenseState.usable]
 
-theorem license_over_nodes_never_usable (l : License) (now nodes : Nat)
-    (hMax : l.maxNodes > 0) (hOver : nodes > l.maxNodes) :
-    (l.state now nodes).usable = false := by
-  simp [License.state, hMax, hOver, LicenseState.usable]
+/-- The number of nodes never changes a licence's state, and the state is never `overNodes`. -/
+theorem license_state_ignores_nodes (l : License) (now n1 n2 : Nat) :
+    l.state now n1 = l.state now n2 ∧ l.state now n1 ≠ .overNodes := by
+  unfold License.state
+  refine ⟨rfl, ?_⟩
+  split
+  · intro h; cases h
+  · split
+    · intro h; cases h
+    · intro h; cases h
 
 /-! ## F-14 Multi-User OSS Theorems -/
 

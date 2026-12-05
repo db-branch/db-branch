@@ -36,6 +36,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/auth"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 	"github.com/db-branch/db-branch/internal/usecase/licensing"
+	"github.com/db-branch/db-branch/internal/usecase/seats"
 	"github.com/db-branch/db-branch/internal/usecase/module"
 	"github.com/db-branch/db-branch/internal/usecase/moduledata"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
@@ -157,10 +158,8 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	srv.AuditFailClosed = auditFailClosed.Load
 	srv.DefaultTTL = func() time.Duration { return time.Duration(defaultTTL.Load()) }
 	srv.Auth.TTL = func() time.Duration { return time.Duration(sessionTTL.Load()) }
-	// The licence service exists before the modules are managed: a loaded
-	// paid module begins the cluster's trial.
+	// The licence service exists before the modules are managed.
 	lic := &licensing.Service{Root: licenseRoot(), Clock: time.Now, Nodes: nodes, Settings: set}
-	lic.Trial, _ = svc.Store.(domain.TrialStore)
 	var applyMu sync.Mutex
 	var cfgMu sync.Mutex
 	applied := map[string]string{}
@@ -256,12 +255,10 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			arc.sync(v["zfs.arc_max"], log)
 		}
 		core, _ := set.Values(ctx, settings.CoreScope)
-		trial := ""
-		if len(srv.PaidModules) > 0 {
-			if at, err := lic.StartTrial(ctx); err == nil && !at.IsZero() {
-				trial = at.Format(time.RFC3339)
-			}
-		}
+		// Modules older than Free read _trial to run without a key; give them
+		// today so they keep working until they are updated. Current modules
+		// and the core ignore it.
+		trial := time.Now().UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
 		timeout := moduleCallTimeout
 		type cfgTask struct {
 			mod     *plugin.Loaded
@@ -379,6 +376,19 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if srv.Settings != nil {
 		lic.Modules = mgr
 		srv.Licensing = lic
+		srv.AuditLicensed = lic.AuditLicensed
+		// The people who use the paid modules are counted in the cluster's
+		// ledger and limited by the licence's seats (usecase/seats).
+		if ledger, ok := svc.Store.(domain.SeatStore); ok {
+			seatSvc := &seats.Service{
+				Store: ledger, Clock: time.Now, Limit: lic.Seats,
+				Paid: func(context.Context) bool { return len(srv.PaidModules) > 0 },
+			}
+			srv.Seats = seatSvc
+			if srv.Auth != nil {
+				srv.Auth.AdmitNewUser = seatSvc.AdmitNewUser
+			}
+		}
 		// Renewing a subscription's key is the leader's job.
 		renewer := &licensing.Renewer{Service: lic, Client: &licenseclient.Client{Version: version}, Leader: leading, Log: log, Notify: notifyFn}
 		// The cluster's anonymous id travels with the renewal request.

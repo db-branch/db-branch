@@ -245,6 +245,8 @@ type Server struct {
 	Backups Backups
 	// Licensing verifies and applies licence keys. Optional.
 	Licensing Licensing
+	// Seats counts the people who use the paid modules. Optional.
+	Seats Seats
 	// Renewal fetches the renewed key of a subscription. Optional.
 	Renewal Renewal
 	// PaidModules names the loaded modules that need a licence key.
@@ -259,6 +261,11 @@ type Server struct {
 	// refused (503 audit_unavailable) instead of going ahead with the failure
 	// only logged. Optional (false: fail open).
 	AuditFailClosed func() bool
+	// AuditLicensed says whether the licence includes the audit log (Business,
+	// valid). audit.fail_closed only closes when it does: without it nothing
+	// is recorded, so refusing changes for want of a trail would stop the
+	// business for nothing. Optional (nil: licensed).
+	AuditLicensed func(ctx context.Context) bool
 	// Log receives audit events and audit failures. Optional.
 	Log      *slog.Logger
 	inner    internalMux
@@ -702,6 +709,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "feature_not_supported", err.Error())
 	case errors.Is(err, dbbranch.ErrOtherNode):
 		writeError(w, http.StatusConflict, "other_node", err.Error())
+	case errors.Is(err, domain.ErrSeatLimit):
+		writeError(w, http.StatusForbidden, "seat_limit", err.Error())
 	case errors.Is(err, domain.ErrNoCapacity):
 		writeError(w, http.StatusServiceUnavailable, "no_capacity", err.Error())
 	case errors.Is(err, domain.ErrNoSpace):

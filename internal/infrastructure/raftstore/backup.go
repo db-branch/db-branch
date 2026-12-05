@@ -121,6 +121,9 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 	}
 	current := s.fsm.State().Settings
 	for scope, v := range b.Settings {
+		if scope == domain.SeatScope {
+			continue // an older ledger would only take people's recent logins away
+		}
 		merged := map[string]string{}
 		for k, x := range current[scope] {
 			merged[k] = x

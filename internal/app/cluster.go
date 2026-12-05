@@ -353,11 +353,7 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 	sort.Strings(scopes)
 	for _, scope := range scopes {
 		vals := snap.Settings[scope]
-		if scope == domain.TrialScope {
-			if started := domain.TrialStartedIn(vals); !started.IsZero() {
-				_, err := c.store.StartTrial(ctx, started)
-				record("trial", err)
-			}
+		if scope == "_license" { // the trial of earlier versions: gone
 			continue
 		}
 		cur := existing.Settings[scope]

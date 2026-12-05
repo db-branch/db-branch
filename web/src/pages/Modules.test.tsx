@@ -22,19 +22,19 @@ const mod = (over: Partial<ModuleState> = {}): ModuleState => ({
 describe("ModuleRow", () => {
   it("削除済みのモジュール行にだけ Forget ボタンを Enable と並べて表示する", () => {
     const removed = renderToStaticMarkup(
-      <ModuleRow name="audit" description="Audit trail" state={mod({ wanted: false })} licensed={false} trial={false} onEnable={noop} onDisable={noop} onForget={noop} />,
+      <ModuleRow name="audit" description="Audit trail" state={mod({ wanted: false })} licensed={false} onEnable={noop} onDisable={noop} onForget={noop} />,
     );
     expect(removed).toContain(">Enable</button>");
     expect(removed).toContain(">Forget</button>");
 
     const enabled = renderToStaticMarkup(
-      <ModuleRow name="audit" description="Audit trail" state={mod({ wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} onForget={noop} />,
+      <ModuleRow name="audit" description="Audit trail" state={mod({ wanted: true })} licensed={false} onEnable={noop} onDisable={noop} onForget={noop} />,
     );
     expect(enabled).toContain(">Disable</button>");
     expect(enabled).not.toContain(">Forget</button>");
 
     const unrecorded = renderToStaticMarkup(
-      <ModuleRow name="audit" description="Audit trail" state={undefined} licensed={false} trial={false} onEnable={noop} onDisable={noop} onForget={noop} />,
+      <ModuleRow name="audit" description="Audit trail" state={undefined} licensed={false} onEnable={noop} onDisable={noop} onForget={noop} />,
     );
     expect(unrecorded).toContain(">Enable</button>");
     expect(unrecorded).not.toContain(">Forget</button>");
@@ -42,9 +42,9 @@ describe("ModuleRow", () => {
 });
 
 describe("ModuleRow の Paid バッジ", () => {
-  const render = (state: ModuleState | undefined, over: { licensed?: boolean; trial?: boolean; licenseAll?: boolean } = {}) =>
+  const render = (state: ModuleState | undefined, over: { licensed?: boolean; free?: boolean; licenseAll?: boolean } = {}) =>
     renderToStaticMarkup(
-      <ModuleRow name="m" state={state} licensed={over.licensed ?? false} trial={over.trial ?? false} licenseAll={over.licenseAll} onEnable={noop} onDisable={noop} />,
+      <ModuleRow name="m" state={state} licensed={over.licensed ?? false} free={over.free ?? false} licenseAll={over.licenseAll} onEnable={noop} onDisable={noop} />,
     );
 
   it("ライセンスが全モジュールを含んでいても、有償でないモジュールには Paid バッジを付けない", () => {
@@ -67,13 +67,14 @@ describe("ModuleRow の Paid バッジ", () => {
     expect(html).toContain("Paid · licensed");
   });
 
-  it("試用中は、有償と分かっているモジュールにだけ Paid · trial を付ける", () => {
-    expect(render(mod({ wanted: true, requires_license: true }), { licensed: true, trial: true, licenseAll: true })).toContain("Paid · trial");
-    expect(render(mod({ wanted: true, requires_license: false }), { licensed: true, trial: true, licenseAll: true })).not.toContain("paid-badge");
+  it("Free の間は、有償と分かっているモジュールにだけ Paid · free を付ける", () => {
+    const row = (state: ModuleState) => renderToStaticMarkup(<ModuleRow name="m" state={state} licensed={true} free={true} licenseAll={true} onEnable={noop} onDisable={noop} />);
+    expect(row(mod({ wanted: true, requires_license: true }))).toContain("Paid · free");
+    expect(row(mod({ wanted: true, requires_license: false }))).not.toContain("paid-badge");
   });
 
   it("renders American spelling license (not licence) in user-facing labels", () => {
-    const h = renderToStaticMarkup(<ModuleRow name="audit" description="Audit" state={mod({ wanted: true, requires_license: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const h = renderToStaticMarkup(<ModuleRow name="audit" description="Audit" state={mod({ wanted: true, requires_license: true })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(h).toContain("license");
     expect(h.toLowerCase()).not.toContain("licence");
   });
@@ -109,25 +110,43 @@ describe("visibleModuleNames", () => {
 });
 
 describe("LicenseCard", () => {
-  it("有償モジュールの試用説明文を従来のまま表示する", () => {
+  it("キーがなければ Free として 5 人まで使えると説明する（試用の期限はない）", () => {
     const html = renderToStaticMarkup(<LicenseCard current={{ configured: false }} paid={["audit", "auth", "history"]} onApplied={noop} />);
-    expect(html).toContain("Paid modules (audit, auth, history) work for 30 days without a key, then only with a license key that covers them. Free modules need none.");
-    expect(html).toContain("No license key. The 30-day trial begins when the first paid module is enabled.");
+    expect(html).toContain("Paid modules (audit, auth, history) work without a key for up to 5 people.");
+    expect(html).toContain("No license key. Every paid module works for up to 5 people.");
+    expect(html).not.toContain("30-day");
+  });
+  it("Free の報告と人数 n / 上限 m を出し、超えていれば警告にする", () => {
+    const report = { license: { id: "free", customer: "", modules: ["*"], max_nodes: 0, expires: "9999-12-31T00:00:00Z", grace_days: 0, plan: "free" }, state: "valid" as const, free: true, all: true, modules: [], unavailable: [], enabled: [] };
+    const ok = renderToStaticMarkup(<LicenseCard current={{ configured: false, report, seats: { enabled: true, used: 3, limit: 5, window_days: 30, over: false } }} paid={[]} onApplied={noop} />);
+    expect(ok).toContain("Every paid module works without a key for up to 5 people.");
+    expect(ok).toContain("People 3 / 5");
+    expect(ok).not.toContain('class="warn" title');
+    const over = renderToStaticMarkup(<LicenseCard current={{ configured: false, report, seats: { enabled: true, used: 7, limit: 5, window_days: 30, over: true } }} paid={[]} onApplied={noop} />);
+    expect(over).toContain("People 7 / 5");
+    expect(over).toContain('class="warn"');
+  });
+  it("上限のないキーでは unlimited と出す", () => {
+    const report = { license: { id: "L", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2027-12-01T00:00:00Z", grace_days: 14, plan: "business" }, state: "valid" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const html = renderToStaticMarkup(<LicenseCard current={{ configured: true, report, seats: { enabled: true, used: 42, limit: 0, window_days: 30, over: false } }} paid={[]} onApplied={noop} />);
+    expect(html).toContain("People 42 / unlimited");
+    expect(html).toContain("Business · unlimited people");
+    expect(html).not.toMatch(/up to \d+ nodes/);
   });
 });
 
 describe("ModuleRow の提供終了", () => {
   it("提供終了のモジュールには バッジを付け、導入済みなら Disable だけ、削除済みなら Enable を出さない", () => {
-    const on = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const on = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(on).toContain(">Discontinued</span>");
     expect(on).toContain(">Disable</button>");
     expect(on).not.toContain("Beta");
-    const removed = renderToStaticMarkup(<ModuleRow name="masking" beta={true} state={mod({ name: "masking", discontinued: true, wanted: false })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const removed = renderToStaticMarkup(<ModuleRow name="masking" beta={true} state={mod({ name: "masking", discontinued: true, wanted: false })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(removed).toContain(">Discontinued</span>");
     expect(removed).not.toContain(">Enable</button>");
     expect(removed).not.toContain(">Beta</span>");
     setLanguage("ja");
-    const ja = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const ja = renderToStaticMarkup(<ModuleRow name="masking" state={mod({ name: "masking", discontinued: true, wanted: true })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(ja).toContain(">提供終了</span>");
     setLanguage("en");
   });
@@ -135,16 +154,16 @@ describe("ModuleRow の提供終了", () => {
 
 describe("ModuleRow の Beta バッジ", () => {
   it("beta=true のとき英語で Beta、日本語で ベータ のバッジを表示し、false では表示しない", () => {
-    const off = renderToStaticMarkup(<ModuleRow name="audit" state={mod({ wanted: true })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const off = renderToStaticMarkup(<ModuleRow name="audit" state={mod({ wanted: true })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(off).not.toContain("beta-badge");
     expect(off).not.toContain(">Beta<");
 
-    const en = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={mod({ name: "diff", beta: true, wanted: false })} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const en = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={mod({ name: "diff", beta: true, wanted: false })} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(en).toContain("beta-badge");
     expect(en).toContain(">Beta</span>");
 
     setLanguage("ja");
-    const ja = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={undefined} licensed={false} trial={false} onEnable={noop} onDisable={noop} />);
+    const ja = renderToStaticMarkup(<ModuleRow name="diff" beta={true} state={undefined} licensed={false} onEnable={noop} onDisable={noop} />);
     expect(ja).toContain(">ベータ</span>");
   });
 

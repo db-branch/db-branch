@@ -170,6 +170,9 @@ type Service struct {
 	// Revocations is the shared list of logged-out sessions. Optional: without
 	// it a logout only holds on this node, until it restarts.
 	Revocations Revocations
+	// AdmitNewUser is asked before an account is created; an error (the
+	// licence's seats are used up) refuses it. Optional.
+	AdmitNewUser func(ctx context.Context, email string) error
 
 	mu            sync.Mutex
 	writeMu       sync.Mutex // serializes credential/user password updates and rehashes

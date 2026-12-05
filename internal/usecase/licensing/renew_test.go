@@ -675,16 +675,16 @@ func TestRenewer_サービスが待つよう求めたら通知せず失敗にも
 	}
 }
 
-func TestRenewer_期限が延びないプラン変更の鍵も受け入れノード上限を超えれば知らせる(t *testing.T) {
-	g := dueRig(t) // 3 ノード、上限 5
+func TestRenewer_期限が延びないプラン変更の鍵も受け入れノード数は見ない(t *testing.T) {
+	g := dueRig(t) // 3 ノード
 	l := subLicense(t0.AddDate(0, 0, 3))
 	l.IssuedAt, l.MaxNodes, l.Plan = t0.Add(time.Minute), 2, license.Team
 	g.client.key = g.issue(t, l)
 	st, _ := g.r.CheckNow(ctx)
-	if st.LastResult != licensing.ResultRenewed || g.savedKey() != g.client.key || !strings.Contains(st.Message, "allows 2 nodes but the cluster has 3") {
+	if st.LastResult != licensing.ResultRenewed || g.savedKey() != g.client.key || strings.Contains(st.Message, "nodes") {
 		t.Errorf("%+v", st)
 	}
-	// 期限切れの鍵は上限超過でも受け入れない。
+	// 期限切れの鍵は受け入れない。
 	h := dueRig(t)
 	e := subLicense(t0.AddDate(0, 0, -30))
 	e.IssuedAt, e.MaxNodes = t0.Add(time.Minute), 2
@@ -694,13 +694,13 @@ func TestRenewer_期限が延びないプラン変更の鍵も受け入れノー
 	}
 }
 
-func TestSaveRenewed_上限超過の鍵も保存するが期限切れは断る(t *testing.T) {
+func TestSaveRenewed_ノード数に関わらず保存するが期限切れは断る(t *testing.T) {
 	s, root, _, set := setup(t) // 3 ノード
-	over := keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, MaxNodes: 2, IssuedAt: t0, Expires: t0.AddDate(0, 1, 0)})
-	if _, err := s.Save(ctx, over); !errors.Is(err, licensing.ErrUnusable) {
-		t.Errorf("Save: %v", err)
+	few := keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, MaxNodes: 2, IssuedAt: t0, Expires: t0.AddDate(0, 1, 0)})
+	if _, err := s.Save(ctx, few); err != nil {
+		t.Errorf("Save: max_nodes is ignored: %v", err)
 	}
-	if _, err := s.SaveRenewed(ctx, over); err != nil || set.put["license.key"] != over {
+	if _, err := s.SaveRenewed(ctx, few); err != nil || set.put["license.key"] != few {
 		t.Errorf("SaveRenewed: %v", err)
 	}
 	old := keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, MaxNodes: 2, IssuedAt: t0, Expires: t0.AddDate(0, -1, 0)})

@@ -2,10 +2,13 @@
 
 // Plans, as the server reads them (keys of the earlier plans arrive as
 // the plan that replaced them).
+// Every plan includes every paid module and any number of nodes; they differ
+// in how many people use the paid modules.
 const plans: Record<string, [string, string]> = {
-  lite: ["Lite", "history"],
-  team: ["Team", "roles, teams, history"],
-  business: ["Business", "roles, teams, SSO, audit, history"],
+  free: ["Free", "up to 5 people"],
+  lite: ["Lite", "up to 20 people"],
+  team: ["Team", "up to 20 people"],
+  business: ["Business", "unlimited people"],
 };
 
 export function planLabel(plan?: string): string {

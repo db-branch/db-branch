@@ -43,10 +43,15 @@ const prefix = "dbbl1"
 
 // License is what a customer bought.
 type License struct {
-	ID       string    `json:"id"`
-	Customer string    `json:"customer"`
-	Modules  []string  `json:"modules"`
-	MaxNodes int       `json:"max_nodes"` // 0: no limit
+	ID       string   `json:"id"`
+	Customer string   `json:"customer"`
+	Modules  []string `json:"modules"`
+	// MaxNodes is read for compatibility and ignored: the number of nodes is
+	// not limited (see MaxUsers).
+	MaxNodes int `json:"max_nodes"`
+	// MaxUsers is how many people may use the paid modules (see Seats): 0 is
+	// the plan's default.
+	MaxUsers int       `json:"max_users,omitempty"`
 	IssuedAt time.Time `json:"issued_at"`
 	Expires  time.Time `json:"expires"`
 	// GraceDays after Expires the modules keep working (and warn).
@@ -69,15 +74,26 @@ const (
 	Yearly  = "yearly"
 )
 
-// Plans. Lite: history, on up to 3 nodes. Team adds accounts with roles and
-// teams, on up to 5. Business adds single sign-on and the audit log, on up to
-// 10. No plan includes masking or diff: those modules were discontinued on
+// Plans (2026-12-05). Every plan includes every paid module and any number of
+// nodes; the plans differ in how many people use the paid modules: Free (no
+// key) 5, Team 20, Business no limit. Lite keys issued earlier read as Team.
+// No plan includes masking or diff: those modules were discontinued on
 // 2026-12-04, and their constants stay for compatibility.
 const (
 	Lite     = "lite"
 	Team     = "team"
 	Business = "business"
+	// PlanFree is the plan of a cluster without a key (Free). No key is
+	// issued for it.
+	PlanFree = "free"
 )
+
+// FreeUsers is how many people use the paid modules without a key.
+const FreeUsers = 5
+
+// SeatDays is the window that counts a person: those who signed in during
+// the last SeatDays days.
+const SeatDays = 30
 
 // Features the paid modules check.
 const (
@@ -89,12 +105,14 @@ const (
 	FeatureDiff    = "diff"    // comparing the data and schema of two branches (diff, discontinued)
 )
 
-// planFeatures is the one place that says which plan includes which feature.
-// To move a feature between plans, change only these lists. FeatureDiff is in
-// no plan (see optIn).
+// withoutAudit are the features of Free, Lite and Team: everything but the
+// audit log, which only Business has (2026-12-05). The plans differ in this
+// and in how many people use the paid modules (planUsers); FeatureMasking and
+// FeatureDiff are in no plan (see optIn).
+var withoutAudit = []string{FeatureUsers, FeatureSSO, FeatureHistory}
+
 var planFeatures = map[string][]string{
-	Lite:     {FeatureHistory},
-	Team:     {FeatureUsers, FeatureHistory},
+	PlanFree: withoutAudit, Lite: withoutAudit, Team: withoutAudit,
 	Business: {FeatureUsers, FeatureAudit, FeatureSSO, FeatureHistory},
 }
 
@@ -105,7 +123,8 @@ var planFeatures = map[string][]string{
 // old licence that names them still reads.
 var optIn = map[string]string{FeatureMasking: "masking", FeatureDiff: "diff"}
 
-var planNodes = map[string]int{Lite: 3, Team: 5, Business: 10}
+// planUsers is how many people a plan allows; 0 is no limit.
+var planUsers = map[string]int{PlanFree: FreeUsers, Lite: 20, Team: 20, Business: 0}
 
 // Plans keys were issued with before Team and Business ("" before plans
 // existed), read as the plan that replaced them.
@@ -119,10 +138,30 @@ func currentPlan(p string) string {
 }
 
 // ValidPlan reports whether keys are issued for plan p.
-func ValidPlan(p string) bool { _, ok := planFeatures[p]; return ok }
+func ValidPlan(p string) bool { _, ok := planFeatures[p]; return ok && p != PlanFree }
 
-// PlanNodes is how many nodes one unit of a plan allows (0 when unknown).
-func PlanNodes(plan string) int { return planNodes[plan] }
+// PlanNodes is how many nodes one unit of a plan allows.
+//
+// Deprecated: the number of nodes is not limited; always 0.
+func PlanNodes(string) int { return 0 }
+
+// PlanUsers is how many people a plan allows to use the paid modules (0: no
+// limit; an unknown plan allows FreeUsers).
+func PlanUsers(plan string) int {
+	if n, ok := planUsers[currentPlan(plan)]; ok {
+		return n
+	}
+	return FreeUsers
+}
+
+// Seats is how many people may use the paid modules under this licence: its
+// MaxUsers when set, else its plan's. 0 is no limit.
+func (l License) Seats() int {
+	if l.MaxUsers > 0 {
+		return l.MaxUsers
+	}
+	return PlanUsers(l.Plan)
+}
 
 // Has reports whether the licence's plan includes feature, or, for an opt-in
 // feature (masking governance), whether Modules names its module explicitly.
@@ -138,14 +177,10 @@ func (l License) Has(feature string) bool {
 	return false
 }
 
-// TrialDays is how long a cluster may use the paid modules without a key.
-const TrialDays = 30
-
-// Trial is the licence a cluster has without a key, from when its first
-// paid module was loaded: every module and feature, on any number of
-// nodes, for TrialDays.
-func Trial(start time.Time) License {
-	return License{ID: "trial", Modules: []string{"*"}, IssuedAt: start, Expires: start.AddDate(0, 0, TrialDays), Plan: Business}
+// Free is the licence a cluster has without a key: every paid module but the
+// audit log (Business only), any number of nodes, FreeUsers people, and no end.
+func Free() License {
+	return License{ID: "free", Modules: []string{"*"}, Expires: time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), Plan: PlanFree}
 }
 
 // Covers reports whether the licence includes module.
@@ -167,15 +202,14 @@ const (
 	Grace State = "grace"
 	// Expired: past the grace period; paid features stop (never the databases).
 	Expired State = "expired"
-	// OverNodes: the cluster has more nodes than bought.
+	// OverNodes: no longer returned (the number of nodes is not limited).
 	OverNodes State = "over_nodes"
 )
 
-// State tells where the licence stands at now with nodes cluster members.
-func (l License) State(now time.Time, nodes int) State {
+// State tells where the licence stands at now. nodes is ignored (kept so
+// callers compile): the number of nodes is not limited.
+func (l License) State(now time.Time, _ int) State {
 	switch {
-	case l.MaxNodes > 0 && nodes > l.MaxNodes:
-		return OverNodes
 	case now.Before(l.Expires):
 		return Valid
 	case now.Before(l.Expires.AddDate(0, 0, l.GraceDays)):

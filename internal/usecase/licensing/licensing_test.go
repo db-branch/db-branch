@@ -108,8 +108,8 @@ func TestVerify_署名と状態と対象モジュールを返す(t *testing.T) {
 		t.Error("verifying saves nothing")
 	}
 	over := keyFor(t, root, license.License{ID: "L2", Modules: []string{"auth"}, MaxNodes: 2, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
-	if r, _ := s.Verify(ctx, over); r.State != license.OverNodes {
-		t.Errorf("over nodes: %s", r.State)
+	if r, _ := s.Verify(ctx, over); r.State != license.Valid {
+		t.Errorf("max_nodes is ignored: %s", r.State)
 	}
 	if _, err := s.Verify(ctx, "dbbl1.bad"); !errors.Is(err, license.ErrInvalid) {
 		t.Errorf("garbage: %v", err)
@@ -213,8 +213,8 @@ func TestApply_保存や有効化に失敗したら伝える(t *testing.T) {
 
 func TestCurrent_保存したキーを確かめる(t *testing.T) {
 	s, root, _, set := setup(t)
-	if _, ok, err := s.Current(ctx); ok || err != nil {
-		t.Errorf("no key: %v %v", ok, err)
+	if r, ok, err := s.Current(ctx); ok || err != nil || !r.Free {
+		t.Errorf("no key is Free: %+v %v %v", r, ok, err)
 	}
 	key := keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
 	set.put = map[string]string{"license.key": key}
@@ -228,78 +228,101 @@ func TestCurrent_保存したキーを確かめる(t *testing.T) {
 	}
 }
 
-type fakeTrial struct {
-	at               time.Time
-	failGet, failPut error
-	starts           int
-}
-
-func (f *fakeTrial) TrialStarted(context.Context) (time.Time, error) { return f.at, f.failGet }
-
-func (f *fakeTrial) StartTrial(_ context.Context, at time.Time) (time.Time, error) {
-	if f.failPut != nil {
-		return time.Time{}, f.failPut
-	}
-	f.starts++
-	if f.at.IsZero() {
-		f.at = at
-	}
-	return f.at, nil
-}
-
-func TestStartTrial_試用はクラスターで一度だけ始まる(t *testing.T) {
-	s, _, _, _ := setup(t)
-	if at, err := s.StartTrial(ctx); err != nil || !at.IsZero() {
-		t.Errorf("a store without a trial: %s %v", at, err)
-	}
-	tr := &fakeTrial{}
-	s.Trial = tr
-	at, err := s.StartTrial(ctx)
-	if err != nil || !at.Equal(t0) || !tr.at.Equal(t0) {
-		t.Fatalf("started %s %v, stored %s", at, err, tr.at)
-	}
-	s.Clock = func() time.Time { return t0.AddDate(0, 0, 40) }
-	if again, err := s.StartTrial(ctx); err != nil || !again.Equal(t0) || tr.starts != 1 {
-		t.Errorf("a second start: %s %v (%d writes)", again, err, tr.starts)
-	}
-	// A start that cannot be read is not a reason to begin again.
-	tr.failGet = errors.New("no leader")
-	if _, err := s.StartTrial(ctx); err == nil || tr.starts != 1 {
-		t.Errorf("unreadable: %v (%d writes)", err, tr.starts)
-	}
-	s.Trial = &fakeTrial{failPut: errors.New("cluster upgrading")}
-	if at, err := s.StartTrial(ctx); err == nil || !at.IsZero() {
-		t.Errorf("unsaved: %s %v", at, err)
-	}
-}
-
-func TestCurrent_キーがなければ試用の状態を返す(t *testing.T) {
+func TestCurrent_キーがなければFreeを返し期限も試用もない(t *testing.T) {
 	s, root, _, set := setup(t)
-	if r, ok, err := s.Current(ctx); ok || err != nil || r.Trial {
-		t.Errorf("a store without a trial: %+v %v %v", r, ok, err)
+	{
+		r, ok, err := s.Current(ctx)
+		if ok || err != nil || !r.Free || !r.All || r.State != license.Valid || r.License.Seats() != 5 || r.License.Plan != license.PlanFree {
+			t.Fatalf("free: %+v %v %v", r, ok, err)
+		}
 	}
-	tr := &fakeTrial{}
-	s.Trial = tr
-	if r, ok, err := s.Current(ctx); ok || err != nil || r.Trial {
-		t.Errorf("before a paid module was loaded: %+v %v %v", r, ok, err)
+	s.Clock = func() time.Time { return t0.AddDate(5, 0, 0) }
+	if r, _, _ := s.Current(ctx); r.State != license.Valid {
+		t.Errorf("Free never expires: %+v", r)
 	}
-	_, _ = s.StartTrial(ctx)
-	r, ok, err := s.Current(ctx)
-	if ok || err != nil || !r.Trial || !r.All || r.State != license.Valid || !r.License.Expires.Equal(t0.AddDate(0, 0, 30)) {
-		t.Fatalf("on trial: %+v %v %v", r, ok, err)
-	}
-	s.Clock = func() time.Time { return t0.AddDate(0, 0, 31) }
-	if r, _, _ := s.Current(ctx); !r.Trial || r.State != license.Expired {
-		t.Errorf("after the trial: %+v", r)
-	}
-	// A saved key replaces the trial, even after it ended.
-	set.put = map[string]string{"license.key": keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})}
-	if r, ok, err := s.Current(ctx); !ok || err != nil || r.Trial || r.License.ID != "L1" {
+	// A saved key replaces Free.
+	set.put = map[string]string{"license.key": keyFor(t, root, license.License{ID: "L1", Modules: []string{"auth"}, IssuedAt: t0, Expires: t0.AddDate(10, 0, 0)})}
+	if r, ok, err := s.Current(ctx); !ok || err != nil || r.Free || r.License.ID != "L1" {
 		t.Errorf("with a key: %+v %v %v", r, ok, err)
 	}
 	set.put = nil
-	tr.failGet = errors.New("no leader")
+	set.fail = errors.New("no leader")
 	if _, ok, err := s.Current(ctx); ok || err == nil {
-		t.Errorf("trial unreadable: %v %v", ok, err)
+		t.Errorf("settings unreadable: %v %v", ok, err)
+	}
+}
+
+func TestSeats_保存したキーの人数上限を返し読めなければゆるい側に倒す(t *testing.T) {
+	s, root, _, set := setup(t)
+	if n := s.Seats(ctx); n != license.FreeUsers {
+		t.Errorf("no key: %d, want %d", n, license.FreeUsers)
+	}
+	team := keyFor(t, root, license.License{ID: "L1", Modules: []string{"*"}, Plan: license.Team, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
+	set.put = map[string]string{"license.key": team}
+	if n := s.Seats(ctx); n != 20 {
+		t.Errorf("team: %d", n)
+	}
+	biz := keyFor(t, root, license.License{ID: "L2", Modules: []string{"*"}, Plan: license.Business, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
+	set.put = map[string]string{"license.key": biz}
+	if n := s.Seats(ctx); n != 0 {
+		t.Errorf("business: %d, want 0 (no limit)", n)
+	}
+	custom := keyFor(t, root, license.License{ID: "L3", Modules: []string{"*"}, Plan: license.Team, MaxUsers: 12, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
+	set.put = map[string]string{"license.key": custom}
+	if n := s.Seats(ctx); n != 12 {
+		t.Errorf("max_users: %d", n)
+	}
+	// An expired key still counts by its own seats: the modules stop, the
+	// people are not locked out by a second rule.
+	s.Clock = func() time.Time { return t0.AddDate(3, 0, 0) }
+	if n := s.Seats(ctx); n != 12 {
+		t.Errorf("expired: %d", n)
+	}
+	set.put = map[string]string{"license.key": "dbbl1.garbage"}
+	if n := s.Seats(ctx); n != license.FreeUsers {
+		t.Errorf("an invalid key is Free: %d", n)
+	}
+	set.put = nil
+	set.fail = errors.New("no leader")
+	if n := s.Seats(ctx); n != 0 {
+		t.Errorf("settings unreadable: %d, want 0 (no limit)", n)
+	}
+	s.Root = nil
+	set.fail = nil
+	set.put = map[string]string{"license.key": team}
+	if n := s.Seats(ctx); n != license.FreeUsers {
+		t.Errorf("a build that cannot verify keys: %d", n)
+	}
+}
+
+func TestAuditLicensed_監査ログはBusinessの有効なキーのときだけ使える(t *testing.T) {
+	s, root, _, set := setup(t)
+	if s.AuditLicensed(ctx) {
+		t.Error("no key (Free) has no audit log")
+	}
+	key := func(plan string, mods []string, days int, grace int) string {
+		return keyFor(t, root, license.License{ID: "A-" + plan, Modules: mods, Plan: plan, GraceDays: grace, IssuedAt: t0, Expires: t0.AddDate(0, 0, days)})
+	}
+	for _, c := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{"team", key(license.Team, []string{"*"}, 365, 0), false},
+		{"lite", key(license.Lite, []string{"*"}, 365, 0), false},
+		{"business", key(license.Business, []string{"*"}, 365, 0), true},
+		{"business without the audit module in the key", key(license.Business, []string{"auth"}, 365, 0), false},
+		{"business, expired", key(license.Business, []string{"*"}, -10, 0), false},
+		{"business, expired but in grace", key(license.Business, []string{"*"}, -10, 30), true},
+		{"garbage", "dbbl1.garbage", false},
+	} {
+		set.put = map[string]string{"license.key": c.key}
+		if got := s.AuditLicensed(ctx); got != c.want {
+			t.Errorf("%s: AuditLicensed = %v, want %v", c.name, got, c.want)
+		}
+	}
+	set.fail = errors.New("raft down")
+	if s.AuditLicensed(ctx) {
+		t.Error("an unreadable store never closes the audit gate")
 	}
 }

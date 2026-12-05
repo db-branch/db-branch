@@ -239,7 +239,7 @@ describe("Japanese UI rendering", () => {
         description="Audit log of every change"
         state={{ name: "audit", version: "0.1.0", wanted: true, nodes: [{ node: "n1", loaded: "0.1.0", current: true }], requires_license: true }}
         licensed={true}
-        trial={true}
+        free={true}
         onEnable={noop}
         onDisable={noop}
       />,
