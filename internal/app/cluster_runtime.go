@@ -310,7 +310,7 @@ func (c *clusterRuntime) NewToken(ctx context.Context, ttl time.Duration) (strin
 func (c *clusterRuntime) Forward(node string) (http.Handler, error) {
 	n, ok := c.store.State().Nodes[node]
 	if !ok || n.Address == "" {
-		return nil, fmt.Errorf("node %s is not a known cluster member", node)
+		return nil, fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
 	}
 	return c.client.Proxy(n.Address), nil
 }
