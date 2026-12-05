@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-05
+
+Fixes found by the Keycloak SSO check: a saved licence key that is not valid no longer stops sign-in, and four smaller SSO and API fixes.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `37`): upgrade nodes one at a time, followers first and the leader last, as usual.
+- **The modules need `0.1.9`**: update the core first on every node, then the modules (`auth`, `audit`, `history`, `fsx`). The modules `0.1.9` depend on this core (`db-branch (>= 0.4.10)`).
+- **Mixed versions**: an older module with this core still stops on an invalid key (the console reports Free, and the built-in `admin` still signs in); a `0.1.9` module needs this core, because it uses `ext.ErrSSORequired` and several cookies in one `Set-Cookie`. Update both to get the fixes.
+
 ### Fixed
 
 - **A saved licence key that is not valid no longer stops sign-in; it is treated as Free.** A key whose signature does not verify (for example one issued under another root), a broken key, or a key expired past its grace period used to leave the `auth` module unable to sign anyone in, which was worse than having no key (Free, 5 people). Such a key now gives Free and nothing more: 5 people (a sixth new person gets `403 seat_limit`; the built-in `admin` always signs in), no audit log. `GET /v1/license` answers `configured: true` with a Free report whose `invalid` says why, and the console shows "The saved key is not valid, so db-branch runs as Free" on the License card and in a banner. A key in its grace period keeps working as before. The seat count of a key expired past its grace period is Free's too. Needs the modules released with this version (`auth`, `audit`, `history`, `fsx`: `licensing.Checker` returns Free for such a key).
