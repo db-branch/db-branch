@@ -51,7 +51,11 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
   headsRef.current = heads;
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  const [focusNote, setFocusNote] = useState(false);
   const readBackRef = useRef(false);
+  const olderRef = useRef(0);
+
   const nextsRef = useRef<Record<number, string | null>>({});
 
   useEffect(() => {
@@ -107,6 +111,13 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
     const id = setTimeout(() => (setPending(null), setPicked(null)), CONFIRM_MS);
     return () => clearTimeout(id);
   }, [pending]);
+  // After a restore starts, put keyboard focus on the note (the row that held it is gone), unless it went elsewhere on purpose.
+  useEffect(() => {
+    if (!focusNote) return;
+    setFocusNote(false);
+    const a = document.activeElement;
+    if (!a || a === document.body || a.hasAttribute("data-tx-restore") || a.closest("fieldset.tx-when")) noteRef.current?.focus();
+  }, [focusNote, note]);
   useEffect(() => {
     if (!note) return;
     const id = setTimeout(() => setNote(""), 4000);
@@ -116,15 +127,17 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
   const more = async () => {
     if (!cursor) return;
     const at = line;
+    // From now on a refresh must keep the first page these older ones continue from.
+    readBackRef.current = true;
     setLoading(true);
     try {
       const r = await api.historyEvents(name, at, PAGE, cursor);
       // The line was switched meanwhile: these belong to the other one.
       if (lineRef.current !== at) return;
-      readBackRef.current = true;
       setOlder((o) => [...o, ...r.items.filter((x) => !o.some((y) => y.gtid === x.gtid))]);
       setCursor(r.next_before);
     } catch (e) {
+      if (lineRef.current === at) readBackRef.current = olderRef.current > 0;
       setError(e);
     } finally {
       setLoading(false);
@@ -133,6 +146,7 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
   // The first page may have moved on since older ones were read: show each transaction once.
   const seen = new Set(newest.map((x) => x.gtid));
   const items = [...newest, ...older.filter((x) => !seen.has(x.gtid))];
+  olderRef.current = older.length;
   const range = historyRange(items, !!cursor);
 
   const why = !allow ? undefined : !allow("ext.history.write") ? t("Your role cannot do this.") : !ready ? t("Available once it is ready.") : undefined;
@@ -198,7 +212,7 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
     api
       .historyRestore(name, to)
       .then(
-        () => (setError(null), setNote(t("Restore started")), announceHistoryChange(name)),
+        () => (setError(null), setNote(t("Restore started")), announceHistoryChange(name), setFocusNote(true)),
         (e: unknown) => setError(e),
       )
       .finally(() => setWorking(false));
@@ -237,13 +251,13 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
     <>
       <ErrorLine error={error} />
       {note && (
-        <p className="brow-note" role="status">
+        <p className="brow-note" role="status" tabIndex={-1} ref={noteRef}>
           {note}
         </p>
       )}
       {choices.length > 1 && (
         <label className="tx-line small">
-          {t("Line to show (a restore starts a new line)")}{" "}
+          {t("Line to show (a restore starts a new line; earlier lines are kept)")}{" "}
           <select value={line} onChange={(e) => setChosen(Number(e.target.value))} disabled={working}>
             {choices.map((c) => (
               <option key={c.line} value={c.line}>

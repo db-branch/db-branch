@@ -37,12 +37,13 @@ export function TimeRestore({
   onConfirm: () => void;
   saveFirst: { onSave: () => void; why?: string };
 }) {
-  const min = range.oldest ? toLocalInput(range.oldest) : undefined;
-  const max = toLocalInput(range.newest);
+  // Whole seconds inside the range: the field has no milliseconds.
+  const min = range.oldest ? toLocalInput(new Date(Math.ceil(Date.parse(range.oldest) / 1000) * 1000).toISOString()) : undefined;
+  const max = toLocalInput(new Date(Math.floor(Date.parse(range.newest) / 1000) * 1000).toISOString());
   return (
     <section className="tx-time" aria-label={t("Restore to a point in time")}>
       <h3 className="tx-time-title">{t("Restore to a point in time")}</h3>
-      <p className="muted small">{t("Choose a time within the recorded range to return to the state at that moment. The current state is not saved, so save a checkpoint first if you may need it.")}</p>
+      <p className="muted small">{t("Choose a time within the recorded range to return to the state at that moment. The current state is not saved, so save a checkpoint first (Checkpoints, above) if you may need it.")}</p>
       <p className="small">
         {range.oldest ? t("Recorded range") : t("Recorded up to")}: <span className="mono">{range.oldest ? `${formatDateTime(range.oldest)} – ${formatDateTime(range.newest)}` : formatDateTime(range.newest)}</span>
       </p>
