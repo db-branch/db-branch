@@ -11,7 +11,7 @@
 `v0.2.7` で実施した実行権限分離・DB ログイン非スーパーユーザー化・ソケット保護に続き、以下の機能が `main` ブランチへマージされています。
 
 - **ランタイムモジュール標準化（コア基盤）**: コアの DB エンジン契約（`RuntimeRegistry` / `RuntimeProvider` / `RuntimeCaps`）の抽象化、外部ランタイム向け gRPC 契約（`pkg/ext/proto/runtime/v1`）、署名検証・エンジン別非特権 OS ユーザー分離、適合検査ツール（`db-branch-conformance`）、GitHub Releases からの導入・管理 CLI（`module install` / `remove` / `list` / `trust`）、外部エンジンでの `branch upgrade`・ダンプ入出力対応を完了しました。
-- **モジュール運用・エコシステム整備**: 削除済みモジュール記録をクラスタから消去する `module forget` を追加し、データマスキング用モジュール（`anon` / `greenmask` / `greenmask-mysql`）を本体リポジトリから別リポジトリへ分離しました（その後、2026-12-04 に `masking`・`diff`・`fsx` とあわせて提供を終了しました）。あわせて Web コンソールの無償モジュール表示修正や GitHub Sponsors 導線を追加しました。
+- **モジュール運用・エコシステム整備**: 削除済みモジュール記録をクラスタから消去する `module forget` を追加し、データマスキング用モジュール（`anon` / `greenmask` / `greenmask-mysql`）を本体リポジトリから別リポジトリへ分離しました（その後、2026-12-04 に `masking`・`diff` とあわせて提供を終了しました）。あわせて Web コンソールの無償モジュール表示修正や GitHub Sponsors 導線を追加しました。
 - **Branch Fork・Branch Line Merge・1.0 契約固定・形式検証**: `branch fork`、`branch merge`（テーブル単位のダイジェスト最適化含む）、セキュリティ・リソース保護・Debian パッケージング・API / CLI / OpenAPI (`1.0.0`) / MCP / Web コンソール修正、さらに Lean 4 認可モデル検証を `main` に統合しました（詳細は [CHANGELOG.md](../CHANGELOG.md) を参照）。
 - **ClickHouse ランタイムモジュール（別リポジトリ・Beta）**: 外部ランタイムモジュール契約上で動作する ClickHouse 対応を別リポジトリ [db-branch-rt-clickhouse](https://github.com/db-branch/db-branch-rt-clickhouse) として公開し、Beta 版（`v0.2.0`）をリリースしました。
 

@@ -641,6 +641,7 @@ func TestModules_提供終了のモジュールはdiscontinuedを付けbetaに�
 	c.status = httpapi.ClusterStatus{Mode: "single", Nodes: []httpapi.NodeStatus{{Name: "n1"}}}
 	f.srv.ModuleAdmin = &fakeModules{specs: []domain.ModuleSpec{
 		{Name: "audit", Version: "1.0", Wanted: true},
+		{Name: "fsx", Version: "0.2.0", Wanted: true},
 		{Name: "masking", Version: "0.2.0", Wanted: true},
 	}}
 	_, body := f.do(t, "GET", "/v1/modules", nil)
@@ -654,6 +655,12 @@ func TestModules_提供終了のモジュールはdiscontinuedを付けbetaに�
 	}
 	if _, has := byName["masking"]["beta"]; has {
 		t.Errorf("a discontinued module is not beta: %v", byName["masking"])
+	}
+	if byName["fsx"]["beta"] != true {
+		t.Errorf("fsx must be marked beta: %v", byName["fsx"])
+	}
+	if _, has := byName["fsx"]["discontinued"]; has {
+		t.Errorf("fsx is offered again: %v", byName["fsx"])
 	}
 	if _, has := byName["audit"]["discontinued"]; has {
 		t.Errorf("audit is still offered: %v", byName["audit"])

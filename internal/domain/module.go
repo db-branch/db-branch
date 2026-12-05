@@ -212,7 +212,7 @@ const DiscontinuedSince = "2026-12-04"
 // installs keep working; no new package is published.
 var discontinuedModules = map[string]bool{
 	"anon": true, "greenmask": true, "greenmask-mysql": true,
-	"masking": true, "diff": true, "fsx": true,
+	"masking": true, "diff": true,
 }
 
 // IsDiscontinuedModule reports whether name is a module that is no longer offered.

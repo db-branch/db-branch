@@ -90,16 +90,16 @@ func TestFilterListedModules_既定_変更_アスタリスクで絞り込む(t *
 		t.Errorf("default filter = %v", def)
 	}
 
-	// Custom list (with spaces around commas). A discontinued module is never listed.
-	custom := domain.FilterListedModules(avail, "audit, history, diff")
-	if len(custom) != 2 || custom["audit"] != "Audit trail" || custom["history"] != "History" {
+	// Custom list (with spaces around commas). A discontinued module is never listed; fsx is offered.
+	custom := domain.FilterListedModules(avail, "audit, fsx, diff")
+	if len(custom) != 2 || custom["audit"] != "Audit trail" || custom["fsx"] != "FSx" {
 		t.Errorf("custom filter = %v", custom)
 	}
 
 	// Wildcard returns every available module that is still offered.
 	all := domain.FilterListedModules(avail, "*")
-	if len(all) != 4 || all["masking"] != "" || all["proxysql"] == "" {
-		t.Errorf("wildcard = %v, want the 4 modules still offered", all)
+	if len(all) != 5 || all["masking"] != "" || all["fsx"] != "FSx" || all["proxysql"] == "" {
+		t.Errorf("wildcard = %v, want the 5 modules still offered", all)
 	}
 	// Returned map is a fresh copy, not aliasing avail.
 	all["audit"] = "mutated"
@@ -127,7 +127,7 @@ func TestIsBetaModule_既定4つ以外はベータと判定する(t *testing.T) 
 }
 
 func TestCheckModuleOffered_提供終了のモジュールだけ理由付きで断る(t *testing.T) {
-	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff", "fsx"} {
+	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff"} {
 		err := domain.CheckModuleOffered(name)
 		if !errors.Is(err, domain.ErrModuleDiscontinued) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), domain.DiscontinuedSince) {
 			t.Errorf("CheckModuleOffered(%q) = %v", name, err)
@@ -136,12 +136,15 @@ func TestCheckModuleOffered_提供終了のモジュールだけ理由付きで�
 			t.Errorf("IsDiscontinuedModule(%q) = false", name)
 		}
 	}
-	for _, name := range []string{"audit", "auth", "history", "proxysql", "rt-clickhouse", "greenmask2"} {
+	for _, name := range []string{"audit", "auth", "history", "proxysql", "fsx", "rt-clickhouse", "greenmask2"} {
 		if err := domain.CheckModuleOffered(name); err != nil {
 			t.Errorf("CheckModuleOffered(%q) = %v", name, err)
 		}
+		if domain.IsDiscontinuedModule(name) {
+			t.Errorf("IsDiscontinuedModule(%q) = true", name)
+		}
 	}
-	if got := domain.DiscontinuedModules(); !reflect.DeepEqual(got, []string{"anon", "diff", "fsx", "greenmask", "greenmask-mysql", "masking"}) {
+	if got := domain.DiscontinuedModules(); !reflect.DeepEqual(got, []string{"anon", "diff", "greenmask", "greenmask-mysql", "masking"}) {
 		t.Errorf("DiscontinuedModules = %v", got)
 	}
 }

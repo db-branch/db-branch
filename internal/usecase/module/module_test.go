@@ -251,18 +251,18 @@ func TestListedAvailable_既定_設定変更_ワイルドカードで絞り込�
 		}
 	}
 
-	// Custom modules.listed setting expands or changes the list.
-	listed := "audit, history, diff"
+	// Custom modules.listed setting expands or changes the list (fsx is offered; diff is discontinued).
+	listed := "audit, fsx, diff"
 	s.Listed = func(context.Context) string { return listed }
 	got, err = s.ListedAvailable(ctx)
-	if err != nil || len(got) != 2 || got["audit"] == "" || got["history"] == "" || got["diff"] != "" {
+	if err != nil || len(got) != 2 || got["audit"] == "" || got["fsx"] == "" || got["diff"] != "" {
 		t.Errorf("custom ListedAvailable = %v %v", got, err)
 	}
 
 	// "*" shows every valid module APT offers, except the discontinued ones.
 	listed = "*"
 	got, err = s.ListedAvailable(ctx)
-	if err != nil || len(got) != 4 || got["masking"] != "" {
+	if err != nil || len(got) != 5 || got["masking"] != "" || got["fsx"] == "" {
 		t.Errorf("wildcard ListedAvailable = %v %v", got, err)
 	}
 
@@ -885,7 +885,8 @@ func TestSync_ログに追いつくまでaptに触れずAdoptも記録を書か�
 func TestInstall_提供終了のモジュールは何も記録せず理由付きで断る(t *testing.T) {
 	s, apt := newService(t)
 	apt.candidates["db-branch-masking"] = "0.2.0"
-	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff", "fsx"} {
+	apt.candidates["db-branch-fsx"] = "0.2.0"
+	for _, name := range []string{"anon", "greenmask", "greenmask-mysql", "masking", "diff"} {
 		for _, version := range []string{"", "0.2.0"} {
 			if _, err := s.Install(ctx, name, version); !errors.Is(err, domain.ErrModuleDiscontinued) {
 				t.Errorf("Install(%q, %q) = %v, want ErrModuleDiscontinued", name, version, err)
@@ -894,5 +895,9 @@ func TestInstall_提供終了のモジュールは何も記録せず理由付き
 	}
 	if list, err := s.List(ctx); err != nil || len(list) != 0 {
 		t.Errorf("a refused install recorded %v %v", list, err)
+	}
+	// fsx was restored and can be installed again.
+	if m, err := s.Install(ctx, "fsx", ""); err != nil || !m.Wanted || m.Name != "fsx" || m.Version != "0.2.0" {
+		t.Errorf("Install(fsx) = %+v %v", m, err)
 	}
 }

@@ -3231,7 +3231,7 @@ paths:
       x-dbb-action: module.read
       x-dbb-token-scopes: [full]
       description: |-
-        Lists the modules the cluster wants (including any recorded or installed module regardless of `modules.listed`), how far each node has come, and the available modules offered by the package repositories filtered by the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` lists all). Modules outside the default four carry `beta: true` on `items` and are named in `beta_available` when present in `available`. A module that is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`, `fsx`) carries `discontinued: true` on `items` while it stays installed, and is never in `available`. A node whose module reports a problem has a `problem` string.
+        Lists the modules the cluster wants (including any recorded or installed module regardless of `modules.listed`), how far each node has come, and the available modules offered by the package repositories filtered by the core `modules.listed` setting (default `audit,auth,history,proxysql`; `*` lists all). Modules outside the default four carry `beta: true` on `items` and are named in `beta_available` when present in `available`. A module that is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`) carries `discontinued: true` on `items` while it stays installed, and is never in `available`. A node whose module reports a problem has a `problem` string.
 
         **Action:** `module.read`. Needs a console session, the local socket, or a `full` token.
       responses:
@@ -3285,7 +3285,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '410':
-          description: 'module_discontinued: the module is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`, `fsx`). Nothing is recorded. An existing install keeps working and `DELETE /v1/modules/{name}` still removes it.'
+          description: 'module_discontinued: the module is no longer offered (`anon`, `greenmask`, `greenmask-mysql`, `masking`, `diff`). Nothing is recorded. An existing install keeps working and `DELETE /v1/modules/{name}` still removes it.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
