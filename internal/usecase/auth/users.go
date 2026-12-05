@@ -188,7 +188,7 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (domain.Us
 		return domain.User{}, err
 	}
 	if s.AdmitNewUser != nil {
-		if err := s.AdmitNewUser(ctx); err != nil {
+		if err := s.AdmitNewUser(ctx, in.Email); err != nil {
 			return domain.User{}, err
 		}
 	}

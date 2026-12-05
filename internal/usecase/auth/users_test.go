@@ -925,19 +925,19 @@ func TestCreateUser_席の門が断れば作らず通れば作る(t *testing.T) 
 	svc, _, _, us := newMultiUserService(t)
 	ctx := context.Background()
 	in := auth.CreateUserInput{Email: "carol@example.com", Password: "carol secret pass"}
-	svc.AdmitNewUser = func(context.Context) error { return &domain.SeatLimitError{Used: 5, Limit: 5} }
+	svc.AdmitNewUser = func(context.Context, string) error { return &domain.SeatLimitError{Used: 5, Limit: 5} }
 	if _, err := svc.CreateUser(ctx, in); !errors.Is(err, domain.ErrSeatLimit) {
 		t.Fatalf("a full licence: %v", err)
 	}
 	if _, err := us.GetUser(ctx, domain.UserIDForEmail("carol@example.com")); err == nil {
 		t.Error("the refused user was stored")
 	}
-	svc.AdmitNewUser = func(context.Context) error { return nil }
+	svc.AdmitNewUser = func(context.Context, string) error { return nil }
 	if _, err := svc.CreateUser(ctx, in); err != nil {
 		t.Errorf("room for one more: %v", err)
 	}
 	// An invalid address is reported as such, not as a full licence.
-	svc.AdmitNewUser = func(context.Context) error { return &domain.SeatLimitError{} }
+	svc.AdmitNewUser = func(context.Context, string) error { return &domain.SeatLimitError{} }
 	if _, err := svc.CreateUser(ctx, auth.CreateUserInput{Email: "bad", Password: "long enough pw"}); !errors.Is(err, domain.ErrInvalidName) {
 		t.Errorf("bad address: %v", err)
 	}

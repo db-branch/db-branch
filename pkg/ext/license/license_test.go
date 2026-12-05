@@ -140,18 +140,27 @@ func Test鍵の扱いの失敗(t *testing.T) {
 	}
 }
 
-func TestPlan_どのプランでも有料モジュールの機能がすべて使える(t *testing.T) {
-	all := []string{license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureHistory}
-	for _, plan := range []string{license.Lite, license.Team, license.Business, "startup", "growth", "enterprise", ""} {
-		l := license.License{Plan: plan}
-		for _, f := range all {
+func TestPlan_監査ログはBusinessだけでほかの機能はどのプランでも使える(t *testing.T) {
+	others := []string{license.FeatureUsers, license.FeatureSSO, license.FeatureHistory}
+	for _, c := range []struct {
+		plan  string
+		audit bool
+	}{
+		{license.PlanFree, false}, {license.Lite, false}, {license.Team, false}, {"startup", false}, {"growth", false},
+		{license.Business, true}, {"enterprise", true}, {"", true},
+	} {
+		l := license.License{Plan: c.plan}
+		for _, f := range others {
 			if !l.Has(f) {
-				t.Errorf("%q should have %s", plan, f)
+				t.Errorf("%q should have %s", c.plan, f)
 			}
+		}
+		if l.Has(license.FeatureAudit) != c.audit {
+			t.Errorf("%q: audit = %v, want %v", c.plan, !c.audit, c.audit)
 		}
 		// Discontinued, opt-in features stay opt-in.
 		if l.Has(license.FeatureMasking) || l.Has(license.FeatureDiff) {
-			t.Errorf("%q must not have masking or diff", plan)
+			t.Errorf("%q must not have masking or diff", c.plan)
 		}
 	}
 	if (license.License{Plan: "bogus"}).Has(license.FeatureUsers) {
@@ -192,10 +201,13 @@ func TestFree_キーなしでも5人までは有料モジュールがすべて�
 	if l.Seats() != 5 || license.FreeUsers != 5 || l.Plan != license.PlanFree {
 		t.Fatalf("Free = %+v, seats %d", l, l.Seats())
 	}
-	for _, f := range []string{license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureHistory} {
+	for _, f := range []string{license.FeatureUsers, license.FeatureSSO, license.FeatureHistory} {
 		if !l.Has(f) {
 			t.Errorf("Free should have %s", f)
 		}
+	}
+	if l.Has(license.FeatureAudit) {
+		t.Error("Free has no audit log: Business only")
 	}
 	if !l.Covers("auth") || !l.Covers("fsx") || l.Has(license.FeatureMasking) || l.Has(license.FeatureDiff) {
 		t.Error("Free covers every paid module but not the discontinued opt-ins")

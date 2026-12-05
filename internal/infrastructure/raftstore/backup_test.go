@@ -133,3 +133,20 @@ func TestRestore_展開後の大きさが上限を超えるgzipは断る(t *test
 		t.Errorf("zip bomb: %v", err)
 	}
 }
+
+func TestRestore_席の台帳は戻さず今の台帳を残す(t *testing.T) {
+	src := newCluster(t, 1).leader(t)
+	_ = src.TouchSeat(ctx, "user:a@x.io", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	var buf bytes.Buffer
+	if err := src.WriteBackup(&buf, "node1", taken); err != nil {
+		t.Fatal(err)
+	}
+	dst := newCluster(t, 1).leader(t)
+	_ = dst.TouchSeat(ctx, "user:a@x.io", time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
+	if _, err := dst.RestoreBackup(ctx, bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if got := dst.State().Settings[domain.SeatScope]["user:a@x.io"]; got != "2026-12-05" {
+		t.Errorf("the ledger was rolled back: %q", got)
+	}
+}

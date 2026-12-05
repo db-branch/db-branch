@@ -812,15 +812,23 @@ func (f *FSM) apply(c Command) error {
 			seats = map[string]string{}
 			s.Settings[domain.SeatScope] = seats
 		}
+		// The line below which rows are dropped comes from the newest day
+		// already in the ledger, not from this command: a node with a clock a
+		// year ahead then cannot drop everyone. Every node sees the same rows,
+		// so every node drops the same ones.
+		newest := ""
+		for _, d := range seats {
+			newest = max(newest, d)
+		}
 		if cur, ok := seats[c.Name]; !ok || c.Key > cur { // days sort as text
 			seats[c.Name] = c.Key
 		}
-		// The command's own day is the clock, so every node drops the same rows.
-		day, _ := time.Parse(domain.SeatDayLayout, c.Key)
-		oldest := domain.SeatDay(day.AddDate(0, 0, -domain.SeatRetentionDays))
-		for id, d := range seats {
-			if d < oldest {
-				delete(seats, id)
+		if day, err := time.Parse(domain.SeatDayLayout, newest); err == nil {
+			oldest := domain.SeatDay(day.AddDate(0, 0, -domain.SeatRetentionDays))
+			for id, d := range seats {
+				if d < oldest {
+					delete(seats, id)
+				}
 			}
 		}
 	case "init_service_ids":

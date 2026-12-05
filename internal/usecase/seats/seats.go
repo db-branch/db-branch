@@ -86,10 +86,11 @@ func (s *Service) AdmitLogin(ctx context.Context, id string) error {
 	return &domain.SeatLimitError{Used: len(active), Limit: limit}
 }
 
-// AdmitNewUser says whether another person may be added: not when the seats
-// are used up. A person who signed in before and is added again is not
-// special-cased: the account is new, the seat is not.
-func (s *Service) AdmitNewUser(ctx context.Context) error {
+// AdmitNewUser says whether an account for email may be added: not when the
+// seats are used up, unless that person is counted already (an account that
+// was deleted and is created again, or a module syncing its users into the
+// core): the account is new, the seat is not.
+func (s *Service) AdmitNewUser(ctx context.Context, email string) error {
 	if !s.enabled(ctx) {
 		return nil
 	}
@@ -98,7 +99,7 @@ func (s *Service) AdmitNewUser(ctx context.Context) error {
 		return nil
 	}
 	active, err := s.active(ctx)
-	if err != nil || len(active) < limit {
+	if err != nil || active[domain.UserIDForEmail(email)] || len(active) < limit {
 		return nil
 	}
 	return &domain.SeatLimitError{Used: len(active), Limit: limit}

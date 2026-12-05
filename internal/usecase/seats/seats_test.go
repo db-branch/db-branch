@@ -129,7 +129,7 @@ func TestAdmitLogin_有料モジュールがなければ数えず制限もしな
 	if u, err := r.Usage(ctx); err != nil || u.Enabled {
 		t.Errorf("Usage = %+v %v, want disabled", u, err)
 	}
-	if err := r.AdmitNewUser(ctx); err != nil {
+	if err := r.AdmitNewUser(ctx, "new@x.io"); err != nil {
 		t.Errorf("new user without a paid module: %v", err)
 	}
 }
@@ -150,7 +150,7 @@ func TestAdmitLogin_台帳が読めないときは通す(t *testing.T) {
 	if err := r.AdmitLogin(ctx, "u2"); err != nil {
 		t.Errorf("fail open: %v", err)
 	}
-	if err := r.AdmitNewUser(ctx); err != nil {
+	if err := r.AdmitNewUser(ctx, "new@x.io"); err != nil {
 		t.Errorf("fail open: %v", err)
 	}
 	if _, err := r.Usage(ctx); err == nil {
@@ -160,11 +160,11 @@ func TestAdmitLogin_台帳が読めないときは通す(t *testing.T) {
 
 func TestAdmitNewUser_人数が上限に達していたら新しい利用者を断る(t *testing.T) {
 	r := newRig(3, "u1", "u2")
-	if err := r.AdmitNewUser(ctx); err != nil {
+	if err := r.AdmitNewUser(ctx, "new@x.io"); err != nil {
 		t.Fatalf("room for a third: %v", err)
 	}
 	r.store.seats["u3"] = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-	if err := r.AdmitNewUser(ctx); !errors.Is(err, domain.ErrSeatLimit) {
+	if err := r.AdmitNewUser(ctx, "new@x.io"); !errors.Is(err, domain.ErrSeatLimit) {
 		t.Fatalf("full: %v", err)
 	}
 }
@@ -197,5 +197,17 @@ func TestUsage_人数と上限と超過(t *testing.T) {
 	r.store.seats["u6"] = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	if u, _ = r.Usage(ctx); !u.Over || u.Used != 6 {
 		t.Errorf("over: %+v", u)
+	}
+}
+
+func TestAdmitNewUser_すでに数えられた人のアカウントは上限でも作り直せる(t *testing.T) {
+	r := newRig(2, "u1")
+	id := domain.UserIDForEmail("back@x.io")
+	r.store.seats[id] = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	if err := r.AdmitNewUser(ctx, "back@x.io"); err != nil {
+		t.Errorf("a counted person re-created: %v", err)
+	}
+	if err := r.AdmitNewUser(ctx, "other@x.io"); !errors.Is(err, domain.ErrSeatLimit) {
+		t.Errorf("a new person at the limit: %v", err)
 	}
 }

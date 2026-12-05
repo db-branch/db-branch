@@ -47,8 +47,8 @@ def currentPlan : Plan → Plan
 
 /-- planFeatures in pkg/ext/license/license.go:94-98. -/
 def planFeatures : Plan → List Feature
-  | .lite     => [.users, .audit, .sso, .history]
-  | .team     => [.users, .audit, .sso, .history]
+  | .lite     => [.users, .sso, .history]
+  | .team     => [.users, .sso, .history]
   | .business => [.users, .audit, .sso, .history]
   | _         => []
 

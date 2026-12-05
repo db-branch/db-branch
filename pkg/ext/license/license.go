@@ -105,12 +105,16 @@ const (
 	FeatureDiff    = "diff"    // comparing the data and schema of two branches (diff, discontinued)
 )
 
-// allFeatures are the features every plan includes. planFeatures is where a
-// plan could be given fewer again; FeatureMasking and FeatureDiff are in no
-// plan (see optIn).
-var allFeatures = []string{FeatureUsers, FeatureAudit, FeatureSSO, FeatureHistory}
+// withoutAudit are the features of Free, Lite and Team: everything but the
+// audit log, which only Business has (2026-12-05). The plans differ in this
+// and in how many people use the paid modules (planUsers); FeatureMasking and
+// FeatureDiff are in no plan (see optIn).
+var withoutAudit = []string{FeatureUsers, FeatureSSO, FeatureHistory}
 
-var planFeatures = map[string][]string{PlanFree: allFeatures, Lite: allFeatures, Team: allFeatures, Business: allFeatures}
+var planFeatures = map[string][]string{
+	PlanFree: withoutAudit, Lite: withoutAudit, Team: withoutAudit,
+	Business: {FeatureUsers, FeatureAudit, FeatureSSO, FeatureHistory},
+}
 
 // optIn are features no plan includes (yet). A licence has one only when its
 // Modules field names the module explicitly: "*" does not count, so neither
@@ -173,8 +177,8 @@ func (l License) Has(feature string) bool {
 	return false
 }
 
-// Free is the licence a cluster has without a key: every paid module, any
-// number of nodes, FreeUsers people, and no end.
+// Free is the licence a cluster has without a key: every paid module but the
+// audit log (Business only), any number of nodes, FreeUsers people, and no end.
 func Free() License {
 	return License{ID: "free", Modules: []string{"*"}, Expires: time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), Plan: PlanFree}
 }
