@@ -105,6 +105,15 @@ func (s *Service) AdmitNewUser(ctx context.Context, email string) error {
 	return &domain.SeatLimitError{Used: len(active), Limit: limit}
 }
 
+// Release takes id out of the ledger: the person was deleted or disabled and
+// no longer counts. Without a paid module nothing is kept, so nothing is done.
+func (s *Service) Release(ctx context.Context, id string) error {
+	if !counted(id) || !s.enabled(ctx) {
+		return nil
+	}
+	return s.Store.ReleaseSeat(ctx, id)
+}
+
 // RecordLogin notes that id signed in today, once a day per person. The
 // caller only logs a failure: the sign-in has happened.
 func (s *Service) RecordLogin(ctx context.Context, id string) error {

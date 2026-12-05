@@ -942,3 +942,34 @@ func TestCreateUser_席の門が断れば作らず通れば作る(t *testing.T) 
 		t.Errorf("bad address: %v", err)
 	}
 }
+
+func TestUser_消すか無効にすると席を返し有効に戻しても返さない(t *testing.T) {
+	svc, _, _, _ := newMultiUserService(t)
+	ctx := context.Background()
+	var released []string
+	svc.ReleaseSeat = func(_ context.Context, id string) error {
+		released = append(released, id)
+		return errors.New("raft down") // a failing release never fails the change
+	}
+	for _, e := range []string{"carol@example.com", "dave@example.com"} {
+		if _, err := svc.CreateUser(ctx, auth.CreateUserInput{Email: e, Password: "long enough secret"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yes, no := true, false
+	if _, err := svc.UpdateUser(ctx, "carol@example.com", auth.UpdateUserInput{Disabled: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateUser(ctx, "carol@example.com", auth.UpdateUserInput{Disabled: &no}); err != nil {
+		t.Fatal(err)
+	}
+	if len(released) != 1 || released[0] != domain.UserIDForEmail("carol@example.com") {
+		t.Fatalf("disable releases once, enable not: %v", released)
+	}
+	if err := svc.DeleteUser(ctx, "dave@example.com"); err != nil {
+		t.Fatalf("a failing release must not fail the delete: %v", err)
+	}
+	if len(released) != 2 || released[1] != domain.UserIDForEmail("dave@example.com") {
+		t.Errorf("delete releases: %v", released)
+	}
+}

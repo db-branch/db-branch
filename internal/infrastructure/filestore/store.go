@@ -445,6 +445,14 @@ func (s *Store) TouchSeat(_ context.Context, id string, at time.Time) error {
 	})
 }
 
+// ReleaseSeat removes id from the ledger.
+func (s *Store) ReleaseSeat(_ context.Context, id string) error {
+	return s.update(func(st *state) error {
+		delete(st.Settings[domain.SeatScope], id)
+		return nil
+	})
+}
+
 // Seats is every person's last sign-in day.
 func (s *Store) Seats(context.Context) (map[string]time.Time, error) {
 	st, err := s.read()
