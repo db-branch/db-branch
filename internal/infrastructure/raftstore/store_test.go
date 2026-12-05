@@ -609,32 +609,6 @@ func TestStore_設定を範囲ごとに記録する(t *testing.T) {
 	}
 }
 
-func TestStore_試用の開始は最初の記録が残る(t *testing.T) {
-	c := newCluster(t, 1)
-	l := c.leader(t)
-	if at, err := l.TrialStarted(ctx); err != nil || !at.IsZero() {
-		t.Errorf("not begun: %s %v", at, err)
-	}
-	first := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	if at, err := l.StartTrial(ctx, first); err != nil || !at.Equal(first) {
-		t.Fatalf("begun: %s %v", at, err)
-	}
-	// A node that has not caught up asks again: the first start stays.
-	if at, err := l.StartTrial(ctx, first.AddDate(0, 0, 20)); err != nil || !at.Equal(first) {
-		t.Errorf("a later start: %s %v", at, err)
-	}
-	if at, _ := l.TrialStarted(ctx); !at.Equal(first) {
-		t.Errorf("recorded: %s", at)
-	}
-	// Until every member knows the command, no trial begins.
-	c2 := newCluster(t, 1)
-	l2 := c2.leader(t)
-	_ = l2.PutNode(ctx, domain.Node{Name: "old", Protocol: 9})
-	if _, err := l2.StartTrial(ctx, first); !errors.Is(err, domain.ErrClusterUpgrading) {
-		t.Errorf("an older member: %v", err)
-	}
-}
-
 func TestStore_APIトークンを記録し消せる(t *testing.T) {
 	c := newCluster(t, 1)
 	l := c.leader(t)

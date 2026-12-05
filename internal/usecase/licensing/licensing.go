@@ -46,8 +46,6 @@ type Service struct {
 	Nodes    func() int
 	Modules  Modules
 	Settings Settings
-	// Trial is nil where the store keeps no trial.
-	Trial domain.TrialStore
 }
 
 // Report is what a key says, checked.
@@ -57,9 +55,6 @@ type Report struct {
 	// Free: no key is saved; this is Free (license.Free): every paid module,
 	// five people, no end.
 	Free bool `json:"free,omitempty"`
-	// Trial is no longer set (the 30-day trial became Free); kept so a client
-	// that reads it still parses the report.
-	Trial bool `json:"trial,omitempty"`
 	// All: the key covers every module ("*").
 	All bool `json:"all"`
 	// Modules it covers that the package repositories offer; Unavailable
@@ -205,18 +200,4 @@ func (s *Service) Seats(ctx context.Context) int {
 		return license.FreeUsers
 	}
 	return l.Seats()
-}
-
-// StartTrial returns when the cluster's trial began, beginning it now if
-// it has not: the agent calls it once a paid module is loaded. It is kept for
-// modules that still read the trial; without a key, current modules and core
-// use Free and never look at it.
-func (s *Service) StartTrial(ctx context.Context) (time.Time, error) {
-	if s.Trial == nil {
-		return time.Time{}, nil
-	}
-	if t, err := s.Trial.TrialStarted(ctx); err != nil || !t.IsZero() {
-		return t, err
-	}
-	return s.Trial.StartTrial(ctx, s.Clock().UTC().Truncate(time.Second))
 }

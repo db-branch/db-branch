@@ -116,7 +116,7 @@ func (s *Server) applyLicense(w http.ResponseWriter, r *http.Request) {
 }
 
 // currentLicense reports the saved key's state, without the key itself;
-// without a key, the trial's once it began.
+// without a key, Free.
 func (s *Server) currentLicense(w http.ResponseWriter, r *http.Request) {
 	if !s.withLicensing(w) {
 		return
@@ -129,7 +129,7 @@ func (s *Server) currentLicense(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case configured && err != nil:
 		out["error"] = err.Error()
-	case configured || rep.Trial || rep.Free:
+	case configured || rep.Free:
 		out["report"] = rep
 	}
 	if s.Seats != nil {

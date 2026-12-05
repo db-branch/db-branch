@@ -243,33 +243,6 @@ func TestSettings_範囲ごとに保存する(t *testing.T) {
 	}
 }
 
-func TestTrial_試用の開始は最初の記録が残る(t *testing.T) {
-	s, path := newStore(t)
-	if at, err := s.TrialStarted(ctx); err != nil || !at.IsZero() {
-		t.Errorf("not begun: %s %v", at, err)
-	}
-	first := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	if at, err := s.StartTrial(ctx, first); err != nil || !at.Equal(first) {
-		t.Fatalf("begun: %s %v", at, err)
-	}
-	again := &filestore.Store{Path: path}
-	if at, err := again.StartTrial(ctx, first.AddDate(0, 0, 20)); err != nil || !at.Equal(first) {
-		t.Errorf("a later start: %s %v", at, err)
-	}
-	if at, _ := again.TrialStarted(ctx); !at.Equal(first) {
-		t.Errorf("recorded: %s", at)
-	}
-	broken := filepath.Join(t.TempDir(), "x.json")
-	_ = os.WriteFile(broken, []byte("{"), 0o600)
-	b := &filestore.Store{Path: broken}
-	if _, err := b.TrialStarted(ctx); err == nil {
-		t.Error("broken: want error")
-	}
-	if _, err := b.StartTrial(ctx, first); err == nil {
-		t.Error("broken: want error")
-	}
-}
-
 func TestClusterID_クラスタidは最初の記録が残り再起動後も同じ(t *testing.T) {
 	s, path := newStore(t)
 	if id := s.ClusterID(ctx); id != "" {
@@ -551,7 +524,6 @@ func TestSnapshot_全項目を欠落なく取得できる(t *testing.T) {
 	_ = s.PutSettings(ctx, "core", map[string]string{"branch.memory_mb": "512"})
 	_ = s.PutSettings(ctx, "audit", map[string]string{"retain_days": "30"})
 	_ = s.PutSettings(ctx, "pref:admin", map[string]string{"language": "ja"})
-	_, _ = s.StartTrial(ctx, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	_ = s.PutToken(ctx, domain.APIToken{ID: "t2", Name: "ci2", Hash: "def", Scope: domain.ScopeBranches, CreatedAt: time.Unix(200, 0).UTC()})
 	_ = s.PutToken(ctx, domain.APIToken{ID: "t1", Name: "ci1", Hash: "abc", Scope: domain.ScopeBranches, CreatedAt: time.Unix(100, 0).UTC()})
 	_ = s.PutModuleData(ctx, "auth", "user/u1", []byte(`{"name":"alice"}`))
@@ -586,7 +558,7 @@ func TestSnapshot_全項目を欠落なく取得できる(t *testing.T) {
 	if len(snap.Modules) != 2 || snap.Modules[0].Name != "audit" || snap.Modules[1].Name != "proxysql" {
 		t.Errorf("modules = %+v", snap.Modules)
 	}
-	if snap.Settings["core"]["branch.memory_mb"] != "512" || snap.Settings["audit"]["retain_days"] != "30" || snap.Settings["pref:admin"]["language"] != "ja" || snap.Settings[domain.TrialScope][domain.TrialKey] == "" {
+	if snap.Settings["core"]["branch.memory_mb"] != "512" || snap.Settings["audit"]["retain_days"] != "30" || snap.Settings["pref:admin"]["language"] != "ja" {
 		t.Errorf("settings = %+v", snap.Settings)
 	}
 	if len(snap.Tokens) != 2 || snap.Tokens[0].ID != "t1" || snap.Tokens[1].ID != "t2" {

@@ -179,18 +179,6 @@ func Free() License {
 	return License{ID: "free", Modules: []string{"*"}, Expires: time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), Plan: PlanFree}
 }
 
-// TrialDays was how long a cluster could use the paid modules without a key.
-//
-// Deprecated: a cluster without a key has Free; nothing ends.
-const TrialDays = 30
-
-// Trial was the licence of a cluster without a key before Free.
-//
-// Deprecated: use Free. Kept so older callers compile.
-func Trial(start time.Time) License {
-	return License{ID: "trial", Modules: []string{"*"}, IssuedAt: start, Expires: start.AddDate(0, 0, TrialDays), Plan: Business}
-}
-
 // Covers reports whether the licence includes module.
 func (l License) Covers(module string) bool {
 	for _, m := range l.Modules {

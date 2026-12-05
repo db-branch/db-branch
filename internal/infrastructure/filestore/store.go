@@ -34,7 +34,6 @@ var (
 	_ domain.RouteUserStore      = (*Store)(nil)
 	_ domain.ModuleStore         = (*Store)(nil)
 	_ domain.SettingsStore       = (*Store)(nil)
-	_ domain.TrialStore          = (*Store)(nil)
 	_ domain.ClusterIDStore      = (*Store)(nil)
 	_ domain.TokenStore          = (*Store)(nil)
 	_ domain.UserStore           = (*Store)(nil)
@@ -425,32 +424,6 @@ func (s *Store) PutSettings(_ context.Context, scope string, values map[string]s
 		st.Settings[scope] = values
 		return nil
 	})
-}
-
-// TrialStarted is when the trial began (zero before it did).
-func (s *Store) TrialStarted(context.Context) (time.Time, error) {
-	st, err := s.read()
-	if err != nil {
-		return time.Time{}, err
-	}
-	return domain.TrialStartedIn(st.Settings[domain.TrialScope]), nil
-}
-
-// StartTrial records at unless a start is recorded, and returns the
-// recorded one.
-func (s *Store) StartTrial(_ context.Context, at time.Time) (time.Time, error) {
-	var started time.Time
-	err := s.update(func(st *state) error {
-		if st.Settings == nil {
-			st.Settings = map[string]map[string]string{}
-		}
-		if started = domain.TrialStartedIn(st.Settings[domain.TrialScope]); started.IsZero() {
-			started = at.UTC()
-			st.Settings[domain.TrialScope] = map[string]string{domain.TrialKey: started.Format(time.RFC3339)}
-		}
-		return nil
-	})
-	return started, err
 }
 
 // TouchSeat records that id signed in on the day of at (an earlier day than

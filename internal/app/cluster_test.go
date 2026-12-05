@@ -88,10 +88,6 @@ func TestImportSingleNodeState_SettingsTokensModulesRefreshesおよびBaseAnonym
 	if err := old.PutSettings(ctx, "pref:admin", map[string]string{"language": "ja"}); err != nil {
 		t.Fatal(err)
 	}
-	trialAt := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	if _, err := old.StartTrial(ctx, trialAt); err != nil {
-		t.Fatal(err)
-	}
 	if err := old.PutToken(ctx, domain.APIToken{ID: "tok-1", Name: "ci", Hash: "deadbeef", Scope: domain.ScopeBranches, CreatedAt: time.Unix(100, 0).UTC()}); err != nil {
 		t.Fatal(err)
 	}
@@ -208,9 +204,6 @@ func TestImportSingleNodeState_SettingsTokensModulesRefreshesおよびBaseAnonym
 	prefSet, _ := cl.store.GetSettings(ctx, "pref:admin")
 	if prefSet["language"] != "ja" {
 		t.Errorf("pref:admin = %+v", prefSet)
-	}
-	if gotTrial, _ := cl.store.TrialStarted(ctx); !gotTrial.Equal(trialAt) {
-		t.Errorf("trial = %v, want %v", gotTrial, trialAt)
 	}
 	toks, _ := cl.store.ListTokens(ctx)
 	if len(toks) != 1 || toks[0].ID != "tok-1" || toks[0].Hash != "deadbeef" {

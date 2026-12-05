@@ -5851,7 +5851,6 @@ components:
           enum: [valid, grace, expired, over_nodes]
           description: '`over_nodes` is no longer returned.'
         free: {type: boolean, description: No key is saved; this is Free (every paid module, five people, no end).}
-        trial: {type: boolean, deprecated: true, description: No longer set; the 30-day trial became Free.}
         all: {type: boolean, description: The key covers every module.}
         modules:
           type: array

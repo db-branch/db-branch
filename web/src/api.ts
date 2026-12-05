@@ -400,8 +400,6 @@ export type LicenseReport = {
   state: "valid" | "grace" | "expired" | "over_nodes";
   // free: no key is saved; every paid module works for up to five people, with no end.
   free?: boolean;
-  // trial: no longer sent (the 30-day trial became Free).
-  trial?: boolean;
   all: boolean;
   modules: string[];
   unavailable: string[];

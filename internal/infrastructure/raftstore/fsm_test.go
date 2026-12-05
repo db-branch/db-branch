@@ -1161,3 +1161,13 @@ func TestCommand_席の記録は名前と日付のないものを断る(t *testi
 		t.Errorf("touch_seat needs %d, Protocol %d", n, raftstore.Protocol)
 	}
 }
+
+func TestFSM_以前の版が書いた試用の開始は読み飛ばして何も変えない(t *testing.T) {
+	f := raftstore.NewFSM()
+	if res := f.Apply(&raft.Log{Data: []byte(`{"op":"start_trial","name":"2026-11-10T12:00:00Z"}`)}); res != nil {
+		t.Fatalf("apply: %v", res)
+	}
+	if len(f.State().Settings) != 0 {
+		t.Errorf("settings = %v", f.State().Settings)
+	}
+}

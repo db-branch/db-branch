@@ -319,7 +319,6 @@ export const ja: Record<string, string> = {
   "People who signed in to the console during the last {days} days. The built-in admin, API tokens and database connections are not counted.": "直近 {days} 日にコンソールへログインした人です。組み込みの admin、API トークン、データベースへの接続は数えません。",
   "More people signed in during the last {days} days than the licence allows. People who already signed in keep their access; a new person cannot be added.": "ライセンスの人数を超える人が、直近 {days} 日にログインしています。すでにログインした人は、そのまま使えます。新しい人は追加できません。",
   "All seats are used. A new person cannot be added until someone drops out of the last {days} days, or the licence has more seats. People who already signed in keep their access.": "人数の枠をすべて使っています。直近 {days} 日にログインした人が減るか、ライセンスの人数が増えるまで、新しい人は追加できません。すでにログインした人は、そのまま使えます。",
-  "Works without a key during the trial": "試用の間は、キーなしで使えます",
   "No modules in the configured package repositories.": "設定されたパッケージリポジトリにモジュールはありません。",
   "Only an odd number of nodes, at most five, vote on cluster changes, so writes wait for few nodes and a split cannot leave two halves. The others keep a full copy and are promoted automatically when a voter is lost.": "クラスタの変更に投票するのは奇数台（最大 5 台）だけです。書き込みが待つ台数が少なく済み、ネットワークが二分されても両側が書き込めることはありません。ほかのノードは全データの複製を持ち、投票ノードが失われると自動で昇格します。",
   "None. The base can be deleted.": "ありません。このベースは削除できます。",

@@ -712,12 +712,12 @@ theorem license_plan_monotonic_team_business (f : Feature)
     ({ plan := .business, modules := [], maxNodes := 0, expires := 10, graceDays := 0 } : License).has f = true := by
   cases f <;> simp [License.has, optInModule, currentPlan, planFeatures] at hOpt ⊢
 
-theorem license_optin_not_granted_by_wildcard_or_trial (p : Plan) (start : Nat) :
+theorem license_optin_not_granted_by_wildcard_or_free (p : Plan) :
     ({ plan := p, modules := ["*"], maxNodes := 0, expires := 10, graceDays := 0 } : License).has .diff = false ∧
     ({ plan := p, modules := ["*"], maxNodes := 0, expires := 10, graceDays := 0 } : License).has .masking = false ∧
-    (trialLicense start).has .diff = false ∧
-    (trialLicense start).has .masking = false := by
-  simp [License.has, optInModule, trialLicense]
+    freeLicense.has .diff = false ∧
+    freeLicense.has .masking = false := by
+  simp [License.has, optInModule, freeLicense]
 
 theorem license_usable_iff_valid_or_grace (l : License) (now nodes : Nat) :
     (l.state now nodes).usable = true ↔

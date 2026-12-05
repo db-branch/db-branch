@@ -84,8 +84,8 @@ def LicenseState.usable : LicenseState → Bool
   | .valid | .grace => true
   | .expired | .overNodes => false
 
-/-- Trial license in pkg/ext/license/license.go:146-148. -/
-def trialLicense (start : Nat) : License :=
-  { plan := .business, modules := ["*"], maxNodes := 0, expires := start + 30, graceDays := 0 }
+/-- Free license (no key) in pkg/ext/license/license.go: every module, no end. -/
+def freeLicense : License :=
+  { plan := .emptyPlan, modules := ["*"], maxNodes := 0, expires := 365000, graceDays := 0 }
 
 end DbBranchAuthz.License

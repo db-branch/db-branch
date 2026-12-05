@@ -54,7 +54,6 @@ export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: strin
         beta={isBetaModule(n, state, modules?.beta_available)}
         licensed={covered(n)}
         licenseAll={!!lic?.report?.all}
-        trial={!!lic?.report?.trial}
         free={!!lic?.report?.free}
         scope={detail && state?.wanted ? scopes?.find((s) => s.scope === n) : undefined}
         onConfigure={!detail && state?.wanted ? () => onOpen?.(n) : undefined}
@@ -132,7 +131,6 @@ export function ModuleRow({
   beta,
   licensed,
   licenseAll,
-  trial,
   free,
   state,
   scope,
@@ -147,7 +145,6 @@ export function ModuleRow({
   licensed: boolean;
   // licenseAll: the licence covers every module (a wildcard), so "covered" says nothing about this one being paid.
   licenseAll?: boolean;
-  trial: boolean;
   // free: no key is saved; the paid modules work for up to five people.
   free?: boolean;
   state?: ModuleState;
@@ -178,7 +175,7 @@ export function ModuleRow({
             {state.tag ? `@${state.tag}` : ""}
           </span>
         )}
-        {(state?.requires_license || (licensed && !trial && !free && !licenseAll)) && (
+        {(state?.requires_license || (licensed && !free && !licenseAll)) && (
           <a
             href="/admin/modules#license"
             className={`paid-badge ${licensed ? "ok" : "need"}`}
@@ -186,13 +183,11 @@ export function ModuleRow({
               licensed
                 ? free
                   ? t("Works without a key for up to {n} people", { n: 5 })
-                  : trial
-                    ? t("Works without a key during the trial")
-                    : t("Your license covers this module")
+                  : t("Your license covers this module")
                 : t("This module works only with a license key that covers it")
             }
           >
-            {licensed ? (free ? t("Paid · free") : trial ? t("Paid · trial") : t("Paid · licensed")) : t("Paid · needs license")}
+            {licensed ? (free ? t("Paid · free") : t("Paid · licensed")) : t("Paid · needs license")}
           </a>
         )}
         {on && <span className="mono muted">{state!.version}</span>}

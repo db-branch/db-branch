@@ -364,7 +364,7 @@ type SettingText struct {
 // they change, the same values on every node. Missing keys mean the default.
 // Besides its own keys a module receives LicenseKey (the cluster's licence,
 // see package license), NodesKey (how many nodes the cluster has) and
-// TrialKey (when the cluster's trial began; see license.Trial). An
+// TrialKey (legacy, see below). An
 // error (e.g. no valid licence) is shown in the console for that node.
 type Configurable interface {
 	Configure(ctx context.Context, values map[string]string) error
@@ -374,7 +374,10 @@ type Configurable interface {
 const (
 	LicenseKey         = "_license"
 	NodesKey           = "_nodes"
-	TrialKey           = "_trial" // RFC 3339; empty before a paid module was loaded
+	// TrialKey is legacy: the 30-day trial is gone (without a key a cluster
+	// has license.Free). The agent still sends today's date so that modules
+	// built before Free keep running; current modules ignore it.
+	TrialKey           = "_trial" // RFC 3339
 	AuditFailClosedKey = "_audit_fail_closed"
 )
 

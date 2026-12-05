@@ -21,8 +21,7 @@ const SeatDays = 30
 const SeatRetentionDays = 90
 
 // SeatScope is the settings scope that holds the ledger (person id → last
-// sign-in day, "2006-01-02", UTC). Like TrialScope it starts with an
-// underscore, so no module or user can have it and the settings API never
+// sign-in day, "2006-01-02", UTC). It starts with an underscore, so no module or user can have it and the settings API never
 // reaches it. An older node keeps the scope as plain settings.
 const SeatScope = "_seats"
 

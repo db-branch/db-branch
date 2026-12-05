@@ -228,57 +228,11 @@ func TestCurrent_保存したキーを確かめる(t *testing.T) {
 	}
 }
 
-type fakeTrial struct {
-	at               time.Time
-	failGet, failPut error
-	starts           int
-}
-
-func (f *fakeTrial) TrialStarted(context.Context) (time.Time, error) { return f.at, f.failGet }
-
-func (f *fakeTrial) StartTrial(_ context.Context, at time.Time) (time.Time, error) {
-	if f.failPut != nil {
-		return time.Time{}, f.failPut
-	}
-	f.starts++
-	if f.at.IsZero() {
-		f.at = at
-	}
-	return f.at, nil
-}
-
-func TestStartTrial_試用はクラスターで一度だけ始まる(t *testing.T) {
-	s, _, _, _ := setup(t)
-	if at, err := s.StartTrial(ctx); err != nil || !at.IsZero() {
-		t.Errorf("a store without a trial: %s %v", at, err)
-	}
-	tr := &fakeTrial{}
-	s.Trial = tr
-	at, err := s.StartTrial(ctx)
-	if err != nil || !at.Equal(t0) || !tr.at.Equal(t0) {
-		t.Fatalf("started %s %v, stored %s", at, err, tr.at)
-	}
-	s.Clock = func() time.Time { return t0.AddDate(0, 0, 40) }
-	if again, err := s.StartTrial(ctx); err != nil || !again.Equal(t0) || tr.starts != 1 {
-		t.Errorf("a second start: %s %v (%d writes)", again, err, tr.starts)
-	}
-	// A start that cannot be read is not a reason to begin again.
-	tr.failGet = errors.New("no leader")
-	if _, err := s.StartTrial(ctx); err == nil || tr.starts != 1 {
-		t.Errorf("unreadable: %v (%d writes)", err, tr.starts)
-	}
-	s.Trial = &fakeTrial{failPut: errors.New("cluster upgrading")}
-	if at, err := s.StartTrial(ctx); err == nil || !at.IsZero() {
-		t.Errorf("unsaved: %s %v", at, err)
-	}
-}
-
 func TestCurrent_キーがなければFreeを返し期限も試用もない(t *testing.T) {
 	s, root, _, set := setup(t)
-	for _, tr := range []domain.TrialStore{nil, &fakeTrial{}, &fakeTrial{at: t0}} {
-		s.Trial = tr
+	{
 		r, ok, err := s.Current(ctx)
-		if ok || err != nil || !r.Free || r.Trial || !r.All || r.State != license.Valid || r.License.Seats() != 5 || r.License.Plan != license.PlanFree {
+		if ok || err != nil || !r.Free || !r.All || r.State != license.Valid || r.License.Seats() != 5 || r.License.Plan != license.PlanFree {
 			t.Fatalf("free: %+v %v %v", r, ok, err)
 		}
 	}

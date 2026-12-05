@@ -723,20 +723,6 @@ func (s *Store) InitClusterID(ctx context.Context, id string) (string, error) {
 	return s.ClusterID(ctx), nil
 }
 
-// TrialStarted is when the cluster's trial began (zero before it did).
-func (s *Store) TrialStarted(context.Context) (time.Time, error) {
-	return domain.TrialStartedIn(s.fsm.State().Settings[domain.TrialScope]), nil
-}
-
-// StartTrial records at unless a start is recorded: the state machine keeps
-// the first, so a node that has not caught up cannot begin the trial again.
-func (s *Store) StartTrial(ctx context.Context, at time.Time) (time.Time, error) {
-	if err := s.Apply(ctx, StartTrial(at)); err != nil {
-		return time.Time{}, err
-	}
-	return s.TrialStarted(ctx)
-}
-
 // TouchSeat records that id signed in on the day of at.
 func (s *Store) TouchSeat(ctx context.Context, id string, at time.Time) error {
 	return s.Apply(ctx, TouchSeat(id, domain.SeatDay(at)))

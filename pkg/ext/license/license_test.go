@@ -231,22 +231,6 @@ func TestVerify_以前のプランのキーは今のプランとして読む(t *
 	}
 }
 
-func TestTrial_キーなしで30日間すべての機能を試せる(t *testing.T) {
-	l := license.Trial(t0)
-	if !l.Covers("auth") || !l.Covers("masking") || !l.Has(license.FeatureSSO) || l.Has(license.FeatureMasking) {
-		t.Errorf("a trial covers every module and the plan's features, but not the opt-in masking governance: %+v", l)
-	}
-	if s := l.State(t0.AddDate(0, 0, 29), 50); s != license.Valid {
-		t.Errorf("day 29, any cluster size: %s", s)
-	}
-	if s := l.State(t0.AddDate(0, 0, 30), 1); s != license.Expired {
-		t.Errorf("day 30: %s (no grace period)", s)
-	}
-	if license.TrialDays != 30 || !l.Expires.Equal(t0.AddDate(0, 0, 30)) {
-		t.Errorf("expires %s", l.Expires)
-	}
-}
-
 func TestVerify_サブスクリプションの項目は署名されて戻り古い鍵はそれを持たない(t *testing.T) {
 	root, issuing := license.NewLocalSigner(), license.NewLocalSigner()
 	l := lic()
@@ -288,8 +272,7 @@ func TestHas_diffはどのプランにも入らずモジュールを名指しし
 			t.Errorf("a %s key naming the diff module enables it", plan)
 		}
 	}
-	trial := license.Trial(time.Now())
-	if trial.Has(license.FeatureDiff) {
-		t.Error("a trial does not enable diff")
+	if license.Free().Has(license.FeatureDiff) {
+		t.Error("Free does not enable diff")
 	}
 }

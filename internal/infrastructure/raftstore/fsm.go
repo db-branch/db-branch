@@ -480,12 +480,6 @@ func PutSettings(scope string, v map[string]string) Command {
 	return Command{Op: "put_settings", Name: scope, Settings: v}
 }
 
-// StartTrial records at as the start of the cluster's trial, unless one is
-// recorded already.
-func StartTrial(at time.Time) Command {
-	return Command{Op: "start_trial", Name: at.UTC().Format(time.RFC3339)}
-}
-
 // TouchSeat records that person id signed in on day ("2006-01-02", UTC).
 func TouchSeat(id, day string) Command { return Command{Op: "touch_seat", Name: id, Key: day} }
 
@@ -807,32 +801,8 @@ func (f *FSM) apply(c Command) error {
 		}
 		s.Settings[c.Name] = v
 	case "start_trial":
-		if s.Settings == nil {
-			s.Settings = map[string]map[string]string{}
-		}
-		if domain.TrialStartedIn(s.Settings[domain.TrialScope]).IsZero() {
-			s.Settings[domain.TrialScope] = map[string]string{domain.TrialKey: c.Name}
-		}
-	case "touch_seat":
-		if s.Settings == nil {
-			s.Settings = map[string]map[string]string{}
-		}
-		seats := s.Settings[domain.SeatScope]
-		if seats == nil {
-			seats = map[string]string{}
-			s.Settings[domain.SeatScope] = seats
-		}
-		if cur, ok := seats[c.Name]; !ok || c.Key > cur { // days sort as text
-			seats[c.Name] = c.Key
-		}
-		// The command's own day is the clock, so every node drops the same rows.
-		day, _ := time.Parse(domain.SeatDayLayout, c.Key)
-		oldest := domain.SeatDay(day.AddDate(0, 0, -domain.SeatRetentionDays))
-		for id, d := range seats {
-			if d < oldest {
-				delete(seats, id)
-			}
-		}
+		// The 30-day trial is gone (Free replaced it). Entries written by
+		// earlier versions are still in the log; applying them does nothing.
 	case "init_service_ids":
 		if s.ServiceIDs == nil {
 			ids := *c.IDs

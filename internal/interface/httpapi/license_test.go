@@ -13,7 +13,6 @@ import (
 type fakeLicensing struct {
 	applied string
 	stored  string
-	trial   bool
 	free    bool
 }
 
@@ -46,9 +45,6 @@ func (f *fakeLicensing) Current(ctx context.Context) (licensing.Report, bool, er
 		if f.free {
 			return licensing.Report{License: license.Free(), State: license.Valid, Free: true, All: true}, false, nil
 		}
-		if f.trial {
-			return licensing.Report{License: license.License{ID: "trial"}, State: license.Valid, Trial: true, All: true}, false, nil
-		}
 		return licensing.Report{}, false, nil
 	}
 	r, err := f.Verify(ctx, f.stored)
@@ -65,10 +61,11 @@ func TestLicense_検証は保存せず適用は保存して有効にする(t *te
 	if _, body := f.do(t, "GET", "/v1/license", nil); body["configured"] != false || body["report"] != nil {
 		t.Errorf("no key yet: %v", body)
 	}
-	lic.trial = true
-	if _, body := f.do(t, "GET", "/v1/license", nil); body["configured"] != false || body["report"].(map[string]any)["trial"] != true {
-		t.Errorf("on trial: %v", body)
+	lic.free = true
+	if _, body := f.do(t, "GET", "/v1/license", nil); body["configured"] != false || body["report"].(map[string]any)["free"] != true {
+		t.Errorf("Free: %v", body)
 	}
+	lic.free = false
 	resp, body := f.do(t, "POST", "/v1/license/verify", map[string]any{"key": "good"})
 	if resp.StatusCode != 200 || body["state"] != "valid" || body["license"].(map[string]any)["customer"] != "Acme" || lic.applied != "" {
 		t.Errorf("verify: %d %v", resp.StatusCode, body)
