@@ -231,117 +231,172 @@ func TestDocs_READMEの署名鍵指紋がaptSigningKeyFprと一致しビルド�
 	}
 }
 
-func TestDocs_CHANGELOGはv0_4_6とv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+type changelogSection struct {
+	heading string
+	body    strings.Builder
+	subs    map[string]*strings.Builder
+}
+
+func parseChangelogSections(t *testing.T, raw string) []*changelogSection {
+	t.Helper()
+	var sections []*changelogSection
+	seenHeadings := map[string]bool{}
+	var cur *changelogSection
+	var curSub string
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "## [") {
+			key := line
+			if i := strings.Index(line, "]"); i != -1 {
+				key = line[:i+1]
+			}
+			if seenHeadings[key] {
+				t.Errorf("CHANGELOG.md has duplicate release heading %q", line)
+			}
+			seenHeadings[key] = true
+			cur = &changelogSection{heading: line, subs: map[string]*strings.Builder{}}
+			sections = append(sections, cur)
+			curSub = ""
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "### ") {
+			if _, dup := cur.subs[line]; dup {
+				t.Errorf("CHANGELOG.md has duplicate subsection %q under %q", line, cur.heading)
+			} else {
+				cur.subs[line] = &strings.Builder{}
+			}
+			curSub = line
+			continue
+		}
+		if line != "" {
+			cur.body.WriteString(line)
+			cur.body.WriteByte('\n')
+			if curSub != "" {
+				cur.subs[curSub].WriteString(line)
+				cur.subs[curSub].WriteByte('\n')
+			}
+		}
+	}
+	return sections
+}
+
+func assertContainsAll(t *testing.T, label, text string, wants []string, caseInsensitive bool) {
+	t.Helper()
+	haystack := text
+	if caseInsensitive {
+		haystack = strings.ToLower(text)
+	}
+	for _, want := range wants {
+		needle := want
+		if caseInsensitive {
+			needle = strings.ToLower(want)
+		}
+		if !strings.Contains(haystack, needle) {
+			t.Errorf("%s missing %q", label, want)
+		}
+	}
+}
+
+func TestDocs_CHANGELOGはv0_4_7からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v046DateRe := regexp.MustCompile(`^## \[0\.4\.6\] - \d{4}-\d{2}-\d{2}$`)
-	releaseDateRe := regexp.MustCompile(`^## \[0\.4\.5\] - \d{4}-\d{2}-\d{2}$`)
-	var releases []string
-	var currentRelease, currentSub string
-	seenSub := map[string]bool{}
-	var v046Body, v046UpgradeNotes strings.Builder
-	var v045Body, v045UpgradeNotes strings.Builder
+	sections := parseChangelogSections(t, string(raw))
 
-	for _, rawLine := range strings.Split(string(raw), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(line, "## [") {
-			releases = append(releases, line)
-			currentRelease = line
-			currentSub = ""
-			seenSub = map[string]bool{}
-			continue
-		}
-		if strings.HasPrefix(line, "### ") {
-			if seenSub[line] {
-				t.Errorf("CHANGELOG.md has duplicate subsection %q under %q", line, currentRelease)
-			}
-			seenSub[line] = true
-			currentSub = line
-		}
-		if v046DateRe.MatchString(line) || (currentRelease != "" && v046DateRe.MatchString(currentRelease)) {
-			v046Body.WriteString(line)
-			v046Body.WriteByte('\n')
-			if currentSub == "### Upgrade notes (read before upgrading)" {
-				v046UpgradeNotes.WriteString(line)
-				v046UpgradeNotes.WriteByte('\n')
-			}
-		}
-		if releaseDateRe.MatchString(line) || (currentRelease != "" && releaseDateRe.MatchString(currentRelease)) {
-			v045Body.WriteString(line)
-			v045Body.WriteByte('\n')
-			if currentSub == "### Upgrade notes (read before upgrading)" {
-				v045UpgradeNotes.WriteString(line)
-				v045UpgradeNotes.WriteByte('\n')
-			}
-		}
-	}
-
-	v046Idx, v045Idx := -1, -1
-	for i, r := range releases {
-		if v046DateRe.MatchString(r) {
-			if v046Idx != -1 {
-				t.Errorf("CHANGELOG.md has duplicate [0.4.6] release heading: %q", r)
-			}
-			v046Idx = i
-		}
-		if releaseDateRe.MatchString(r) {
-			if v045Idx != -1 {
-				t.Errorf("CHANGELOG.md has duplicate [0.4.5] release heading: %q", r)
-			}
-			v045Idx = i
-		}
-	}
-	if v046Idx == -1 {
-		t.Fatalf("CHANGELOG.md missing release heading matching `## [0.4.6] - YYYY-MM-DD`; got %v", releases)
-	}
-	if v046Idx < 1 || releases[v046Idx-1] != "## [Unreleased]" {
-		t.Errorf("CHANGELOG.md [0.4.6] must appear immediately after ## [Unreleased]; got order %v", releases)
-	}
-	if v045Idx == -1 {
-		t.Fatalf("CHANGELOG.md missing release heading matching `## [0.4.5] - YYYY-MM-DD`; got %v", releases)
-	}
-	if v045Idx != v046Idx+1 {
-		t.Errorf("CHANGELOG.md [0.4.6] must appear immediately before ## [0.4.5]; got order %v", releases)
-	}
-	if v045Idx+1 >= len(releases) || !strings.HasPrefix(releases[v045Idx+1], "## [0.4.4] - ") {
-		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately before ## [0.4.4]; got order %v", releases)
+	specs := []struct {
+		version          string
+		headingRe        *regexp.Regexp
+		subWants         map[string][]string
+		securityWants    []string
+		forbiddenPattern *regexp.Regexp
+		bodyWants        []string
+	}{
+		{
+			version:   "0.4.7",
+			headingRe: regexp.MustCompile(`^## \[0\.4\.7\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {"No Raft Protocol change", "36", "module.json", "as `root`", "warning", ".source.json", "410 module_discontinued"},
+				"### Removed":    {"anon", "greenmask", "greenmask-mysql", "masking", "diff", "pkg/ext"},
+				"### Deprecated": {"410 module_discontinued", "(discontinued)", "db-branch module remove"},
+				"### Fixed":      {"docs/license-lockout.md", "restart loop", "An invalid or expired license"},
+			},
+			securityWants:    []string{"administrator", "`db-branch` service user", "as `root`", "module.json", "isolated", ".source.json", "manifest.json"},
+			forbiddenPattern: regexp.MustCompile(`(?i)(\\!|\b(from|to)\s+program\b|\bcopy\b[^.\n]*\bprogram\b|meta-command|` + "`system`" + `)`),
+			bodyWants:        []string{"POST /v1/bases/{name}/sql", "base create --dump", "db-branch-proxysql", "docs/modules.md"},
+		},
+		{
+			version:   "0.4.6",
+			headingRe: regexp.MustCompile(`^## \[0\.4\.6\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {"Protocol `33` → `36`", "Protocol `34`", "Protocol `35`", "Protocol `36`", "503 cluster_upgrading"},
+			},
+			bodyWants: []string{"RT-MODCLUSTER", "PG-EXT", "mariadb@", "FormatDSN"},
+		},
+		{
+			version:   "0.4.5",
+			headingRe: regexp.MustCompile(`^## \[0\.4\.5\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {"Protocol `32` → `33`", "Protocol `33`", "runtime_unavailable"},
+			},
+			bodyWants: []string{"RT-ANYVER", "RT-ELF", "db-branch-proxysql", "OFFLINE_HARD", "branch history", "restore_dry_run", "GA-AUDIT", "GA-AUTH", "SHA256SUMS"},
+		},
 	}
 
-	v046Notes := v046UpgradeNotes.String()
-	for _, want := range []string{"Protocol `33` → `36`", "Protocol `34`", "Protocol `35`", "Protocol `36`", "503 cluster_upgrading"} {
-		if !strings.Contains(v046Notes, want) {
-			t.Errorf("CHANGELOG.md [0.4.6] Upgrade notes missing %q", want)
+	if len(sections) < len(specs)+2 || sections[0].heading != "## [Unreleased]" {
+		var headings []string
+		for _, sec := range sections {
+			headings = append(headings, sec.heading)
 		}
+		t.Fatalf("CHANGELOG.md must start with ## [Unreleased] followed by %d+ releases; got %v", len(specs)+1, headings)
 	}
-	for _, want := range []string{"RT-MODCLUSTER", "PG-EXT", "mariadb@", "FormatDSN"} {
-		if !strings.Contains(v046Body.String(), want) {
-			t.Errorf("CHANGELOG.md [0.4.6] missing expected content %q", want)
-		}
-	}
-
-	upgradeNotes := v045UpgradeNotes.String()
-	for _, want := range []string{"Protocol `32` → `33`", "Protocol `33`", "runtime_unavailable"} {
-		if !strings.Contains(upgradeNotes, want) {
-			t.Errorf("CHANGELOG.md [0.4.5] Upgrade notes missing %q", want)
-		}
+	if strings.TrimSpace(sections[0].body.String()) != "" || len(sections[0].subs) != 0 {
+		t.Errorf("CHANGELOG.md ## [Unreleased] must be empty at release time; got body=%q subs=%d", sections[0].body.String(), len(sections[0].subs))
 	}
 
-	body := v045Body.String()
-	for _, want := range []string{
-		"RT-ANYVER",
-		"RT-ELF",
-		"db-branch-proxysql",
-		"OFFLINE_HARD",
-		"branch history",
-		"restore_dry_run",
-		"GA-AUDIT",
-		"GA-AUTH",
-		"SHA256SUMS",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("CHANGELOG.md [0.4.5] missing expected content %q", want)
+	for i, s := range specs {
+		sec := sections[i+1]
+		if !s.headingRe.MatchString(sec.heading) {
+			t.Fatalf("CHANGELOG.md section[%d] = %q, want [%s] heading", i+1, sec.heading, s.version)
 		}
+		for sub, wants := range s.subWants {
+			var subText string
+			if sb := sec.subs[sub]; sb != nil {
+				subText = sb.String()
+			}
+			assertContainsAll(t, "CHANGELOG.md ["+s.version+"] "+sub, subText, wants, false)
+		}
+		if len(s.securityWants) > 0 {
+			var secText string
+			if sb := sec.subs["### Security"]; sb != nil {
+				secText = sb.String()
+			}
+			assertContainsAll(t, "CHANGELOG.md ["+s.version+"] ### Security", secText, s.securityWants, true)
+		}
+		body := sec.body.String()
+		if s.forbiddenPattern != nil {
+			if m := s.forbiddenPattern.FindString(body); m != "" {
+				t.Errorf("CHANGELOG.md [%s] must not disclose attack detail %q", s.version, m)
+			}
+		}
+		assertContainsAll(t, "CHANGELOG.md ["+s.version+"]", body, s.bodyWants, false)
+		if s.version == "0.4.7" {
+			var fixedText string
+			if fb := sec.subs["### Fixed"]; fb != nil {
+				fixedText = fb.String()
+			}
+			if n := strings.Count(fixedText, "An invalid or expired license"); n != 1 {
+				t.Errorf("CHANGELOG.md [0.4.7] ### Fixed has %d lockout entries, want 1 (deduplicated)", n)
+			}
+			if strings.Contains(body, "db-branch-fsx") {
+				t.Errorf("CHANGELOG.md [0.4.7] must not list db-branch-fsx as discontinued")
+			}
+		}
+	}
+	if !strings.HasPrefix(sections[len(specs)+1].heading, "## [0.4.4] - ") {
+		t.Errorf("CHANGELOG.md [0.4.5] must appear immediately before ## [0.4.4]; got %q", sections[len(specs)+1].heading)
 	}
 }
