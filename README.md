@@ -34,7 +34,7 @@ Test a migration, let an AI agent loose, or give every pull request its own copy
    multipass launch 24.04 --name db-branch-eval --memory 4G --disk 30G --timeout 900 --cloud-init https://raw.githubusercontent.com/db-branch/db-branch/main/scripts/eval-cloud-init.yaml
    ```
 
-   - The history module is turned on, and the paid modules run for 30 days without a key. `--record` records a branch so it can be restored to any point.
+   - The history module is turned on. Without a key, the paid modules `history`, `auth` and `fsx` work for up to five people (the Free plan, no time limit). `--record` records a branch so it can be restored to any point.
    - The pool is a file, so it is slower and not meant for real data. The first admin password is `admin`; the console asks for a new one at the first sign-in.
    - On Apple Silicon (and other arm64 machines) the setup downloads about 800 MB for MySQL, against 80 MB on Intel, because Oracle ships no minimal build for arm64. `--timeout 900` keeps `launch` from giving up on a slow connection.
    - If the setup fails, `/etc/motd` says so, and `sudo tail -n 30 /var/log/cloud-init-output.log` in the VM shows why.
@@ -155,11 +155,15 @@ A base is a ZFS dataset holding a loaded database. A branch is a ZFS clone of a 
 
 - **Core (this repository), Apache-2.0:** branches, bases, unlimited console users (`admin` and email-based admins via Web/API/CLI), runtimes, clustering, CLI, API, web console, MCP, monitoring, notifications, anonymous (no sign-in) branches with limits, scheduled base refresh, backup of cluster state.
 - **Free modules** in the same apt repository: `proxysql` (routing).
-- **Paid modules** (roles/teams/SSO via `auth`, `audit`, `history`, `fsx` storage) are separate, closed-source packages, self-hosted and enabled with a license key (monthly or yearly). See [docs/modules.md](docs/modules.md) for the extension points they use.
+- **Paid modules** (roles/teams/SSO via `auth`, `history`, `fsx` storage, and the `audit` log) are separate, closed-source packages, self-hosted. See [docs/modules.md](docs/modules.md) for the extension points they use.
+  - **Free** (no key): `history`, `auth` and `fsx` for up to 5 people.
+  - **Team** (licence key, monthly or yearly): the same modules for up to 20 people.
+  - **Business** (licence key, yearly, by quote): no limit on people, and adds `audit`.
+  - People are those who signed in to the console or API in the last 30 days; the built-in `admin`, API tokens and database accounts are not counted. Going over the limit never stops anyone who already signs in; only new people are refused. No plan limits the number of nodes.
 
 There is no hosted or cloud version of db-branch.
 
-Team and Business are not on sale yet and have no price. If you are interested, tell us with [this form](https://demo.db-branch.com/go/interest) (which plan, what database, how big, how many nodes). Email to <sales@db-branch.com> works too.
+Prices are on the [plans page](https://db-branch.com/plans/). To buy Team or Business, use [this form](https://demo.db-branch.com/go/interest) or write to <sales@db-branch.com>.
 
 ## Documentation
 
