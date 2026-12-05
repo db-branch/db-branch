@@ -82,7 +82,7 @@
 | 422 | `runtime_unavailable` | カタログにない・このアーキテクチャ向けがない |
 | 422 | `runtime_incompatible` | ランタイムの ELF がホストの glibc / libstdc++ / 共有ライブラリに合わない |
 | 422 | `upgrade_not_allowed` | 許可されないアップグレード経路（ダウングレード、LTS 飛び越し等） |
-| 422 | `invalid_license` / `license_unusable` | ライセンスキーの署名不正、または期限切れ・ノード上限超過 |
+| 422 | `invalid_license` / `license_unusable` | ライセンスキーの署名不正、または期限切れ |
 | 422 | `query_failed` / `restore_failed` | `base sql` のクエリ失敗、またはバックアップ復元の失敗 |
 | 429 | `rate_limited` | ログイン試行や匿名作成等の回数制限超過（`Retry-After` ヘッダ付き） |
 | 429 | `quota_exceeded` | ユーザー別最大ブランチ数 (`branch.max_per_user`) 超過 |
@@ -551,8 +551,9 @@ PUT /v1/bases/prod/refresh
 | `GET` | `/v1/license/renewal` | 200 更新の状態（リーダーのもの。リーダーでないノードはリーダーへ転送する） | `license.read` |
 | `POST` | `/v1/license/renew` | 200 更新の状態（リーダーが今すぐライセンスサービスに問い合わせる。リーダーへ転送） | `license.write` |
 
-- レポート: `license`（顧客・対象モジュール・期限・ノード上限）、`state`（`valid` / `grace` / `expired` / `over_nodes`）、`modules`（対象のうちパッケージがあるもの）、`unavailable`（ないもの）、`enabled`（`PUT` で有効にしたもの）、`all`（全モジュール対象。このときは自動では有効にしない）
-- 署名の検証には、バイナリに組み込んだルート公開鍵を使う。鍵のないビルドでは `501 cannot_verify`。偽物・壊れたキーは `422 invalid_license`、期限切れ・ノード超過は `PUT` で `422 license_unusable`（保存しない）
+- レポート: `license`（顧客・対象モジュール・期限・`max_users`）、`state`（`valid` / `grace` / `expired`。`over_nodes` はもう返さない）、`free`（キーがなく Free のとき真）、`modules`（対象のうちパッケージがあるもの）、`unavailable`（ないもの）、`enabled`（`PUT` で有効にしたもの）、`all`（全モジュール対象。このときは自動では有効にしない）
+- 署名の検証には、バイナリに組み込んだルート公開鍵を使う。鍵のないビルドでは `501 cannot_verify`。偽物・壊れたキーは `422 invalid_license`、期限切れは `PUT` で `422 license_unusable`（保存しない）
+- `GET /v1/license` の `seats`（`{"enabled":true,"used":4,"limit":5,"window_days":30,"over":false}`）は、直近 30 日にコンソールへログインした人の数と、ライセンスが許す人数（`limit` 0 は無制限）。有償モジュールが入っていないと付かない。人数が上限に達していると、新しい利用者の作成と、初めてログインする人のログインは `403 seat_limit` で断る（すでに数えられている人と組み込みの `admin` は断らない）。詳しくは [license-seats.md](license-seats.md)
 - サブスクリプションのキー（`license.billing` / `license.subscription` / `license.renew_url`）の自動更新は [license-renewal.md](license-renewal.md)。`GET /v1/license` には `renewal`（`{"enabled":bool,"last_attempt":"…","last_result":"renewed|not_yet|inactive|error|unknown","message":"…","next_attempt":"…"}`）が付く。`last_result` は、リーダーに届かなかったときや一度も確認していないリーダーの直後は `unknown` / 空。`POST /v1/license/renew` は `409 auto_renew_off`（設定 `license.auto_renew` がオフ）・`409 not_renewable`（キーにサブスクリプションがない）・`409 in_progress`・`429 rate_limited`（30 秒に 1 回まで、`Retry-After` つき）を返す
 - モジュールは `RequiresLicense` を申告でき、`GET /v1/modules` の `requires_license` に出る。コンソールはこれに「Paid」の印を付ける
 - `GET /v1/modules` の `available` は、クラスタ設定 `modules.listed`（既定 `audit,auth,history,proxysql`、カンマ区切りまたは `*` で全件）に一致するモジュールだけを返す。すでにクラスタに記録されているモジュール（有効・削除中・無効）は `items` に常に含まれ、`POST /v1/modules` / `db-branch module install <名前>` は一覧外でも名前指定で有効化できる。既定 4 つ以外のモジュールには `items[].beta: true` および `beta_available` が付き、コンソールは「Beta / ベータ」バッジ、CLI は `(beta)` を表示する

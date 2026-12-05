@@ -76,6 +76,7 @@ info:
     | 422 | `upgrade_not_allowed` | The branch upgrade is not one db-branch does |
     | 422 | `query_failed` | The SQL statement failed |
     | 422 | `invalid_license`, `license_unusable`, `restore_failed` | The key or backup cannot be used |
+    | 403 | `seat_limit` | The license's seats (people who signed in during the last 30 days) are used up: a new person cannot be added or sign in for the first time. Nobody already counted, and never the built-in `admin`, is refused |
     | 429 | `rate_limited`, `quota_exceeded` | Too many attempts (`Retry-After`), or per-user branch quota reached |
     | 501 | `not_implemented`, `cannot_verify` | Not available on this node or build |
     | 502 | `signature_invalid` | Upstream repository PGP/GPG signature verification failed |
@@ -3419,7 +3420,7 @@ paths:
       x-dbb-action: license.read
       x-dbb-token-scopes: [full]
       description: |-
-        Returns whether a key is saved and, if so, its report (customer, modules, expiry, state, modules it enabled) and the renewal status. During the trial (30 days without a key) the report has `trial: true`. The key itself is never returned.
+        Returns whether a key is saved and, if so, its report (customer, modules, expiry, state, modules it enabled) and the renewal status. Without a key the report has `free: true`: every paid module works for up to five people, with no end. `seats` says how many people are counted against what the license allows (present once a paid module is loaded). The key itself is never returned.
 
         **Action:** `license.read`. Needs a console session, the local socket, or a `full` token.
       responses:
@@ -5773,7 +5774,7 @@ components:
         key_id:
           type: string
           description: Trusted signing key ID for a cluster-synced runtime module.
-        requires_license: {type: boolean, description: The module works only under a license key (after the trial).}
+        requires_license: {type: boolean, description: 'The module is a paid module (it works without a key for up to five people, and for more under a license key).'}
         beta: {type: boolean, description: 'True when the module is outside the default listed set (`audit`, `auth`, `history`, `proxysql`). Omitted otherwise.'}
         discontinued: {type: boolean, description: 'True when the module is no longer offered. An existing install keeps working; a new install is refused with `410 module_discontinued`. Omitted otherwise.'}
         nodes:
@@ -5829,7 +5830,8 @@ components:
         modules:
           type: array
           items: {type: string}
-        max_nodes: {type: integer, description: '0: no limit.'}
+        max_nodes: {type: integer, deprecated: true, description: Read and ignored; the number of nodes is not limited.}
+        max_users: {type: integer, description: 'How many people may use the paid modules; 0 is the plan''s default (Free 5, Lite and Team 20, Business no limit).'}
         issued_at: {type: string, format: date-time}
         expires: {type: string, format: date-time}
         grace_days: {type: integer, description: Days after `expires` the modules keep working (and warn).}
@@ -5847,7 +5849,9 @@ components:
         state:
           type: string
           enum: [valid, grace, expired, over_nodes]
-        trial: {type: boolean, description: No key is saved; this is the trial.}
+          description: '`over_nodes` is no longer returned.'
+        free: {type: boolean, description: No key is saved; this is Free (every paid module, five people, no end).}
+        trial: {type: boolean, deprecated: true, description: No longer set; the 30-day trial became Free.}
         all: {type: boolean, description: The key covers every module.}
         modules:
           type: array
@@ -5886,8 +5890,19 @@ components:
         renewal: {$ref: '#/components/schemas/RenewalStatus'}
         error: {type: string, description: Why the saved key cannot be used.}
         report: {$ref: '#/components/schemas/LicenseReport'}
+        seats: {$ref: '#/components/schemas/Seats'}
       required: [configured]
       example: {configured: false}
+    Seats:
+      type: object
+      description: The people who use the paid modules, counted from console sign-ins (not the built-in admin, API tokens or database connections).
+      properties:
+        enabled: {type: boolean}
+        used: {type: integer, description: People who signed in during the last `window_days` days.}
+        limit: {type: integer, description: 'What the license allows; 0 is no limit.'}
+        window_days: {type: integer}
+        over: {type: boolean, description: '`used` is more than `limit`.'}
+      required: [enabled, used, limit, window_days, over]
     LicenseKey:
       type: object
       properties:

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Raft Protocol `36` → `37`** (`touch_seat`): upgrade nodes one at a time, followers first and the leader last, as usual. Until every node is on Protocol `37` the ledger of people who signed in is not written, so the people limit does not take effect (it fails open); nothing else changes while the cluster mixes versions. A node on an older version keeps the ledger as an ordinary setting (`_seats`) and is not harmed by it. See `docs/license-seats.md`.
+
+### Changed
+
+- **Licenses are now priced by people, not by nodes** (2026-12-05). Every plan includes every paid module (`auth`, `audit`, `history`, `fsx`) and any number of nodes; the plans differ in how many people use the paid modules: **Free (no key) 5, Team 20, Business no limit**. A person is someone who signed in to the console during the last 30 days; the built-in `admin`, API tokens (CI and other machine principals) and database connections to branches are not counted. A core without a paid module is unlimited and counts nobody, as before.
+- **Without a key the paid modules work for up to five people, with no end**: the 30-day trial is replaced by Free (`license.Free()`; `GET /v1/license` reports `"free": true`). `license.Trial` and `TrialDays` stay for compatibility.
+- **When the limit is reached, signing in is never stopped for people already counted, or for the built-in `admin`.** Only a new person is refused, with `403 seat_limit` and the reason: creating a user (`POST /v1/users`, the auth module, first SSO sign-in) and the first sign-in of a person who is not counted yet. If the ledger cannot be read, nobody is refused. The console shows a banner and "People n / m" in Modules → License.
+- `GET /v1/license` returns `seats` (`used`, `limit`, `window_days`, `over`; `limit` 0 is no limit). Licenses gain `max_users` (0: the plan's default); old keys keep working without being reissued.
+- **The number of nodes is no longer limited**: `max_nodes` in a key is read and ignored, `State` never returns `over_nodes`, and `license.PlanNodes` is deprecated (always 0). Existing keys are not reissued. Every plan has every feature (`planFeatures` stays, equal for all plans); a `lite` key counts as Team (20 people). `FeatureMasking` and `FeatureDiff` remain opt-in and discontinued.
+
 ## [0.4.7] - 2026-12-05
 
 Security and reliability release hardening base SQL execution and dump loading, isolating module execution privileges by manifest, binding runtime signing keys to their engines, preventing admin lockouts and agent module-sync restart loops, and discontinuing the `anon`, `greenmask`, `greenmask-mysql`, `masking`, and `diff` modules.
