@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"io"
 	"net/http/httptest"
 
@@ -244,5 +245,44 @@ func TestAudit_fail_closed下では監査ログ閲覧CSV出力verifyもAuditSink
 	}
 	if got := strings.Join(sink.actions(), " "); !strings.Contains(got, "ext.audit.read:admin:ext/audit/events:ok") {
 		t.Errorf("normalized ./events should be audited, got %s", got)
+	}
+}
+
+func TestAudit_Fail_closedは監査が使えないライセンスでは業務を止めない(t *testing.T) {
+	// Free, Team, an expired key, or no audit module at all: audit.fail_closed
+	// never refuses a change, and the audit log stays readable.
+	for _, c := range []struct {
+		name  string
+		setup func(f *fixture)
+	}{
+		{"module failed", func(f *fixture) {
+			f.srv.ModuleProblems = func() map[string]string { return map[string]string{"audit": "load failed"} }
+		}},
+		{"sink refuses", func(f *fixture) {
+			f.srv.Ext = ext.Module{AuditSink: &recordingSink{err: errors.New("not licensed")}}
+		}},
+	} {
+		f := newFixture(t)
+		f.srv.TokenAuth = &fakeTokens{}
+		f.srv.ExtHandlers = map[string]ext.Handler{"audit": &moduleAPI{}}
+		f.srv.AuditFailClosed = func() bool { return true }
+		c.setup(f)
+		h := f.srv.Handler(false)
+
+		f.srv.AuditLicensed = func(context.Context) bool { return false }
+		if resp, body := send(t, h, "POST", "/v1/bases/prod/stop", nil, bearer("t-full")); resp.StatusCode == 503 {
+			t.Errorf("%s, not licensed: a change was refused for want of a trail: %v", c.name, body)
+		}
+		for _, path := range []string{"/v1/ext/audit/events", "/v1/ext/audit/events.csv", "/v1/ext/audit/verify"} {
+			if resp, body := send(t, h, "GET", path, nil, bearer("t-full")); resp.StatusCode == 503 {
+				t.Errorf("%s, not licensed: reading %s was refused: %v", c.name, path, body)
+			}
+		}
+
+		// With a Business licence the same state still closes.
+		f.srv.AuditLicensed = func(context.Context) bool { return true }
+		if resp, body := send(t, h, "POST", "/v1/bases/prod/stop", nil, bearer("t-full")); resp.StatusCode != 503 || errCode(body) != "audit_unavailable" {
+			t.Errorf("%s, licensed: want 503 audit_unavailable, got %d %v", c.name, resp.StatusCode, body)
+		}
 	}
 }

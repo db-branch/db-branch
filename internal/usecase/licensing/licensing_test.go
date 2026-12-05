@@ -294,3 +294,35 @@ func TestSeats_保存したキーの人数上限を返し読めなければゆ�
 		t.Errorf("a build that cannot verify keys: %d", n)
 	}
 }
+
+func TestAuditLicensed_監査ログはBusinessの有効なキーのときだけ使える(t *testing.T) {
+	s, root, _, set := setup(t)
+	if s.AuditLicensed(ctx) {
+		t.Error("no key (Free) has no audit log")
+	}
+	key := func(plan string, mods []string, days int, grace int) string {
+		return keyFor(t, root, license.License{ID: "A-" + plan, Modules: mods, Plan: plan, GraceDays: grace, IssuedAt: t0, Expires: t0.AddDate(0, 0, days)})
+	}
+	for _, c := range []struct {
+		name string
+		key  string
+		want bool
+	}{
+		{"team", key(license.Team, []string{"*"}, 365, 0), false},
+		{"lite", key(license.Lite, []string{"*"}, 365, 0), false},
+		{"business", key(license.Business, []string{"*"}, 365, 0), true},
+		{"business without the audit module in the key", key(license.Business, []string{"auth"}, 365, 0), false},
+		{"business, expired", key(license.Business, []string{"*"}, -10, 0), false},
+		{"business, expired but in grace", key(license.Business, []string{"*"}, -10, 30), true},
+		{"garbage", "dbbl1.garbage", false},
+	} {
+		set.put = map[string]string{"license.key": c.key}
+		if got := s.AuditLicensed(ctx); got != c.want {
+			t.Errorf("%s: AuditLicensed = %v, want %v", c.name, got, c.want)
+		}
+	}
+	set.fail = errors.New("raft down")
+	if s.AuditLicensed(ctx) {
+		t.Error("an unreadable store never closes the audit gate")
+	}
+}

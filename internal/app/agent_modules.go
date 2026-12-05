@@ -376,6 +376,7 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if srv.Settings != nil {
 		lic.Modules = mgr
 		srv.Licensing = lic
+		srv.AuditLicensed = lic.AuditLicensed
 		// The people who use the paid modules are counted in the cluster's
 		// ledger and limited by the licence's seats (usecase/seats).
 		if ledger, ok := svc.Store.(domain.SeatStore); ok {

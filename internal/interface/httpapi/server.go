@@ -261,6 +261,11 @@ type Server struct {
 	// refused (503 audit_unavailable) instead of going ahead with the failure
 	// only logged. Optional (false: fail open).
 	AuditFailClosed func() bool
+	// AuditLicensed says whether the licence includes the audit log (Business,
+	// valid). audit.fail_closed only closes when it does: without it nothing
+	// is recorded, so refusing changes for want of a trail would stop the
+	// business for nothing. Optional (nil: licensed).
+	AuditLicensed func(ctx context.Context) bool
 	// Log receives audit events and audit failures. Optional.
 	Log      *slog.Logger
 	inner    internalMux

@@ -201,3 +201,25 @@ func (s *Service) Seats(ctx context.Context) int {
 	}
 	return l.Seats()
 }
+
+// AuditLicensed says whether the audit log is in force: a saved key that
+// verifies, is valid or in grace, has the audit feature (Business) and names
+// the audit module. Without a key (Free), with another plan, an expired key
+// or a store that cannot be read it is false: audit.fail_closed then does not
+// refuse changes, because nothing is being recorded. It asks no package
+// repository, so it is cheap enough for every change.
+func (s *Service) AuditLicensed(ctx context.Context) bool {
+	v, err := s.Settings.Values(ctx, "core")
+	if err != nil {
+		return false
+	}
+	key := strings.TrimSpace(v[KeySetting])
+	if key == "" || s.Root == nil {
+		return false
+	}
+	l, err := license.Verify(s.Root, key)
+	if err != nil {
+		return false
+	}
+	return l.State(s.Clock(), 0).Usable() && l.Has(license.FeatureAudit) && l.Covers("audit")
+}
