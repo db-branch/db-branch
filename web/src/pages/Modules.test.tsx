@@ -67,6 +67,11 @@ describe("ModuleRow の Paid バッジ", () => {
     expect(html).toContain("Paid · licensed");
   });
 
+  it("Free の間は、有償と分かっているモジュールにだけ Paid · free を付ける", () => {
+    const row = (state: ModuleState) => renderToStaticMarkup(<ModuleRow name="m" state={state} licensed={true} trial={false} free={true} licenseAll={true} onEnable={noop} onDisable={noop} />);
+    expect(row(mod({ wanted: true, requires_license: true }))).toContain("Paid · free");
+    expect(row(mod({ wanted: true, requires_license: false }))).not.toContain("paid-badge");
+  });
   it("試用中は、有償と分かっているモジュールにだけ Paid · trial を付ける", () => {
     expect(render(mod({ wanted: true, requires_license: true }), { licensed: true, trial: true, licenseAll: true })).toContain("Paid · trial");
     expect(render(mod({ wanted: true, requires_license: false }), { licensed: true, trial: true, licenseAll: true })).not.toContain("paid-badge");
@@ -109,10 +114,28 @@ describe("visibleModuleNames", () => {
 });
 
 describe("LicenseCard", () => {
-  it("有償モジュールの試用説明文を従来のまま表示する", () => {
+  it("キーがなければ Free として 5 人まで使えると説明する（試用の期限はない）", () => {
     const html = renderToStaticMarkup(<LicenseCard current={{ configured: false }} paid={["audit", "auth", "history"]} onApplied={noop} />);
-    expect(html).toContain("Paid modules (audit, auth, history) work for 30 days without a key, then only with a license key that covers them. Free modules need none.");
-    expect(html).toContain("No license key. The 30-day trial begins when the first paid module is enabled.");
+    expect(html).toContain("Paid modules (audit, auth, history) work without a key for up to 5 people.");
+    expect(html).toContain("No license key. Every paid module works for up to 5 people.");
+    expect(html).not.toContain("30-day");
+  });
+  it("Free の報告と人数 n / 上限 m を出し、超えていれば警告にする", () => {
+    const report = { license: { id: "free", customer: "", modules: ["*"], max_nodes: 0, expires: "9999-12-31T00:00:00Z", grace_days: 0, plan: "free" }, state: "valid" as const, free: true, all: true, modules: [], unavailable: [], enabled: [] };
+    const ok = renderToStaticMarkup(<LicenseCard current={{ configured: false, report, seats: { enabled: true, used: 3, limit: 5, window_days: 30, over: false } }} paid={[]} onApplied={noop} />);
+    expect(ok).toContain("Every paid module works without a key for up to 5 people.");
+    expect(ok).toContain("People 3 / 5");
+    expect(ok).not.toContain('class="warn" title');
+    const over = renderToStaticMarkup(<LicenseCard current={{ configured: false, report, seats: { enabled: true, used: 7, limit: 5, window_days: 30, over: true } }} paid={[]} onApplied={noop} />);
+    expect(over).toContain("People 7 / 5");
+    expect(over).toContain('class="warn"');
+  });
+  it("上限のないキーでは unlimited と出す", () => {
+    const report = { license: { id: "L", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2027-12-01T00:00:00Z", grace_days: 14, plan: "business" }, state: "valid" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const html = renderToStaticMarkup(<LicenseCard current={{ configured: true, report, seats: { enabled: true, used: 42, limit: 0, window_days: 30, over: false } }} paid={[]} onApplied={noop} />);
+    expect(html).toContain("People 42 / unlimited");
+    expect(html).toContain("Business · unlimited people");
+    expect(html).not.toMatch(/up to \d+ nodes/);
   });
 });
 

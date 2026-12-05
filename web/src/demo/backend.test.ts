@@ -122,10 +122,11 @@ describe("seed", () => {
     b.signIn("developer");
     expect(branches().map((x) => x.name)).toEqual(["alex-checkout-fix", "alex-orders-report"]);
   });
-  it("has the licence in trial and five enabled modules", () => {
+  it("has the licence on Free (four of five people) and the modules enabled", () => {
     const lic = get("/v1/license");
     expect(lic.configured).toBe(false);
-    expect(lic.report.trial).toBe(true);
+    expect(lic.report.free).toBe(true);
+    expect(lic.seats).toMatchObject({ used: 4, limit: 5, over: false });
     expect(get("/v1/modules").items.filter((m: any) => m.wanted).map((m: any) => m.name)).toEqual(["audit", "auth", "history", "proxysql"]);
   });
   it("only ever shows the fake host and password", () => {

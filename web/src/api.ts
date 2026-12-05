@@ -394,10 +394,13 @@ export type Setting = {
 };
 export type SettingScope = { scope: string; title: string; settings: Setting[] };
 import type { Renewal } from "./lib/license";
+import type { Seats } from "./lib/seats";
 export type LicenseReport = {
-  license: { id: string; customer: string; modules: string[]; max_nodes: number; expires: string; grace_days: number; plan?: string; billing?: "monthly" | "yearly"; subscription?: string; renew_url?: string };
+  license: { id: string; customer: string; modules: string[]; max_nodes: number; max_users?: number; expires: string; grace_days: number; plan?: string; billing?: "monthly" | "yearly"; subscription?: string; renew_url?: string };
   state: "valid" | "grace" | "expired" | "over_nodes";
-  // trial: no key is saved; the cluster is on (or past) its 30-day trial.
+  // free: no key is saved; every paid module works for up to five people, with no end.
+  free?: boolean;
+  // trial: no longer sent (the 30-day trial became Free).
   trial?: boolean;
   all: boolean;
   modules: string[];
@@ -596,7 +599,7 @@ export const api = {
   settings: () => call<{ items: SettingScope[] }>("GET", "/v1/settings").then((r) => r.items),
   putSettings: (scope: string, values: Record<string, string>, clear: string[] = []) =>
     call<SettingScope>("PUT", `/v1/settings/${scope}`, clear.length > 0 ? { values, clear } : { values }),
-  license: () => call<{ configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal }>("GET", "/v1/license"),
+  license: () => call<{ configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal; seats?: Seats }>("GET", "/v1/license"),
   checkLicenseNow: () => call<Renewal>("POST", "/v1/license/renew"),
   verifyLicense: (key: string) => call<LicenseReport>("POST", "/v1/license/verify", { key }),
   applyLicense: (key: string) => call<LicenseReport>("PUT", "/v1/license", { key }),
