@@ -14,6 +14,7 @@ type fakeLicensing struct {
 	applied string
 	stored  string
 	trial   bool
+	free    bool
 }
 
 func (f *fakeLicensing) Verify(_ context.Context, key string) (licensing.Report, error) {
@@ -42,6 +43,9 @@ func (f *fakeLicensing) Apply(ctx context.Context, key string) (licensing.Report
 
 func (f *fakeLicensing) Current(ctx context.Context) (licensing.Report, bool, error) {
 	if f.stored == "" {
+		if f.free {
+			return licensing.Report{License: license.Free(), State: license.Valid, Free: true, All: true}, false, nil
+		}
 		if f.trial {
 			return licensing.Report{License: license.License{ID: "trial"}, State: license.Valid, Trial: true, All: true}, false, nil
 		}

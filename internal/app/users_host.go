@@ -60,6 +60,8 @@ func mapUserErr(err error) error {
 		return fmt.Errorf("%w: %v", ext.ErrConflict, err)
 	case errors.Is(err, domain.ErrClusterUpgrading):
 		return fmt.Errorf("%w: %v", ext.ErrClusterUpgrading, err)
+	case errors.Is(err, domain.ErrSeatLimit):
+		return fmt.Errorf("%w: %v", ext.ErrForbidden, err)
 	case errors.Is(err, domain.ErrInvalidName):
 		return fmt.Errorf("%w: %v", ext.ErrInvalid, err)
 	default:

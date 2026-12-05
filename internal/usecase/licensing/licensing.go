@@ -54,7 +54,11 @@ type Service struct {
 type Report struct {
 	License license.License `json:"license"`
 	State   license.State   `json:"state"`
-	// Trial: no key is saved; this is the trial (license.Trial).
+	// Free: no key is saved; this is Free (license.Free): every paid module,
+	// five people, no end.
+	Free bool `json:"free,omitempty"`
+	// Trial is no longer set (the 30-day trial became Free); kept so a client
+	// that reads it still parses the report.
 	Trial bool `json:"trial,omitempty"`
 	// All: the key covers every module ("*").
 	All bool `json:"all"`
@@ -79,7 +83,7 @@ func (s *Service) Verify(ctx context.Context, key string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	r := Report{License: l, State: l.State(s.Clock(), s.Nodes()), Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}
+	r := Report{License: l, State: l.State(s.Clock(), 0), Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}
 	// Offline (an air-gapped node cannot ask the package repositories): the
 	// key is still valid, so report its modules as not offered rather than
 	// failing the check.
@@ -109,17 +113,16 @@ func (s *Service) Verify(ctx context.Context, key string) (Report, error) {
 // enables no module (Apply does that for a key an admin pastes) and does
 // not ask the package repositories, so a renewal needs neither.
 func (s *Service) Save(ctx context.Context, key string) (license.License, error) {
-	return s.save(ctx, key, false)
+	return s.save(ctx, key)
 }
 
-// SaveRenewed is Save for a key the licence service sent: one that allows
-// fewer nodes than the cluster has is saved too (it then reads over_nodes
-// and the usual node-limit warnings apply); only an expired one is refused.
+// SaveRenewed is Save for a key the licence service sent; only an expired one
+// is refused.
 func (s *Service) SaveRenewed(ctx context.Context, key string) (license.License, error) {
-	return s.save(ctx, key, true)
+	return s.save(ctx, key)
 }
 
-func (s *Service) save(ctx context.Context, key string, allowOver bool) (license.License, error) {
+func (s *Service) save(ctx context.Context, key string) (license.License, error) {
 	if s.Root == nil {
 		return license.License{}, ErrNoRoot
 	}
@@ -128,8 +131,7 @@ func (s *Service) save(ctx context.Context, key string, allowOver bool) (license
 	if err != nil {
 		return l, err
 	}
-	st := l.State(s.Clock(), s.Nodes())
-	if !st.Usable() && !(allowOver && st == license.OverNodes && l.State(s.Clock(), 0).Usable()) {
+	if st := l.State(s.Clock(), 0); !st.Usable() {
 		return l, fmt.Errorf("%w: it is %s", ErrUnusable, st)
 	}
 	return l, s.Settings.Put(ctx, "core", map[string]string{KeySetting: key})
@@ -169,7 +171,7 @@ func (s *Service) Apply(ctx context.Context, key string) (Report, error) {
 }
 
 // Current checks the saved key; false when no key is saved. Without a key
-// the report is the trial's, once it began.
+// the report is Free: every paid module for five people, with no end.
 func (s *Service) Current(ctx context.Context) (Report, bool, error) {
 	v, err := s.Settings.Values(ctx, "core")
 	if err != nil {
@@ -180,20 +182,35 @@ func (s *Service) Current(ctx context.Context) (Report, bool, error) {
 		r, err := s.Verify(ctx, key)
 		return r, true, err
 	}
-	if s.Trial == nil {
-		return Report{}, false, nil
+	l := license.Free()
+	return Report{License: l, State: l.State(s.Clock(), 0), Free: true, All: true, Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}, false, nil
+}
+
+// Seats is how many people the cluster's licence allows to use the paid
+// modules (0: no limit): the saved key's, or Free's without a key or with a
+// key that does not verify. It asks no package repository, so it is cheap
+// enough for a sign-in. When the settings cannot be read it is 0: a failing
+// store never locks anyone out.
+func (s *Service) Seats(ctx context.Context) int {
+	v, err := s.Settings.Values(ctx, "core")
+	if err != nil {
+		return 0
 	}
-	start, err := s.Trial.TrialStarted(ctx)
-	if err != nil || start.IsZero() {
-		return Report{}, false, err
+	key := strings.TrimSpace(v[KeySetting])
+	if key == "" || s.Root == nil {
+		return license.FreeUsers
 	}
-	l := license.Trial(start)
-	return Report{License: l, State: l.State(s.Clock(), s.Nodes()), Trial: true, All: true, Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}, false, nil
+	l, err := license.Verify(s.Root, key)
+	if err != nil {
+		return license.FreeUsers
+	}
+	return l.Seats()
 }
 
 // StartTrial returns when the cluster's trial began, beginning it now if
-// it has not: the agent calls it once a paid module is loaded. The trial
-// begins once per cluster, with or without a key.
+// it has not: the agent calls it once a paid module is loaded. It is kept for
+// modules that still read the trial; without a key, current modules and core
+// use Free and never look at it.
 func (s *Service) StartTrial(ctx context.Context) (time.Time, error) {
 	if s.Trial == nil {
 		return time.Time{}, nil

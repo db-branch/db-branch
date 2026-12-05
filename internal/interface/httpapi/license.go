@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
+	"github.com/db-branch/db-branch/internal/usecase/seats"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +21,18 @@ type Licensing interface {
 	Apply(ctx context.Context, key string) (licensing.Report, error)
 	// Current checks the saved key (false when none is saved).
 	Current(ctx context.Context) (licensing.Report, bool, error)
+}
+
+// Seats counts the people who use the paid modules and refuses a new one
+// past the licence's limit (see usecase/seats). Optional: without it nobody
+// is counted.
+type Seats interface {
+	// AdmitLogin refuses id only when it is a new person and the seats are
+	// used up; the built-in admin and anyone already counted always pass.
+	AdmitLogin(ctx context.Context, id string) error
+	// RecordLogin notes that id signed in.
+	RecordLogin(ctx context.Context, id string) error
+	Usage(ctx context.Context) (seats.Usage, error)
 }
 
 // Renewal is the automatic renewal of the saved key. Only the cluster's
@@ -116,8 +129,15 @@ func (s *Server) currentLicense(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case configured && err != nil:
 		out["error"] = err.Error()
-	case configured || rep.Trial:
+	case configured || rep.Trial || rep.Free:
 		out["report"] = rep
+	}
+	if s.Seats != nil {
+		// A ledger that cannot be read leaves the figure out; it never fails
+		// the licence card.
+		if u, err := s.Seats.Usage(r.Context()); err == nil && u.Enabled {
+			out["seats"] = u
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

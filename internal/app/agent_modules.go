@@ -36,6 +36,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/auth"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 	"github.com/db-branch/db-branch/internal/usecase/licensing"
+	"github.com/db-branch/db-branch/internal/usecase/seats"
 	"github.com/db-branch/db-branch/internal/usecase/module"
 	"github.com/db-branch/db-branch/internal/usecase/moduledata"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
@@ -379,6 +380,18 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if srv.Settings != nil {
 		lic.Modules = mgr
 		srv.Licensing = lic
+		// The people who use the paid modules are counted in the cluster's
+		// ledger and limited by the licence's seats (usecase/seats).
+		if ledger, ok := svc.Store.(domain.SeatStore); ok {
+			seatSvc := &seats.Service{
+				Store: ledger, Clock: time.Now, Limit: lic.Seats,
+				Paid: func(context.Context) bool { return len(srv.PaidModules) > 0 },
+			}
+			srv.Seats = seatSvc
+			if srv.Auth != nil {
+				srv.Auth.AdmitNewUser = seatSvc.AdmitNewUser
+			}
+		}
 		// Renewing a subscription's key is the leader's job.
 		renewer := &licensing.Renewer{Service: lic, Client: &licenseclient.Client{Version: version}, Leader: leading, Log: log, Notify: notifyFn}
 		// The cluster's anonymous id travels with the renewal request.

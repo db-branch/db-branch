@@ -2,6 +2,8 @@ package domain
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 )
 
@@ -65,3 +67,19 @@ func ActiveSeats(seats map[string]time.Time, now time.Time, days int) []string {
 	}
 	return out
 }
+
+// SeatLimitError says a new person would exceed the licence's seats. It is
+// refused only for a new person: nobody who signed in during the window is
+// ever turned away.
+type SeatLimitError struct{ Used, Limit int }
+
+func (e *SeatLimitError) Error() string {
+	return fmt.Sprintf("seat limit reached: %d of %d people have signed in during the last %d days; "+
+		"a licence with more seats (Business: no limit) adds people, or wait until someone drops out of the %d-day window", e.Used, e.Limit, SeatDays, SeatDays)
+}
+
+// ErrSeatLimit matches a *SeatLimitError (errors.Is).
+var ErrSeatLimit = errors.New("seat limit reached")
+
+// Is lets errors.Is(err, ErrSeatLimit) match.
+func (e *SeatLimitError) Is(target error) bool { return target == ErrSeatLimit }

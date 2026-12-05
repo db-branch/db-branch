@@ -245,6 +245,8 @@ type Server struct {
 	Backups Backups
 	// Licensing verifies and applies licence keys. Optional.
 	Licensing Licensing
+	// Seats counts the people who use the paid modules. Optional.
+	Seats Seats
 	// Renewal fetches the renewed key of a subscription. Optional.
 	Renewal Renewal
 	// PaidModules names the loaded modules that need a licence key.
@@ -702,6 +704,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "feature_not_supported", err.Error())
 	case errors.Is(err, dbbranch.ErrOtherNode):
 		writeError(w, http.StatusConflict, "other_node", err.Error())
+	case errors.Is(err, domain.ErrSeatLimit):
+		writeError(w, http.StatusForbidden, "seat_limit", err.Error())
 	case errors.Is(err, domain.ErrNoCapacity):
 		writeError(w, http.StatusServiceUnavailable, "no_capacity", err.Error())
 	case errors.Is(err, domain.ErrNoSpace):

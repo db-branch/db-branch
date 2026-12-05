@@ -418,9 +418,6 @@ func (r *Renewer) renewOnce(ctx context.Context, cur license.License, key string
 		return ResultError, "saving the renewed key: " + err.Error(), 0
 	}
 	msg = "valid until " + nl.Expires.Format(time.DateOnly)
-	if n := r.Service.Nodes(); nl.MaxNodes > 0 && n > nl.MaxNodes {
-		msg += fmt.Sprintf("; the new key allows %d nodes but the cluster has %d", nl.MaxNodes, n)
-	}
 	return ResultRenewed, msg, 0
 }
 
@@ -475,7 +472,7 @@ func (r *Renewer) tell(ctx context.Context, cur license.License, result, msg str
 		r.Notify(ctx, "license.renewal_inactive", "warning", subject,
 			fmt.Sprintf("The subscription of licence %s is not active (%s). The paid modules stop working after %s unless it is renewed.", cur.ID, msg, cur.Expires.AddDate(0, 0, cur.GraceDays).Format(time.DateOnly)))
 	}
-	if cur.State(r.now(), r.Service.Nodes()) == license.Grace && once("license.grace") {
+	if cur.State(r.now(), 0) == license.Grace && once("license.grace") {
 		r.Notify(ctx, "license.grace", "error", subject,
 			fmt.Sprintf("Licence %s expired on %s and is in its grace period until %s, and automatic renewal is failing (%s). Paste a new key in Settings, Modules, License.",
 				cur.ID, cur.Expires.Format(time.DateOnly), cur.Expires.AddDate(0, 0, cur.GraceDays).Format(time.DateOnly), msg))
