@@ -34,6 +34,14 @@ func (f *fakeStore) TouchSeat(_ context.Context, id string, at time.Time) error 
 	return nil
 }
 
+func (f *fakeStore) ReleaseSeat(_ context.Context, id string) error {
+	if f.touchErr != nil {
+		return f.touchErr
+	}
+	delete(f.seats, id)
+	return nil
+}
+
 func (f *fakeStore) Seats(context.Context) (map[string]time.Time, error) {
 	if f.readErr != nil {
 		return nil, f.readErr
@@ -209,5 +217,41 @@ func TestAdmitNewUser_すでに数えられた人のアカウントは上限で�
 	}
 	if err := r.AdmitNewUser(ctx, "other@x.io"); !errors.Is(err, domain.ErrSeatLimit) {
 		t.Errorf("a new person at the limit: %v", err)
+	}
+}
+
+func TestRelease_消した人の席を台帳から外し人数が実際に戻る(t *testing.T) {
+	r := newRig(2, "user:a@x.io", "user:b@x.io")
+	if u, _ := r.Usage(ctx); u.Used != 2 {
+		t.Fatalf("Usage = %+v", u)
+	}
+	if err := r.AdmitNewUser(ctx, "new@x.io"); !errors.Is(err, domain.ErrSeatLimit) {
+		t.Fatalf("full: %v", err)
+	}
+	if err := r.Release(ctx, "user:a@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.Usage(ctx); u.Used != 1 || u.Over {
+		t.Errorf("after the release: %+v", u)
+	}
+	if err := r.AdmitNewUser(ctx, "new@x.io"); err != nil {
+		t.Errorf("room again: %v", err)
+	}
+	// Nobody else is touched; the built-in admin and an empty id are no-ops.
+	if err := r.Release(ctx, domain.AdminUserID); err != nil || r.Release(ctx, "") != nil {
+		t.Error("admin and empty are not counted")
+	}
+	if u, _ := r.Usage(ctx); u.Used != 1 {
+		t.Errorf("Usage = %+v", u)
+	}
+	// Without a paid module nothing is kept, so nothing is released; a failing store is reported.
+	r.paid = false
+	if err := r.Release(ctx, "user:b@x.io"); err != nil || len(r.store.seats) != 1 {
+		t.Errorf("no paid module: %v %v", err, r.store.seats)
+	}
+	r.paid = true
+	r.store.touchErr = errors.New("raft down")
+	if err := r.Release(ctx, "user:b@x.io"); err == nil {
+		t.Error("a failing store is reported")
 	}
 }

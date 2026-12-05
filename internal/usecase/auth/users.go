@@ -285,12 +285,23 @@ func (s *Service) UpdateUser(ctx context.Context, idOrEmail string, in UpdateUse
 	if err := s.Users.PutUser(ctx, u); err != nil {
 		return domain.User{}, err
 	}
-	if in.Disabled != nil && *in.Disabled && s.RevokeTokens != nil {
-		if err := s.RevokeTokens(ctx, u.ID); err != nil {
-			return domain.User{}, err
+	if in.Disabled != nil && *in.Disabled {
+		s.releaseSeat(ctx, u.ID)
+		if s.RevokeTokens != nil {
+			if err := s.RevokeTokens(ctx, u.ID); err != nil {
+				return domain.User{}, err
+			}
 		}
 	}
 	return u, nil
+}
+
+// releaseSeat gives the person's seat back; a failure is not the caller's
+// problem (the seat then expires with the 30 days).
+func (s *Service) releaseSeat(ctx context.Context, id string) {
+	if s.ReleaseSeat != nil {
+		_ = s.ReleaseSeat(ctx, id)
+	}
 }
 
 // DeleteUser removes a user (preserving at least one active password user).
@@ -302,6 +313,7 @@ func (s *Service) DeleteUser(ctx context.Context, idOrEmail string) error {
 	if err := s.Users.DeleteUser(ctx, id); err != nil {
 		return err
 	}
+	s.releaseSeat(ctx, id)
 	if s.RevokeTokens != nil {
 		return s.RevokeTokens(ctx, id)
 	}

@@ -368,7 +368,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	if cl != nil {
 		onStarted = cl.beatNow
 	}
-	starter := startModules(runCtx, a, cfg, node, mods, srv.BranchHost(), srv.ModuleAPI, newUserHost(srv.Auth, tokens, log), reg, problems, onStarted, log)
+	starter := startModules(runCtx, a, cfg, node, mods, srv.BranchHost(), srv.ModuleAPI, newUserHost(srv.Auth, tokens, log), seatReleaser(srv, log), reg, problems, onStarted, log)
 	go starter.retryLoop(runCtx)
 	srv.Modules = reg.list()
 	srv.RuntimeModules = rtModuleList

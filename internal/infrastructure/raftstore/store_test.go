@@ -1371,3 +1371,25 @@ func TestStore_席の台帳はログインの日を記録しすべての節が�
 		t.Errorf("an older member: %v", err)
 	}
 }
+
+func TestStore_席の台帳から人を外すと他の人は残る(t *testing.T) {
+	l := newCluster(t, 1).leader(t)
+	day := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	_ = l.TouchSeat(ctx, "alice", day)
+	_ = l.TouchSeat(ctx, "bob", day)
+	if err := l.ReleaseSeat(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReleaseSeat(ctx, "alice"); err != nil {
+		t.Fatalf("twice: %v", err)
+	}
+	seats, _ := l.Seats(ctx)
+	if _, ok := seats["alice"]; ok || len(seats) != 1 {
+		t.Errorf("seats = %v", seats)
+	}
+	// The person signs in again: counted again.
+	_ = l.TouchSeat(ctx, "alice", day)
+	if seats, _ := l.Seats(ctx); len(seats) != 2 {
+		t.Errorf("seats = %v", seats)
+	}
+}

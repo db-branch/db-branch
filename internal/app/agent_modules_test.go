@@ -578,8 +578,9 @@ func TestModuleStore_authモジュールがuser削除時に個人トークンを
 		t.Fatal(err)
 	}
 
-	authStore := moduleStoreFor("auth", st, toks, discardLog())
-	auditStore := moduleStoreFor("audit", st, toks, discardLog())
+	var released []string
+	authStore := moduleStoreFor("auth", st, toks, discardLog(), func(_ context.Context, id string) { released = append(released, id) })
+	auditStore := moduleStoreFor("audit", st, toks, discardLog(), func(_ context.Context, id string) { released = append(released, id) })
 	_ = authStore.Put(ctx, "user/alice@example.com", []byte("{}"))
 	_ = authStore.Put(ctx, "team/devs", []byte("{}"))
 	_ = auditStore.Put(ctx, "user/bob@example.com", []byte("{}"))
@@ -598,6 +599,9 @@ func TestModuleStore_authモジュールがuser削除時に個人トークンを
 	// Deleting user/alice@example.com from auth revokes only Alice's personal tokens.
 	if err := authStore.Delete(ctx, "user/alice@example.com"); err != nil {
 		t.Fatal(err)
+	}
+	if len(released) != 1 || released[0] != "user:alice@example.com" {
+		t.Errorf("deleting an auth user releases their seat, and only theirs: %v", released)
 	}
 	aliceToks, _ := toks.ListOwned(ctx, alice.ID)
 	bobToks, _ := toks.ListOwned(ctx, bob.ID)

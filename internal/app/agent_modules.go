@@ -387,6 +387,7 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			srv.Seats = seatSvc
 			if srv.Auth != nil {
 				srv.Auth.AdmitNewUser = seatSvc.AdmitNewUser
+				srv.Auth.ReleaseSeat = seatSvc.Release
 			}
 		}
 		// Renewing a subscription's key is the leader's job.
@@ -1029,7 +1030,7 @@ func wireModuleHooks(svc *dbbranch.Service, m ext.Module) {
 
 // startModules gives each module its host: node-local directory and its
 // cluster-wide store (unavailable before `db-branch init`).
-func startModules(ctx context.Context, a *App, cfg config.Config, node string, mods []*plugin.Loaded, branches ext.BranchHost, api func(module string) ext.ModuleAPI, users ext.UserStore, reg *moduleRegistry, problems *moduleProblems, onStarted func(), log *slog.Logger) *moduleStarter {
+func startModules(ctx context.Context, a *App, cfg config.Config, node string, mods []*plugin.Loaded, branches ext.BranchHost, api func(module string) ext.ModuleAPI, users ext.UserStore, release func(context.Context, string), reg *moduleRegistry, problems *moduleProblems, onStarted func(), log *slog.Logger) *moduleStarter {
 	var data domain.ModuleDataStore
 	var tokens *token.Service
 	if svc, err := a.Branches(); err == nil {
@@ -1044,7 +1045,7 @@ func startModules(ctx context.Context, a *App, cfg config.Config, node string, m
 			return ext.Host{
 				Node:     node,
 				DataDir:  filepath.Join(cfg.DataDir, "modules", name),
-				Store:    moduleStoreFor(name, data, tokens, log),
+				Store:    moduleStoreFor(name, data, tokens, log, release),
 				Branches: branches,
 				API:      api(name),
 				Users:    users,
@@ -1060,12 +1061,12 @@ func startModules(ctx context.Context, a *App, cfg config.Config, node string, m
 	return starter
 }
 
-func moduleStoreFor(name string, data domain.ModuleDataStore, tokens *token.Service, log *slog.Logger) ext.Store {
+func moduleStoreFor(name string, data domain.ModuleDataStore, tokens *token.Service, log *slog.Logger, release func(context.Context, string)) ext.Store {
 	st := moduledata.For(data, name)
 	if name != "auth" || tokens == nil {
 		return st
 	}
-	return authUserDeleteStore{Store: st, tokens: tokens, log: log}
+	return authUserDeleteStore{Store: st, tokens: tokens, log: log, release: release}
 }
 
 // authUserDeleteStore revokes a deleted auth-module user's personal tokens as
@@ -1074,6 +1075,8 @@ type authUserDeleteStore struct {
 	ext.Store
 	tokens *token.Service
 	log    *slog.Logger
+	// release gives the deleted user's seat back (nil: nothing to do).
+	release func(context.Context, string)
 }
 
 func (s authUserDeleteStore) Delete(ctx context.Context, key string) error {
@@ -1088,6 +1091,9 @@ func (s authUserDeleteStore) revokeIfUser(ctx context.Context, key string) {
 	if email, ok := strings.CutPrefix(key, "user/"); ok {
 		email = strings.ToLower(strings.TrimSpace(email))
 		if email != "" {
+			if s.release != nil {
+				s.release(ctx, "user:"+email)
+			}
 			if err := s.tokens.RevokeByOwner(ctx, "user:"+email); err != nil && s.log != nil {
 				s.log.Warn("revoking personal tokens for deleted user", "owner", "user:"+email, "err", err)
 			}
@@ -1259,4 +1265,18 @@ func prepareModuleDir(root, name string, cred *syscall.Credential) error {
 		uid, gid = int(cred.Uid), int(cred.Gid)
 	}
 	return fsutil.EnsureModuleDir(root, name, uid, gid)
+}
+
+// seatReleaser gives a deleted module user's seat back to the ledger. srv.Seats
+// is wired after the modules start, so it is looked up when a user is deleted.
+func seatReleaser(srv *httpapi.Server, log *slog.Logger) func(context.Context, string) {
+	return func(ctx context.Context, id string) {
+		if r, ok := srv.Seats.(interface {
+			Release(context.Context, string) error
+		}); ok {
+			if err := r.Release(ctx, id); err != nil && log != nil {
+				log.Warn("could not give the seat back to the ledger", "user", id, "err", err)
+			}
+		}
+	}
 }

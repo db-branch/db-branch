@@ -728,6 +728,24 @@ func (s *Store) TouchSeat(ctx context.Context, id string, at time.Time) error {
 	return s.Apply(ctx, TouchSeat(id, domain.SeatDay(at)))
 }
 
+// ReleaseSeat removes id from the ledger. It rewrites the scope without id
+// (put_settings replaces a scope), which needs no new command and so no new
+// Protocol. A sign-in recorded at the same moment may be lost, and that person
+// is then counted again at their next sign-in.
+func (s *Store) ReleaseSeat(ctx context.Context, id string) error {
+	cur := s.fsm.State().Settings[domain.SeatScope]
+	if _, ok := cur[id]; !ok {
+		return nil
+	}
+	rest := make(map[string]string, len(cur))
+	for k, v := range cur {
+		if k != id {
+			rest[k] = v
+		}
+	}
+	return s.Apply(ctx, PutSettings(domain.SeatScope, rest))
+}
+
 // Seats is every person's last sign-in day.
 func (s *Store) Seats(context.Context) (map[string]time.Time, error) {
 	return domain.SeatsIn(s.fsm.State().Settings[domain.SeatScope]), nil

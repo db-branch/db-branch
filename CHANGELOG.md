@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **A person who is deleted or disabled no longer counts against the licence.** The seat ledger kept everyone who had signed in during the last 30 days, so a deleted test user went on using a seat (a cluster with three accounts showed `used 6 / limit 5`, `over`). Deleting a console user, disabling one, and deleting an `auth` module user now remove the person from the ledger at once; a person who signs in again is counted again. No Raft change (the ledger scope is rewritten with `put_settings`; Protocol stays `37`). A sign-in recorded at the very moment of a release can be lost, and that person is then counted again at their next sign-in. People who were deleted before this fix leave the count when their 30 days are over.
+
 ## [0.4.8] - 2026-12-05
 
 Licenses are priced by people instead of nodes: Free (no key) 5 people, Team 20, Business no limit; the 30-day trial is replaced by Free; the audit log is Business only.

@@ -713,3 +713,25 @@ func TestSeats_席の台帳はログインの日を記録する(t *testing.T) {
 		t.Error("broken: want error")
 	}
 }
+
+func TestStore_席の台帳から人を外す(t *testing.T) {
+	s, path := newStore(t)
+	day := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	_ = s.TouchSeat(ctx, "alice", day)
+	_ = s.TouchSeat(ctx, "bob", day)
+	if err := s.ReleaseSeat(ctx, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReleaseSeat(ctx, "nobody"); err != nil {
+		t.Fatalf("an unknown person is a no-op: %v", err)
+	}
+	seats, _ := (&filestore.Store{Path: path}).Seats(ctx)
+	if _, ok := seats["alice"]; ok || len(seats) != 1 {
+		t.Errorf("seats = %v", seats)
+	}
+	broken := filepath.Join(t.TempDir(), "x.json")
+	_ = os.WriteFile(broken, []byte("{"), 0o600)
+	if err := (&filestore.Store{Path: broken}).ReleaseSeat(ctx, "alice"); err == nil {
+		t.Error("broken: want error")
+	}
+}

@@ -36,6 +36,9 @@ type SeatStore interface {
 	TouchSeat(ctx context.Context, id string, at time.Time) error
 	// Seats is every person's last sign-in day (midnight UTC).
 	Seats(ctx context.Context) (map[string]time.Time, error)
+	// ReleaseSeat removes id from the ledger (a person who is deleted or
+	// disabled no longer counts). Unknown ids are not an error.
+	ReleaseSeat(ctx context.Context, id string) error
 }
 
 // SeatDay is the ledger's day of t.

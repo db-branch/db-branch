@@ -172,6 +172,10 @@ type Service struct {
 	Revocations Revocations
 	// AdmitNewUser is asked before an account is created; an error (the
 	// licence's seats are used up) refuses it. Optional.
+	// ReleaseSeat is called after a user is deleted or disabled, so the person
+	// no longer counts against the licence. Its error is only logged by the
+	// caller's wiring: the change has happened.
+	ReleaseSeat func(ctx context.Context, id string) error
 	AdmitNewUser func(ctx context.Context, email string) error
 
 	mu            sync.Mutex
