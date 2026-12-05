@@ -31,7 +31,6 @@ export function TxTableView({
   const tables = tablesOf(items);
   return (
     <div className="tx-table">
-      {items.length > 0 && <p className="muted small">{t("Recorded transactions of this Branch, newest first.")}</p>}
       {items.length > 0 && (
       <div className="tx-filter">
         <input type="search" value={filter.text} placeholder={t("Search statements")} aria-label={t("Search statements")} onChange={(e) => onFilter({ ...filter, text: e.target.value })} />

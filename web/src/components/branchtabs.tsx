@@ -80,7 +80,7 @@ export function BranchTabs({ branch, tabs, bare }: { branch: string; tabs: Branc
           ))}
         </div>
       )}
-      {!single && active?.hint && <p className="muted small tab-hint">{t(active.hint)}</p>}
+      {active?.hint && <p className="muted small tab-hint">{t(active.hint)}</p>}
       {tabs.map((x) => (
         <div
           key={x.id}

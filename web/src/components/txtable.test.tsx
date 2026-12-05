@@ -54,9 +54,8 @@ describe("TxTableView", () => {
   it("says so when nothing is recorded yet", () => {
     expect(view([])).toContain("No transactions recorded yet.");
   });
-  it("starts with what the list is and what can be done from it", () => {
-    const h = view([mk(1, "INSERT one")]);
-    expect(h).toContain("Recorded transactions of this Branch, newest first.");
+  it("does not describe itself: the Transactions tab says what the list is", () => {
+    expect(view([mk(1, "INSERT one")])).not.toContain("newest first");
   });
   describe("restoring from a row", () => {
     const items = [mk(3, "C"), mk(2, "B"), mk(1, "A")];
@@ -91,6 +90,5 @@ describe("TxTableView", () => {
     const h = view([], { restore: { busy: false, onRestore: noop } });
     expect(h).toContain("No transactions recorded yet. Once changes to this Branch are recorded, they are listed here and you can go back to any point.");
     expect(h).not.toContain('type="search"');
-    expect(h).not.toContain("Recorded transactions of this Branch, newest first.");
   });
 });

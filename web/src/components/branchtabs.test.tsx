@@ -37,6 +37,9 @@ describe("BranchTabs", () => {
     const h = view([{ ...tabs[0], hint: "Run queries against this Branch." }, tabs[1]]);
     expect(h).toContain("Run queries against this Branch.");
   });
+  it("says what a lone section is for as well", () => {
+    expect(view([{ ...tabs[0], hint: "Run queries against this Branch." }])).toContain("Run queries against this Branch.");
+  });
   it("has no tabs when there is only one section: just the section with its heading", () => {
     const h = view([tabs[1]]);
     expect(h).not.toContain("tablist");

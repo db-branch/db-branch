@@ -28,6 +28,7 @@ describe("TimeRestore", () => {
     expect(h).toContain("Restore to a point in time");
     expect(h).toContain("Choose a time within the recorded range to return to the state at that moment.");
     expect(h).toContain("The current state is not saved");
+    expect(h).toContain("(in the Checkpoints tab)");
   });
   it("labels the field and limits it to the recorded range", () => {
     const h = view();

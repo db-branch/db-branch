@@ -431,12 +431,11 @@ export function BranchRow({
                     {
                       id: "checkpoints",
                       label: "Checkpoints",
-                      hint: "Save the state before risky work, and go back to it later.",
                       body: <CheckpointPanel branch={b} ready={ready} allow={(a) => allowed(can, a)} hideTitle onChange={onChange} onFork={allowed(can, "branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
                     },
                   ]
                 : []),
-              ...(extra ? [{ id: "transactions", label: "Transactions", hint: "Changes recorded on this Branch. Go back to any point in time.", body: extra }] : []),
+              ...(extra ? [{ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: extra }] : []),
             ]}
           />
         </div>

@@ -102,7 +102,6 @@ export function BranchDetail({ name }: { name: string }) {
       tabs.push({
         id: "checkpoints",
         label: "Checkpoints",
-        hint: "Save the state before risky work, and go back to it later.",
         body: (
           <p className="muted small">
             {t("Not supported for this engine")}: {t("Checkpoints are not supported for this engine.")}
@@ -113,12 +112,11 @@ export function BranchDetail({ name }: { name: string }) {
       tabs.push({
         id: "checkpoints",
         label: "Checkpoints",
-        hint: "Save the state before risky work, and go back to it later.",
         body: <CheckpointPanel branch={b} ready={ready} allow={can} hideTitle onFork={can("branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
       });
     }
   }
-  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Changes recorded on this Branch. Go back to any point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} /> });
+  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} /> });
   if (tabs.length > 0) sections.push({ id: "tabs", title: "", body: <BranchTabs bare branch={b.name} tabs={tabs} /> });
   if (ready && can("branch.upgrade")) {
     sections.push({
