@@ -52,12 +52,14 @@ info:
     | 400 | `weak_password` | The new password is too weak |
     | 401 | `unauthenticated` | No session or token, or it has expired |
     | 401 | `invalid_credentials` | Wrong user name or password |
+    | 401 | `sso_required` | Password sign-in is turned off; sign in with SSO |
     | 403 | `forbidden` | The action is not allowed for this caller or token scope |
     | 403 | `csrf_failed` | Cookie session without a matching `X-CSRF-Token` |
     | 403 | `password_change_required` | Initial password must be changed before other calls |
     | 403 | `socket_only` | Works only on a node's local socket |
     | 403 | `managed_elsewhere` | A sign-in provider manages this password |
     | 404 | `not_found` | No such resource |
+    | 404 | `node_not_found` | `?node=` names a node that is not in the cluster |
     | 404 | `runtime_not_installed` | The runtime is not installed on that node |
     | 410 | `module_discontinued` | The module is no longer offered (a new install is refused; an existing install keeps working) |
     | 409 | `already_exists` | The name is taken |

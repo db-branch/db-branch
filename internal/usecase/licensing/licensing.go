@@ -55,6 +55,10 @@ type Report struct {
 	// Free: no key is saved; this is Free (license.Free): every paid module,
 	// five people, no end.
 	Free bool `json:"free,omitempty"`
+	// Invalid is why the saved key is not in force (it does not verify, or it
+	// is expired past its grace period). The report is then Free's: nothing
+	// beyond Free is granted, and nothing less.
+	Invalid string `json:"invalid,omitempty"`
 	// All: the key covers every module ("*").
 	All bool `json:"all"`
 	// Modules it covers that the package repositories offer; Unavailable
@@ -166,7 +170,9 @@ func (s *Service) Apply(ctx context.Context, key string) (Report, error) {
 }
 
 // Current checks the saved key; false when no key is saved. Without a key
-// the report is Free: every paid module for five people, with no end.
+// the report is Free: every paid module for five people, with no end. A saved
+// key that does not verify, or is expired past its grace period, is treated
+// the same (Free, with Invalid saying why): it never locks anyone out.
 func (s *Service) Current(ctx context.Context) (Report, bool, error) {
 	v, err := s.Settings.Values(ctx, "core")
 	if err != nil {
@@ -175,15 +181,26 @@ func (s *Service) Current(ctx context.Context) (Report, bool, error) {
 	key := strings.TrimSpace(v[KeySetting])
 	if key != "" {
 		r, err := s.Verify(ctx, key)
+		switch {
+		case errors.Is(err, license.ErrInvalid):
+			return s.free(err.Error()), true, nil
+		case err == nil && r.State == license.Expired:
+			return s.free(fmt.Sprintf("licence %s expired on %s", r.License.ID, r.License.Expires.Format("2006-01-02"))), true, nil
+		}
 		return r, true, err
 	}
+	return s.free(""), false, nil
+}
+
+// free is the Free report, with invalid saying why a saved key is not used.
+func (s *Service) free(invalid string) Report {
 	l := license.Free()
-	return Report{License: l, State: l.State(s.Clock(), 0), Free: true, All: true, Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}, false, nil
+	return Report{License: l, State: l.State(s.Clock(), 0), Free: true, Invalid: invalid, All: true, Modules: []string{}, Unavailable: []string{}, Enabled: []string{}}
 }
 
 // Seats is how many people the cluster's licence allows to use the paid
 // modules (0: no limit): the saved key's, or Free's without a key or with a
-// key that does not verify. It asks no package repository, so it is cheap
+// key that does not verify or is expired past its grace period. It asks no package repository, so it is cheap
 // enough for a sign-in. When the settings cannot be read it is 0: a failing
 // store never locks anyone out.
 func (s *Service) Seats(ctx context.Context) int {
@@ -196,7 +213,7 @@ func (s *Service) Seats(ctx context.Context) int {
 		return license.FreeUsers
 	}
 	l, err := license.Verify(s.Root, key)
-	if err != nil {
+	if err != nil || l.State(s.Clock(), 0) == license.Expired {
 		return license.FreeUsers
 	}
 	return l.Seats()

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **A saved licence key that is not valid no longer stops sign-in; it is treated as Free.** A key whose signature does not verify (for example one issued under another root), a broken key, or a key expired past its grace period used to leave the `auth` module unable to sign anyone in, which was worse than having no key (Free, 5 people). Such a key now gives Free and nothing more: 5 people (a sixth new person gets `403 seat_limit`; the built-in `admin` always signs in), no audit log. `GET /v1/license` answers `configured: true` with a Free report whose `invalid` says why, and the console shows "The saved key is not valid, so db-branch runs as Free" on the License card and in a banner. A key in its grace period keeps working as before. The seat count of a key expired past its grace period is Free's too. Needs the modules released with this version (`auth`, `audit`, `history`, `fsx`: `licensing.Checker` returns Free for such a key).
+- **Password sign-in refused by `sso_only` says so.** The console showed "Wrong user name or password" for an internal message; the API now answers `401 sso_required` ("Password sign-in is turned off. Sign in with SSO.", translated in the console). New `ext.ErrSSORequired` (carried across the module boundary).
+- **`?node=` naming a node that is not in the cluster answers `404 node_not_found`** instead of `500 internal error`.
+- **Signing out of the console ends the SSO session too.** A person who signed in with SSO is sent on to `/v1/ext/auth/sso/logout` after the console's own sign-out (RP-initiated logout; the module passes `id_token_hint`, so the provider does not ask to confirm). A password sign-in signs out as before. A module may now set several of its own cookies in one response (one per line in `Set-Cookie`).
+
 ## [0.4.9] - 2026-12-05
 
 Fixes the licence's count of people: a person who is deleted or disabled gave no seat back.

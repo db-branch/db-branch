@@ -1,6 +1,7 @@
 package licensing_test
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"slices"
@@ -228,6 +229,38 @@ func TestCurrent_保存したキーを確かめる(t *testing.T) {
 	}
 }
 
+func TestCurrent_無効なキーはFreeとして扱い理由を添える(t *testing.T) {
+	s, root, _, set := setup(t)
+	other := license.NewLocalSigner()
+	for name, key := range map[string]string{
+		"garbage":       "dbbl1.garbage",
+		"not a key":     "hello",
+		"bad signature": keyFor(t, other, license.License{ID: "F1", Modules: []string{"*"}, Plan: license.Business, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)}),
+	} {
+		set.put = map[string]string{"license.key": key}
+		r, ok, err := s.Current(ctx)
+		if !ok || err != nil || !r.Free || r.Invalid == "" || r.License.Seats() != license.FreeUsers || r.License.Has(license.FeatureAudit) || r.State != license.Valid {
+			t.Errorf("%s: want Free with a reason, got %+v %v %v", name, r, ok, err)
+		}
+	}
+	// Past the grace period: Free, with the date in the reason.
+	set.put = map[string]string{"license.key": keyFor(t, root, license.License{ID: "E1", Modules: []string{"*"}, Plan: license.Business, GraceDays: 7, IssuedAt: t0, Expires: t0.AddDate(0, 0, 10)})}
+	s.Clock = func() time.Time { return t0.AddDate(0, 0, 18) }
+	if r, ok, err := s.Current(ctx); !ok || err != nil || !r.Free || !strings.Contains(r.Invalid, "E1") || r.License.Plan != license.PlanFree {
+		t.Errorf("expired past grace: %+v %v %v", r, ok, err)
+	}
+	// In the grace period the key still applies, as before.
+	s.Clock = func() time.Time { return t0.AddDate(0, 0, 12) }
+	if r, ok, err := s.Current(ctx); !ok || err != nil || r.Free || r.Invalid != "" || r.License.ID != "E1" || r.State != license.Grace {
+		t.Errorf("in grace: %+v %v %v", r, ok, err)
+	}
+	// A build that cannot verify keys cannot say the key is bad.
+	s.Root = nil
+	if _, ok, err := s.Current(ctx); !ok || !errors.Is(err, licensing.ErrNoRoot) {
+		t.Errorf("no root: %v %v", ok, err)
+	}
+}
+
 func TestCurrent_キーがなければFreeを返し期限も試用もない(t *testing.T) {
 	s, root, _, set := setup(t)
 	{
@@ -272,11 +305,16 @@ func TestSeats_保存したキーの人数上限を返し読めなければゆ�
 	if n := s.Seats(ctx); n != 12 {
 		t.Errorf("max_users: %d", n)
 	}
-	// An expired key still counts by its own seats: the modules stop, the
-	// people are not locked out by a second rule.
+	// Past its end an expired key is Free (five people); in its grace period it still counts by its own seats.
 	s.Clock = func() time.Time { return t0.AddDate(3, 0, 0) }
-	if n := s.Seats(ctx); n != 12 {
+	if n := s.Seats(ctx); n != license.FreeUsers {
 		t.Errorf("expired: %d", n)
+	}
+	graceKey := keyFor(t, root, license.License{ID: "L4", Modules: []string{"*"}, Plan: license.Team, MaxUsers: 12, GraceDays: 30, IssuedAt: t0, Expires: t0.AddDate(1, 0, 0)})
+	set.put = map[string]string{"license.key": graceKey}
+	s.Clock = func() time.Time { return t0.AddDate(1, 0, 10) }
+	if n := s.Seats(ctx); n != 12 {
+		t.Errorf("in grace: %d", n)
 	}
 	set.put = map[string]string{"license.key": "dbbl1.garbage"}
 	if n := s.Seats(ctx); n != license.FreeUsers {

@@ -195,7 +195,7 @@ type sendBase = func(ctx context.Context, base domain.Name, from, to string, w i
 func (c *clusterRuntime) Open(ctx context.Context, node string, base domain.Name, from, to string) (io.ReadCloser, error) {
 	n, ok := c.store.State().Nodes[node]
 	if !ok || n.Address == "" {
-		return nil, fmt.Errorf("node %s is not a known cluster member", node)
+		return nil, fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
 	}
 	return c.client.OpenStream(ctx, n.Address, base, from, to)
 }

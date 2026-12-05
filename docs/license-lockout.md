@@ -44,4 +44,6 @@ auth モジュールには、MFA・IP 制限・アカウントロックの機能
 3. 管理者パスワードを忘れたときは、ノードで `sudo db-branch admin reset-password`（root）。
 4. コンソールに全く入れないときは、ノードのエージェントのソケット（`db-branch-admin` グループか root。ログイン不要）から、`curl --unix-socket /run/db-branch/agent.sock -X PUT http://agent/v1/license -H 'Content-Type: application/json' -d '{"key":"<新しいキー>"}'` で差し替えられる。auth モジュール自体を外すなら `db-branch module remove auth`。
 
+> 2026-12 以降: 無効なキー(署名不正・壊れている・猶予期間後の期限切れ)は、モジュールを止めずに **Free として扱う**([license-seats.md](license-seats.md))。下の説明は、それ以前の版でログインできなくなった理由の記録。
+
 「`issuer certificate: invalid licence: bad signature`」は、キーが、そのビルドに埋め込まれたルート鍵とは別の鍵で発行されている、という意味。開発用ルート鍵（`-tags dev`）で発行した試験用のキーを、リリースビルドに入れた（または逆の）ときに起きる。リリースビルドは本番のルート鍵だけを埋め込む（`make deb-oss` は `TAGS` を空にする。テストが、リリースビルドに開発用の鍵が入っていないことを確かめる）。

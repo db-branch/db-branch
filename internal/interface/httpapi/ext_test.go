@@ -175,6 +175,27 @@ func TestExt_モジュールは本体のクッキーや安全のヘッダーを�
 	}
 }
 
+// twoCookies sets two of its own cookies and one it must not.
+type twoCookies struct{}
+
+func (twoCookies) Serve(context.Context, ext.Request) (ext.Response, error) {
+	return ext.Response{Status: 302, Headers: map[string]string{
+		"Location":   "/",
+		"Set-Cookie": "dbbx_auth_state=; Path=/v1/ext/auth/sso/; Max-Age=0\ndbbx_auth_idt=a.b.c; Path=/v1/ext/auth/sso/; HttpOnly\ndbb_session=stolen; Path=/",
+	}}, nil
+}
+
+func TestExt_モジュールは自分のクッキーを複数まとめて返せる(t *testing.T) {
+	f := newFixture(t)
+	f.srv.ExtHandlers = map[string]ext.Handler{"auth": twoCookies{}}
+	f.srv.ExtPublic = map[string][]string{"auth": {"/sso/"}}
+	resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/ext/auth/sso/callback", nil, nil)
+	got := resp.Header.Values("Set-Cookie")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "dbbx_auth_state=;") || !strings.HasPrefix(got[1], "dbbx_auth_idt=a.b.c") {
+		t.Errorf("Set-Cookie = %q", got)
+	}
+}
+
 // statusAPI says whether its login method is set up.
 type statusAPI struct{ enabled bool }
 

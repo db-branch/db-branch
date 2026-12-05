@@ -748,6 +748,10 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, domain.ErrNodeNotFound):
+		writeError(w, http.StatusNotFound, "node_not_found", err.Error())
+	case errors.Is(err, ext.ErrSSORequired):
+		writeError(w, http.StatusUnauthorized, "sso_required", ext.ErrSSORequired.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, ext.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
 	case errors.Is(err, auth.ErrNoSession):

@@ -109,8 +109,11 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 			case "Location", "Cache-Control":
 				w.Header().Set(k, v)
 			case "Set-Cookie":
-				if strings.HasPrefix(v, prefix) {
-					w.Header().Add("Set-Cookie", v)
+				// One cookie per line; only the module's own (dbbx_<module>_...).
+				for _, c := range strings.Split(v, "\n") {
+					if strings.HasPrefix(c, prefix) {
+						w.Header().Add("Set-Cookie", c)
+					}
 				}
 			}
 		}

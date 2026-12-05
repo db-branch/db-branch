@@ -4,10 +4,12 @@ import type { ModuleState } from "../api";
 // a problem), the console is reached with the built-in admin's password alone.
 // The administrator is told, and where to repair it.
 
-export type AuthFallback = { reason: "licence" } | { reason: "module"; problem: string };
+export type AuthFallback = { reason: "free"; why: string } | { reason: "licence" } | { reason: "module"; problem: string };
 
 /** authFallback decides whether to show the notice: null when the auth module is fine or not in the cluster. */
-export function authFallback(lic: { configured: boolean; error?: string } | undefined, mods: ModuleState[] | undefined): AuthFallback | null {
+export function authFallback(lic: { configured: boolean; error?: string; report?: { invalid?: string } } | undefined, mods: ModuleState[] | undefined): AuthFallback | null {
+  // A saved key that is invalid (or expired past its grace period) is not in force: the cluster runs as Free.
+  if (lic?.configured && lic.report?.invalid) return { reason: "free", why: lic.report.invalid };
   const auth = mods?.find((m) => m.name === "auth" && m.wanted);
   if (!auth) return null;
   if (lic?.configured && lic.error) return { reason: "licence" };

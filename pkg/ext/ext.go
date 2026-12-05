@@ -29,6 +29,10 @@ var (
 	// ErrStopAuth stops Authenticator chains even when joined with ErrUnauthenticated,
 	// preventing fallback to lower-priority authenticators (e.g. for SSO-only accounts).
 	ErrStopAuth = errors.New("stop authentication chain")
+	// ErrSSORequired is joined with ErrUnauthenticated and ErrStopAuth when a
+	// password sign-in is refused because the cluster signs people in with
+	// SSO only; the console tells the person to use SSO.
+	ErrSSORequired = errors.New("password sign-in is turned off; sign in with SSO")
 	// ErrInvalid indicates an invalid input or request.
 	ErrInvalid = errors.New("invalid request")
 	// ErrAlreadyExists indicates a resource already exists.
@@ -401,7 +405,8 @@ type Response struct {
 	ContentType string `json:"content_type,omitempty"`
 	Body        []byte `json:"body,omitempty"`
 	// Headers the agent passes on: Location, Cache-Control, and Set-Cookie
-	// for the module's own cookies (dbbx_<module>_...). Others are dropped.
+	// for the module's own cookies (dbbx_<module>_...; several, one per line).
+	// Others are dropped.
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
