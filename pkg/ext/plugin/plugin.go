@@ -140,6 +140,7 @@ type RPCError struct {
 	Msg                                                                      string
 	Unauth, Forbid, StopAuth, Invalid, Exists, NotFound, Conflict, Upgrading bool
 	WeakPassword                                                             bool
+	SSORequired                                                              bool
 	RetryAfterNs                                                             int64
 }
 
@@ -158,6 +159,7 @@ func toRPC(err error) RPCError {
 		Conflict:     errors.Is(err, ext.ErrConflict),
 		Upgrading:    errors.Is(err, ext.ErrClusterUpgrading),
 		WeakPassword: errors.Is(err, ext.ErrWeakPassword),
+		SSORequired:  errors.Is(err, ext.ErrSSORequired),
 	}
 	var rl *ext.RateLimitedError
 	if errors.As(err, &rl) && rl != nil {
@@ -205,6 +207,9 @@ func (e RPCError) err() error {
 	}
 	if e.WeakPassword {
 		sentinels = append(sentinels, ext.ErrWeakPassword)
+	}
+	if e.SSORequired {
+		sentinels = append(sentinels, ext.ErrSSORequired)
 	}
 	if e.RetryAfterNs > 0 {
 		sentinels = append(sentinels, &ext.RateLimitedError{RetryAfter: time.Duration(e.RetryAfterNs)})

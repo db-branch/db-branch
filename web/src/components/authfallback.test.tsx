@@ -14,6 +14,11 @@ describe("AuthFallbackBanner", () => {
     expect(h).toContain("users cannot sign in: expired");
     expect(h).toContain("built-in login");
   });
+  it("tells that an invalid key is not in force, why, and that Free applies", () => {
+    const h = renderToStaticMarkup(<AuthFallbackBanner state={{ reason: "free", why: "bad signature" }} onGo={() => {}} />);
+    expect(h).toContain("The saved licence key is not valid, so db-branch runs as Free (up to 5 people): bad signature");
+    expect(h).toMatch(/<a[^>]*href="\/admin\/modules"[^>]*>Open the licence</);
+  });
   it("shows nothing without a state", () => {
     expect(renderToStaticMarkup(<AuthFallbackBanner state={null} onGo={() => {}} />)).toBe("");
   });

@@ -394,6 +394,7 @@ export type Setting = {
 };
 export type SettingScope = { scope: string; title: string; settings: Setting[] };
 import type { Renewal } from "./lib/license";
+import { finishSignOut, rememberSSO } from "./lib/sso";
 import type { Seats } from "./lib/seats";
 export type LicenseReport = {
   license: { id: string; customer: string; modules: string[]; max_nodes: number; max_users?: number; expires: string; grace_days: number; plan?: string; billing?: "monthly" | "yearly"; subscription?: string; renew_url?: string };
@@ -405,6 +406,8 @@ export type LicenseReport = {
   unavailable: string[];
   offline?: boolean;
   enabled: string[];
+  // invalid: why the saved key is not in force (it does not verify, or it is expired past its grace period); the report is then Free.
+  invalid?: string;
 };
 export type ModuleState = {
   requires_license?: boolean;
@@ -539,7 +542,7 @@ export async function ssoReturn(): Promise<{ session?: Session; error?: unknown 
   history.replaceState(null, "", location.pathname + (q.toString() ? `?${q}` : ""));
   if (error) return { error: new ApiError(0, "unknown", error) };
   try {
-    return { session: await api.login("sso", ticket!) };
+    return { session: await api.login("sso", ticket!, true) };
   } catch (e) {
     return { error: e };
   }
@@ -554,21 +557,26 @@ export const api = {
     current = s;
     return s;
   },
-  async login(username: string, password: string): Promise<Session> {
+  async login(username: string, password: string, viaSSO = false): Promise<Session> {
     const s = await call<Session>("POST", "/v1/auth/login", { username, password });
     csrf = s.csrf_token;
     current = s;
+    rememberSSO(viaSSO);
     return s;
   },
   loginMethods: () => call<{ items: LoginMethod[] }>("GET", "/v1/auth/methods").then((r) => r.items),
   logout: () => call<void>("POST", "/v1/auth/logout"),
   // signOut ends the session, then calls done. If the server could not record
   // the logout (503) the session is still open, so stay signed in and say why.
+  // An SSO user then goes on to the provider's sign-out (see lib/sso).
   signOut: (done: () => void) =>
-    call<void>("POST", "/v1/auth/logout").then(done, (err: unknown) => {
-      if (err instanceof ApiError && err.status !== 503) done();
-      else window.alert(errorText(err));
-    }),
+    call<void>("POST", "/v1/auth/logout").then(
+      () => finishSignOut(done),
+      (err: unknown) => {
+        if (err instanceof ApiError && err.status !== 503) finishSignOut(done);
+        else window.alert(errorText(err));
+      },
+    ),
   changePassword: (current_password: string, new_password: string) =>
     call<void>("PUT", "/v1/auth/password", { current_password, new_password }),
 

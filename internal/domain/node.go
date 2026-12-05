@@ -156,6 +156,10 @@ func ClusterProtocol(nodes []Node, own int) int {
 	return min
 }
 
+// ErrNodeNotFound is returned when a request names a node (?node=) that is not
+// a member of the cluster.
+var ErrNodeNotFound = errors.New("node not found")
+
 // ErrNoLeader is returned while the cluster has no leader to accept writes.
 var ErrNoLeader = errors.New("no cluster leader")
 

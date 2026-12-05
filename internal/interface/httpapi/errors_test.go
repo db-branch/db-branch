@@ -17,6 +17,7 @@ import (
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/usecase/auth"
+	"github.com/db-branch/db-branch/pkg/ext"
 )
 
 var branchEndpoints = [][2]string{
@@ -112,6 +113,8 @@ func Testユースケースのエラーを決まったコードに対応させ�
 		{domain.ErrInvalidTTL, 400, "invalid_request"},
 		{auth.ErrInvalidCredentials, 401, "invalid_credentials"},
 		{auth.ErrNoSession, 401, "unauthenticated"},
+		{errors.Join(ext.ErrUnauthenticated, ext.ErrStopAuth, ext.ErrSSORequired), 401, "sso_required"},
+		{domain.ErrNodeNotFound, 404, "node_not_found"},
 		{auth.ErrWeakPassword, 400, "weak_password"},
 		{errors.New("disk on fire"), 500, "internal"},
 	}

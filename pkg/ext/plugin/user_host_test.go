@@ -71,6 +71,7 @@ func TestRPCError_全センチネルと複数合成とRateLimitedErrorを運ぶ(
 		ext.ErrConflict,
 		ext.ErrClusterUpgrading,
 		ext.ErrWeakPassword,
+		ext.ErrSSORequired,
 	}
 	for _, s := range sentinels {
 		back := toRPC(s).err()

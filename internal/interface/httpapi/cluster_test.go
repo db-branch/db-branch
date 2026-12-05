@@ -326,6 +326,15 @@ func Test転送先が分からなければエラー(t *testing.T) {
 	}
 }
 
+func Test存在しないノードを指す転送は404でnode_not_found(t *testing.T) {
+	f, c := remoteFixture(t)
+	c.forwardErr = fmt.Errorf("%w: nosuch", domain.ErrNodeNotFound)
+	resp, body := f.do(t, "POST", "/v1/branches/there/reset", nil)
+	if resp.StatusCode != 404 || errCode(body) != "node_not_found" {
+		t.Errorf("%d %v", resp.StatusCode, body)
+	}
+}
+
 func Test他のノードのブランチは担当ノードのホストで接続先を示す(t *testing.T) {
 	f, _ := remoteFixture(t)
 	_, body := f.do(t, "GET", "/v1/branches/there", nil)

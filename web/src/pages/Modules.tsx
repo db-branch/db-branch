@@ -290,6 +290,11 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
           <>
             <span className="state-badge ok">Free</span>
             <span>{t("Every paid module works without a key for up to {n} people.", { n: free.license.max_users || 5 })}</span>
+            {free.invalid && (
+              <span className="warn" role="alert">
+                {t("The saved key is not valid, so db-branch runs as Free:")} <ErrorText error={serverError(free.invalid)} />
+              </span>
+            )}
           </>
         )}
         {people && (

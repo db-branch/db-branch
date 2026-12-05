@@ -59,12 +59,14 @@
 | 400 | `weak_password` | 新しいパスワードが強度要件を満たさない |
 | 401 | `unauthenticated` | セッション・トークンがない、または無効・失効 |
 | 401 | `invalid_credentials` | ユーザー名またはパスワード誤り |
+| 401 | `sso_required` | パスワードでのログインは無効(SSO のみ)。SSO でログインする |
 | 403 | `csrf_failed` | セッション Cookie 使用時に有効な `X-CSRF-Token` がない |
 | 403 | `forbidden` | 呼び出し元またはトークンスコープに権限がない |
 | 403 | `password_change_required` | 評価用初期パスワードの変更が完了するまで他操作不可 |
 | 403 | `socket_only` | ローカル UNIX ソケット経由でのみ呼べる操作 |
 | 403 | `managed_elsewhere` | 外部認証プロバイダ管理のパスワードのため変更不可 |
 | 404 | `not_found` | リソースが存在しない |
+| 404 | `node_not_found` | `?node=` がクラスターにないノードを指している |
 | 404 | `runtime_not_installed` | 指定のランタイムが対象ノードに入っていない |
 | 409 | `already_exists` | 同名リソースまたは同ランタイムが既に存在する |
 | 409 | `conflict` | 状態や前提条件が合わない（例: `ready` でないブランチの操作、OS 不一致、`cluster remove` のクォーラム割れ） |
