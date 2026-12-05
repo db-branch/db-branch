@@ -610,3 +610,15 @@ func TestFlushPendingRevocations_更新中エラーは警告せず他エラー�
 		t.Errorf("nil error should not log warning, got %q", buf.String())
 	}
 }
+
+func TestMemberAddress_存在しないノードや住所のないノードはErrNodeNotFound(t *testing.T) {
+	nodes := map[string]domain.Node{"n1": {Address: "10.0.0.1:7080"}, "n2": {}}
+	if a, err := memberAddress(nodes, "n1"); err != nil || a != "10.0.0.1:7080" {
+		t.Errorf("member: %q %v", a, err)
+	}
+	for _, n := range []string{"nosuch", "n2"} {
+		if _, err := memberAddress(nodes, n); !errors.Is(err, domain.ErrNodeNotFound) {
+			t.Errorf("%s: %v", n, err)
+		}
+	}
+}

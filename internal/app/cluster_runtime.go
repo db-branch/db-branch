@@ -193,11 +193,11 @@ type sendBase = func(ctx context.Context, base domain.Name, from, to string, w i
 
 // Open implements domain.SnapshotSource over the node API.
 func (c *clusterRuntime) Open(ctx context.Context, node string, base domain.Name, from, to string) (io.ReadCloser, error) {
-	n, ok := c.store.State().Nodes[node]
-	if !ok || n.Address == "" {
-		return nil, fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
+	addr, err := memberAddress(c.store.State().Nodes, node)
+	if err != nil {
+		return nil, err
 	}
-	return c.client.OpenStream(ctx, n.Address, base, from, to)
+	return c.client.OpenStream(ctx, addr, base, from, to)
 }
 
 // replicateNow asks for a replication pass soon (e.g. after a base changed).
@@ -306,13 +306,23 @@ func (c *clusterRuntime) NewToken(ctx context.Context, ttl time.Duration) (strin
 	return clusterpki.Token{Fingerprint: c.ca.Fingerprint(), Secret: secret}.String(), exp, nil
 }
 
+// memberAddress is the API address of a cluster member; a node that is not
+// one (or has no address yet) is domain.ErrNodeNotFound.
+func memberAddress(nodes map[string]domain.Node, node string) (string, error) {
+	n, ok := nodes[node]
+	if !ok || n.Address == "" {
+		return "", fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
+	}
+	return n.Address, nil
+}
+
 // Forward implements httpapi.Cluster.
 func (c *clusterRuntime) Forward(node string) (http.Handler, error) {
-	n, ok := c.store.State().Nodes[node]
-	if !ok || n.Address == "" {
-		return nil, fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
+	addr, err := memberAddress(c.store.State().Nodes, node)
+	if err != nil {
+		return nil, err
 	}
-	return c.client.Proxy(n.Address), nil
+	return c.client.Proxy(addr), nil
 }
 
 // BranchUsage implements httpapi.Cluster.
