@@ -755,7 +755,13 @@ li.brow.skeleton { height: 56px; border-radius: 0; border-bottom: 2px solid var(
 .tx-time input, .tx-time select { width: auto; }
 .tx-time-title { margin: 0; font-size: 13px; font-weight: 600; }
 .tx-restore { white-space: nowrap; }
-.tx-restore button + button { margin-left: var(--s1); }
+.tx-restore-row td { background: var(--surface); }
+.tx-when { display: flex; flex-wrap: wrap; gap: var(--s3); border: 0; padding: 0; margin: 0 0 var(--s2); }
+.tx-when legend { padding: 0; margin-bottom: var(--s1); color: var(--muted); }
+.tx-when label { display: inline-flex; align-items: center; gap: var(--s1); cursor: pointer; }
+.tx-when input { width: auto; }
+.tx-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); }
+.tx-line select { width: auto; }
 .cp.selected { background: var(--surface); box-shadow: inset 3px 0 0 var(--accent); padding-left: var(--s2); }
 .cps-restore-time { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .hg-detail { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: var(--s2) var(--s3); background: var(--surface); }

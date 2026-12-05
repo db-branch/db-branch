@@ -101,10 +101,10 @@ describe("BranchRow: Pause and Resume", () => {
 });
 
 describe("BranchRow page: SQL", () => {
-  it("shows the section it is given, before the transactions", () => {
+  it("shows the transactions right after the checkpoints, above the SQL", () => {
     const h = row({ mode: "page", sql: <p>SQL BODY</p>, extra: <p>TX BODY</p> });
     expect(h).toContain("SQL BODY");
-    expect(h.indexOf("SQL BODY")).toBeLessThan(h.indexOf("TX BODY"));
+    expect(h.indexOf("TX BODY")).toBeLessThan(h.indexOf("SQL BODY"));
     expect(h).toMatch(/<h2>SQL<\/h2>/);
   });
   it("shows owner_name in details while keeping owner id in title", () => {

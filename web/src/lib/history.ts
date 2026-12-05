@@ -1,5 +1,5 @@
 // Helpers for the paid history module as the console shows it. Pure.
-import type { Capabilities, HistoryRestorePreview, HistoryStatus, HistoryTx } from "../api";
+import type { Capabilities, HistoryRestorePreview, HistoryStatus, HistoryTx, Line } from "../api";
 
 // hasHistoryModule: the history module is loaded (capabilities list "name version").
 export function hasHistoryModule(caps: Pick<Capabilities, "modules"> | undefined): boolean {
@@ -97,4 +97,17 @@ export function toLocalInput(iso: string): string {
 export function previousTx(items: HistoryTx[], gtid: string): HistoryTx | undefined {
   const i = items.findIndex((x) => x.gtid === gtid);
   return i >= 0 ? items[i + 1] : undefined;
+}
+
+// lineChoices: which line's transactions to show. The graph draws a line that
+// continues another's lane under that lane's number, so there is one choice per
+// lane (its newest line, named by the lane). chosen is the person's pick; it
+// falls back to the live line when it is none or the branch has no such line.
+export function lineChoices(lines: Line[], lanes: Map<number, number>, chosen: number | null): { choices: { line: number; lane: number }[]; line: number } {
+  const laneOf = (l: number) => lanes.get(l) ?? l;
+  const newest = new Map<number, number>();
+  for (const l of [...lines].sort((a, b) => a.line - b.line)) newest.set(laneOf(l.line), l.line);
+  const choices = [...newest].map(([lane, line]) => ({ line, lane })).sort((a, b) => a.lane - b.lane);
+  const start = lines.find((l) => l.line === chosen) ?? lines.find((l) => l.live) ?? lines[lines.length - 1];
+  return { choices, line: start ? newest.get(laneOf(start.line))! : 0 };
 }

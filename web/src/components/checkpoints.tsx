@@ -6,6 +6,7 @@ import { bytes, engineLabel, formatDateTime, formatTime, relative } from "../lib
 import { hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, txNumber } from "../lib/history";
 import { GNode, mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
+import { announceHistoryChange, useHistoryChanged } from "../lib/historysync";
 import { useLive } from "../lib/live";
 import { HistoryGraph } from "./historygraph";
 import { Icon } from "./marks";
@@ -38,6 +39,7 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const [cursors, setCursors] = useState<Record<number, string | null>>({});
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [fromTx, setFromTx] = useState<Record<number, string>>();
+  const [tick, setTick] = useState(0);
   const [selected, setSelected] = useState<GNode | null>(null);
   const [askingTx, setAskingTx] = useState(false);
   const [txPreview, setTxPreview] = useState<HistoryRestorePreview | null>(null);
@@ -129,7 +131,7 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
       clearInterval(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlay, b.name, shape]);
+  }, [overlay, b.name, shape, tick]);
   const events = useMemo(() => {
     if (!newest) return undefined;
     const out: Record<number, HistoryTx[]> = {};
@@ -175,11 +177,14 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     return () => clearTimeout(id);
   }, [note]);
 
+  // Another panel changed the checkpoints or the history: read them again now.
+  useHistoryChanged(b.name, () => (reload(), setTick((n) => n + 1)));
+
   const run = (p: Promise<unknown>, done: string) => {
     setWorking(true);
     return p
       .then(
-        () => (setError(null), setNote(done), reload(), onChange?.()),
+        () => (setError(null), setNote(done), announceHistoryChange(b.name), onChange?.()),
         (e: unknown) => setError(e),
       )
       .finally(() => setWorking(false));

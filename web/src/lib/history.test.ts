@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type HistoryRestorePreview, type HistoryStatus, type HistoryTx } from "../api";
-import { filterTxs, firstLine, historyRange, previousTx, toLocalInput, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
+import { filterTxs, firstLine, historyRange, lineChoices, previousTx, toLocalInput, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
 
 describe("hasHistoryModule", () => {
   it("is true only when the history module is loaded", () => {
@@ -164,5 +164,30 @@ describe("previousTx", () => {
   it("is undefined for the oldest one or an unknown one", () => {
     expect(previousTx(items, "u:1")).toBeUndefined();
     expect(previousTx(items, "u:9")).toBeUndefined();
+  });
+});
+
+describe("lineChoices", () => {
+  const ls = [
+    { line: 0, live: false, parent: null, from: "" },
+    { line: 1, live: false, parent: 0, from: "a" },
+    { line: 2, live: true, parent: 0, from: "b" },
+  ];
+  it("offers one choice per lane drawn on the graph, on its newest line, named as the graph names it", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 1]]);
+    expect(lineChoices(ls, lane, 2)).toEqual({ choices: [{ line: 0, lane: 0 }, { line: 2, lane: 1 }], line: 2 });
+  });
+  it("starts on the live line and never picks one the branch does not have", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 2]]);
+    expect(lineChoices(ls, lane, null).line).toBe(2);
+    expect(lineChoices(ls, lane, 7).line).toBe(2);
+    expect(lineChoices(ls, lane, 0).line).toBe(0);
+  });
+  it("has no choice to make with one lane", () => {
+    expect(lineChoices([ls[0]], new Map([[0, 0]]), null).choices).toHaveLength(1);
+  });
+  it("moves a line that continues another's lane to that lane's newest line", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 1]]);
+    expect(lineChoices(ls, lane, 1).line).toBe(2);
   });
 });

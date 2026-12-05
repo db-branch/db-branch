@@ -429,16 +429,16 @@ export function BranchRow({
           ) : (
             <p className="muted small">{t("Sign in to extend, reset or delete.")}</p>
           )}
-          {sql && (
-            <section className="branch-section">
-              <h2>SQL</h2>
-              {sql}
-            </section>
-          )}
           {extra && (
             <section className="branch-section">
               <h2>{t("Transactions")}</h2>
               {extra}
+            </section>
+          )}
+          {sql && (
+            <section className="branch-section">
+              <h2>SQL</h2>
+              {sql}
             </section>
           )}
         </div>

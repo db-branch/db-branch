@@ -98,6 +98,7 @@ export function BranchDetail({ name }: { name: string }) {
       });
     }
   }
+  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) sections.push({ id: "history", title: t("Transactions"), body: <BranchHistory branch={b} ready={ready} allow={can} /> });
   if (ready && can("branch.query")) {
     sections.push({
       id: "sql",
@@ -112,7 +113,6 @@ export function BranchDetail({ name }: { name: string }) {
         ),
     });
   }
-  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) sections.push({ id: "history", title: t("Transactions"), body: <BranchHistory branch={b} ready={ready} allow={can} /> });
   if (ready && can("branch.upgrade")) {
     sections.push({
       id: "upgrade",
