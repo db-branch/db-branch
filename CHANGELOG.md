@@ -4,10 +4,23 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-05
+
+The Branch page of the console is easier to read: SQL, Checkpoints and Transactions are tabs, and the Branch's own Reset and Delete moved away from the checkpoint list.
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `37`): upgrade nodes one at a time, followers first and the leader last, as usual.
+- **The modules stay at `0.1.9`.** Only the web console changed.
+
 ### Changed
 
-- **The console's Branch page is easier to read (Checkpoints and Transactions).** The "restore to a time" field moved from Checkpoints to the Transactions panel, with a heading, a short explanation and the recorded range. A Branch with nothing recorded yet shows an empty state instead of the field. Each transaction row can now restore to just before or just after it (with the same dry-run preview). The text under the graph says what to select, and the selected checkpoint is highlighted in the list instead of being shown twice.
-- **Branch ページ（Checkpoints と Transactions）を分かりやすくしました。** 「時刻を指定して復元」の欄を Checkpoints から Transactions の枠に移し、見出し・説明・記録した範囲を付けました。まだ記録がない Branch では欄の代わりに空の状態を表示します。トランザクションの行から、その直前・直後に戻せます（dry-run のプレビュー付き）。グラフの下の説明は「何を選ぶか」を示し、選んだチェックポイントは詳細と一覧で二重に出さず一覧で強調します。
+- **SQL, Checkpoints and Transactions are tabs on the Branch page** (the user page's Branch card and the admin Branch page), in that order, SQL first. Only the tabs that apply are shown (Transactions only for a recorded Branch with the `history` module), the chosen tab is remembered per Branch, and switching tabs keeps typed SQL and an open restore.
+- **The Branch's Reset and Delete moved to the row of Branch actions at the top** (next to Copy URL, Fork, Pause and Extend), so they are no longer next to a checkpoint's Delete.
+- **"Restore to a time" moved from Checkpoints to the Transactions tab**, with a heading, a short explanation and the recorded range. A Branch with nothing recorded yet shows an empty state instead of the field.
+- **Each transaction row has one "Restore here…" button**, which asks whether to go to just before or just after it and shows the same dry-run preview.
+- The history line chooser shows only the lines in the graph and uses the graph's names ("line N"), and is hidden when there is one line. The text under the graph says what to select, and the selected checkpoint is highlighted in the list instead of being shown twice.
+- After saving or restoring, Checkpoints and Transactions reload at once instead of on the next 15-second refresh.
 
 ## [0.4.10] - 2026-12-05
 
