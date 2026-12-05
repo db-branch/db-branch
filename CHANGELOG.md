@@ -4,9 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-### Upgrade notes
+## [0.4.8] - 2026-12-05
 
-- **Raft Protocol `36` → `37`** (`touch_seat`): upgrade nodes one at a time, followers first and the leader last, as usual. Until every node is on Protocol `37` the ledger of people who signed in is not written, so the people limit does not take effect (it fails open); nothing else changes while the cluster mixes versions. A node on an older version keeps the ledger as an ordinary setting (`_seats`) and is not harmed by it. See `docs/license-seats.md`.
+Licenses are priced by people instead of nodes: Free (no key) 5 people, Team 20, Business no limit; the 30-day trial is replaced by Free; the audit log is Business only.
+
+### Upgrade notes (read before upgrading)
+
+- **Raft Protocol `36` → `37`** (`touch_seat`): upgrade nodes one at a time, **followers first and the leader last**, as usual. **While the nodes are mixed (some on `36`, some on `37`) the people limit does not take effect**: the ledger of people who signed in is not written until every node is on Protocol `37` (it fails open, so nobody is refused or locked out), and a command that needs `37` answers `503 cluster_upgrading` meanwhile. Nothing else changes while the cluster mixes versions. **Once the cluster is on `37`, do not go back to an older version**: an older node cannot read the ledger commands in the log (it skips them as unknown) and does not know the people limit. See `docs/license-seats.md`.
+- **The ledger starts empty after the update.** A person is counted from their first sign-in after the update. On a cluster without a key that has more than five accounts, the first five to sign in take the seats and the sixth person's first sign-in is refused (with the reason); the built-in `admin` and anyone already counted always get in. Enter a Team or Business key, or wait for people to drop out of the 30-day window.
+- **A cluster in its 30-day trial keeps every paid feature**: it runs as Free after the update. The audit log is the exception: it is Business only, so an installed `audit` module stops recording new events on Free or Team (sign-in and everything else keep working; past records stay readable, verifiable and exportable). Modules built before Free keep running because the agent still passes `_trial`; update them with the core.
 
 ### Changed
 
