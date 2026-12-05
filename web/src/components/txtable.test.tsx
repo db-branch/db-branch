@@ -52,6 +52,34 @@ describe("TxTableView", () => {
     expect(view(items, { more: true, loading: true })).toMatch(/<button[^>]*disabled[^>]*>Load older/);
   });
   it("says so when nothing is recorded yet", () => {
-    expect(view([])).toContain("No transactions");
+    expect(view([])).toContain("No transactions recorded yet.");
+  });
+  it("starts with what the list is and what can be done from it", () => {
+    const h = view([mk(1, "INSERT one")]);
+    expect(h).toContain("Recorded transactions of this Branch, newest first.");
+  });
+  describe("restoring from a row", () => {
+    const items = [mk(3, "C"), mk(2, "B"), mk(1, "A")];
+    const restore = { why: undefined as string | undefined, busy: false, onRestore: noop };
+    it("offers a restore to just before and just after each row when a restore is possible", () => {
+      const h = view(items, { restore });
+      expect(h.match(/>Restore to just before</g)).toHaveLength(3);
+      expect(h.match(/>Restore to just after</g)).toHaveLength(3);
+    });
+    it("cannot go before the oldest row it has", () => {
+      const h = view(items, { restore });
+      expect(h.match(/<button[^>]*disabled[^>]*>Restore to just before</g)).toHaveLength(1);
+    });
+    it("offers no restore without one, and disables it with the reason when not allowed", () => {
+      expect(view(items)).not.toContain("Restore to just");
+      const h = view(items, { restore: { ...restore, why: "Your role cannot do this." } });
+      expect(h).toMatch(/<button[^>]*disabled=""[^>]*title="Your role cannot do this\."[^>]*>Restore to just after</);
+    });
+  });
+  it("explains the empty list and has no search or restore to offer", () => {
+    const h = view([], { restore: { busy: false, onRestore: noop } });
+    expect(h).toContain("No transactions recorded yet. Once changes to this Branch are recorded, they are listed here and you can go back to any point.");
+    expect(h).not.toContain('type="search"');
+    expect(h).not.toContain("Recorded transactions of this Branch, newest first.");
   });
 });

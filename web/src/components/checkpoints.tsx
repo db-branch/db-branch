@@ -42,15 +42,9 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const [askingTx, setAskingTx] = useState(false);
   const [txPreview, setTxPreview] = useState<HistoryRestorePreview | null>(null);
   const [previewingTx, setPreviewingTx] = useState(false);
-  const [previewingTime, setPreviewingTime] = useState(false);
   const [previewSupported, setPreviewSupported] = useState<boolean>();
-  const [timeInput, setTimeInput] = useState("");
-  const [timeLine, setTimeLine] = useState<number | null>(null);
-  const [timePreview, setTimePreview] = useState<HistoryRestorePreview | null>(null);
-  const [timeAsk, setTimeAsk] = useState<{ line: number; time: string } | null>(null);
   const statusReqRef = useRef(0);
   const txReqRef = useRef(0);
-  const timeReqRef = useRef(0);
   const olderReqRef = useRef(0);
   const [name, setName] = useState("");
   const [asking, setAsking] = useState<Asking>(null);
@@ -82,17 +76,11 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   }, [b.name]);
   useEffect(() => {
     txReqRef.current++;
-    timeReqRef.current++;
     olderReqRef.current++;
     setSelected(null);
     setAskingTx(false);
     setTxPreview(null);
     setPreviewingTx(false);
-    setTimeInput("");
-    setTimeLine(null);
-    setTimePreview(null);
-    setTimeAsk(null);
-    setPreviewingTime(false);
     setOlder({});
     setCursors({});
     setLoadingOlder(false);
@@ -177,10 +165,10 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     }
   };
   useEffect(() => {
-    if (!asking && !askingTx && !timePreview && !timeAsk) return;
-    const id = setTimeout(() => (setAsking(null), setAskingTx(false), setTxPreview(null), setTimePreview(null), setTimeAsk(null)), CONFIRM_MS);
+    if (!asking && !askingTx) return;
+    const id = setTimeout(() => (setAsking(null), setAskingTx(false), setTxPreview(null)), CONFIRM_MS);
     return () => clearTimeout(id);
-  }, [asking, askingTx, timePreview, timeAsk]);
+  }, [asking, askingTx]);
   useEffect(() => {
     if (!note) return;
     const id = setTimeout(() => setNote(""), 4000);
@@ -219,7 +207,6 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const lanes = useMemo(() => (graph ? mergeLines({ lines: graph.lines, checkpoints: graph.items, head: graph.head, events, recorded: b.record, fromTx }) : new Map<number, number>()), [graph, events, fromTx, b.record]);
 
   const txRestoreWhy = !allow("ext.history.write") ? noRole : !ready ? t("Available once it is ready.") : undefined;
-  const effectiveTimeLine = graph?.lines.some((l) => l.line === timeLine) ? timeLine! : graph?.live ?? 0;
 
   const requestTxRestore = (line: number, gtid: string) => {
     if (txRestoreWhy || previewingTx || working) return;
@@ -244,53 +231,6 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
       .finally(() => {
         if (txReqRef.current === reqId) setPreviewingTx(false);
       });
-  };
-
-  const previewTimeRestore = (e: FormEvent) => {
-    e.preventDefault();
-    if (txRestoreWhy || previewingTime || working) return;
-    const ms = Date.parse(timeInput);
-    if (!timeInput || Number.isNaN(ms)) {
-      setError(t("Enter a valid date and time."));
-      return;
-    }
-    const iso = new Date(ms).toISOString();
-    const line = effectiveTimeLine;
-    const reqId = ++timeReqRef.current;
-    setPreviewingTime(true);
-    setError(null);
-    void prepareHistoryRestore(b.node, previewSupported, api.historyStatus, () => api.historyRestorePreview(b.name, { line, time: iso }))
-      .then(
-        (res) => {
-          if (timeReqRef.current !== reqId) return;
-          if (res.known) setPreviewSupported(res.supported);
-          if (res.preview) {
-            setTimePreview(res.preview);
-            setTimeAsk(null);
-          } else {
-            setTimePreview(null);
-            setTimeAsk({ line, time: iso });
-          }
-        },
-        (err: unknown) => {
-          if (timeReqRef.current !== reqId) return;
-          setTimePreview(null);
-          setTimeAsk(null);
-          setError(err);
-        },
-      )
-      .finally(() => {
-        if (timeReqRef.current === reqId) setPreviewingTime(false);
-      });
-  };
-
-  const confirmTimeRestore = () => {
-    const target = timePreview ? { line: timePreview.line, gtid: timePreview.gtid } : timeAsk ? { line: timeAsk.line, time: timeAsk.time } : null;
-    if (!target) return;
-    setTimePreview(null);
-    setTimeAsk(null);
-    setTimeInput("");
-    void run(api.historyRestore(b.name, target), t("Restore started"));
   };
 
   return {
@@ -340,24 +280,8 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
     },
     txPreview,
     previewingTx,
-    previewingTime,
     previewSupported,
     requestTxRestore,
-    timeRestoreAvailable: !!b.record && overlay,
-    timeInput,
-    setTimeInput,
-    timeLine: effectiveTimeLine,
-    setTimeLine,
-    timePreview,
-    timeAsk,
-    previewTimeRestore,
-    confirmTimeRestore,
-    cancelTimeRestore: () => {
-      timeReqRef.current++;
-      setPreviewingTime(false);
-      setTimePreview(null);
-      setTimeAsk(null);
-    },
     restoreCheckpoint: (cp: string): void => {
       setAsking(null);
       void run(api.restoreCheckpoint(b.name, cp), t("Restore started"));
@@ -481,70 +405,13 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
             onSelect={p.select}
           />
           <div className="hg-legend-row">
-            <p className="muted small hg-legend">{dots ? t("Dots are recorded transactions. Select a checkpoint or a dot.") : t("Select a checkpoint.")}</p>
+            <p className="muted small hg-legend">{dots ? t("Select a circle (checkpoint) or a dot (transaction) on the graph to see its details and actions.") : t("Select a circle on the graph to see its details and actions.")}</p>
             {p.hasMore && (
               <button type="button" onClick={() => void p.loadOlder()} disabled={p.loadingOlder || working}>
                 {t("Load older")}
               </button>
             )}
           </div>
-          {p.timeRestoreAvailable && (
-            <div className="cps-time-box">
-              <form className="cps-restore-time" onSubmit={p.previewTimeRestore}>
-                <input
-                  type="datetime-local"
-                  step="1"
-                  value={p.timeInput}
-                  onChange={(e) => {
-                    p.setTimeInput(e.target.value);
-                    p.cancelTimeRestore();
-                  }}
-                  aria-label={t("Restore to time")}
-                  disabled={!!p.txRestoreWhy || working}
-                />
-                {graph.lines.length > 1 && (
-                  <select
-                    value={p.timeLine}
-                    aria-label={t("History line")}
-                    onChange={(e) => {
-                      p.setTimeLine(Number(e.target.value));
-                      p.cancelTimeRestore();
-                    }}
-                    disabled={!!p.txRestoreWhy || working}
-                  >
-                    {graph.lines.map((l) => (
-                      <option key={l.line} value={l.line}>
-                        {t("line {line}", { line: p.shown(l.line) })}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button type="submit" disabled={!!p.txRestoreWhy || !p.timeInput || p.previewingTime || working} title={p.txRestoreWhy}>
-                  {t("Restore to time")}
-                </button>
-              </form>
-              {p.previewSupported === false && !p.timePreview && !p.timeAsk && <p className="muted small">{t(PREVIEW_UNSUPPORTED)}</p>}
-              {(p.timePreview || p.timeAsk) && (
-                <Confirm
-                  label={t("Restore to time")}
-                  text={
-                    p.timePreview
-                      ? previewConfirmText(b.name, p.timePreview)
-                      : t("Restore {name} to {time}? The branch continues on a new line. The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it. Every checkpoint you already have stays.", {
-                          name: b.name,
-                          time: formatDateTime(p.timeAsk!.time),
-                        })
-                  }
-                  note={!p.timePreview && p.previewSupported === false ? t(PREVIEW_UNSUPPORTED) : undefined}
-                  action={t("Confirm restore")}
-                  working={working}
-                  onCancel={p.cancelTimeRestore}
-                  onConfirm={p.confirmTimeRestore}
-                  saveFirst={{ onSave: p.saveFirst, why: p.saveWhy }}
-                />
-              )}
-            </div>
-          )}
           {selected && (
             <div className="hg-detail" role="region" aria-label="Selected" aria-live="polite">
               {selected.kind === "group" && selected.group ? (
@@ -614,7 +481,7 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
       {rows.length > 0 && (
         <ul className="cps-list">
           {rows.map((c) => (
-            <li key={c.name} className={`cp ${c.current ? "current" : ""}`}>
+            <li key={c.name} className={`cp ${c.current ? "current" : ""} ${selected?.kind === "checkpoint" && selected.checkpoint?.name === c.name ? "selected" : ""}`} aria-current={selected?.kind === "checkpoint" && selected.checkpoint?.name === c.name ? "true" : undefined}>
               <div className="cp-main">
                 <span className="mono strong cp-name">{c.name}</span>
                 {notes(c).map((n) => (
@@ -676,10 +543,10 @@ export function PanelBody({ p, modal, hideTitle, onExpand, expandRef, onFork, on
 }
 
 // Message shown when the installed history module predates dry-run restore previews.
-const PREVIEW_UNSUPPORTED = "Restore preview is not supported by this history module. Update the history module to enable it.";
+export const PREVIEW_UNSUPPORTED = "Restore preview is not supported by this history module. Update the history module to enable it.";
 
 // The confirmation of a restore: what it does, in a sentence, before it is done.
-function Confirm({ label, text, note, action, danger, working, onCancel, onConfirm, saveFirst }: { label: string; text: string; note?: string; action: string; danger?: boolean; working: boolean; onCancel: () => void; onConfirm: () => void; saveFirst?: { onSave: () => void; why?: string } }) {
+export function Confirm({ label, text, note, action, danger, working, onCancel, onConfirm, saveFirst }: { label: string; text: string; note?: string; action: string; danger?: boolean; working: boolean; onCancel: () => void; onConfirm: () => void; saveFirst?: { onSave: () => void; why?: string } }) {
   return (
     <div className="confirm" role="group" aria-label={label} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onCancel())}>
       <span role="alert">{text}</span>
@@ -712,10 +579,6 @@ function CheckpointDetail({ c, line, liveLine, branch, asking, working, why, for
           </span>
         ))}
         <span className="muted small">{t("line {line}", { line })}</span>
-        <span className="muted small" title={formatDateTime(c.created_at)}>
-          {relative(c.created_at)}
-        </span>
-        <span className="muted small">{bytes(c.size)}</span>
       </div>
       {asking ? (
         <Confirm
@@ -748,7 +611,7 @@ function CheckpointDetail({ c, line, liveLine, branch, asking, working, why, for
   );
 }
 
-function previewConfirmText(branch: string, pre: HistoryRestorePreview): string {
+export function previewConfirmText(branch: string, pre: HistoryRestorePreview): string {
   const base = pre.base === "@reset" ? t("creation state") : pre.base;
   return t("Restores {base} and replays {count} transaction(s) up to #{tx} ({time}). The current state of {name} is replaced and is not saved: save a checkpoint first if you may need it.", {
     base,

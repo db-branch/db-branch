@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The console's Branch page is easier to read (Checkpoints and Transactions).** The "restore to a time" field moved from Checkpoints to the Transactions panel, with a heading, a short explanation and the recorded range. A Branch with nothing recorded yet shows an empty state instead of the field. Each transaction row can now restore to just before or just after it (with the same dry-run preview). The text under the graph says what to select, and the selected checkpoint is highlighted in the list instead of being shown twice.
+- **Branch ページ（Checkpoints と Transactions）を分かりやすくしました。** 「時刻を指定して復元」の欄を Checkpoints から Transactions の枠に移し、見出し・説明・記録した範囲を付けました。まだ記録がない Branch では欄の代わりに空の状態を表示します。トランザクションの行から、その直前・直後に戻せます（dry-run のプレビュー付き）。グラフの下の説明は「何を選ぶか」を示し、選んだチェックポイントは詳細と一覧で二重に出さず一覧で強調します。
+
 ## [0.4.10] - 2026-12-05
 
 Fixes found by the Keycloak SSO check: a saved licence key that is not valid no longer stops sign-in, and four smaller SSO and API fixes.

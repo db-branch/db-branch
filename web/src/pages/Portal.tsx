@@ -501,7 +501,7 @@ export function Portal() {
                       track(job, opId);
                       go(pageOf(job.name));
                     }}
-                    extra={session && b.record && hasHistoryModule(caps) && allowed(session.can, "ext.history.read") ? <BranchHistory name={b.name} /> : undefined}
+                    extra={session && b.record && hasHistoryModule(caps) && allowed(session.can, "ext.history.read") ? <BranchHistory branch={b} ready={b.status === "ready"} allow={(a) => !!session.can && allowed(session.can, a)} /> : undefined}
                   />
                 </ul>
               );

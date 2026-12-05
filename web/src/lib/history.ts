@@ -75,3 +75,26 @@ export function mergeLineEvents(newest: HistoryTx[], older: HistoryTx[]): Histor
   return [...newest, ...older.filter((x) => !seen.has(x.gtid))].reverse();
 }
 
+
+// historyRange: the span of time the recorded transactions cover (items newest
+// first). The oldest is unknown while older transactions are still unread
+// (more), and there is no range at all without a transaction.
+export function historyRange(items: HistoryTx[], more: boolean): { newest: string; oldest?: string } | null {
+  if (items.length === 0) return null;
+  return { newest: items[0].time, oldest: more ? undefined : items[items.length - 1].time };
+}
+
+// toLocalInput writes an instant as the local "YYYY-MM-DDTHH:mm:ss" a
+// datetime-local field takes and gives back ("" when it is not a time).
+export function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// previousTx: the transaction just before gtid in a newest-first list, if it is loaded.
+export function previousTx(items: HistoryTx[], gtid: string): HistoryTx | undefined {
+  const i = items.findIndex((x) => x.gtid === gtid);
+  return i >= 0 ? items[i + 1] : undefined;
+}

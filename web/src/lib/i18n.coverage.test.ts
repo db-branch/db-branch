@@ -82,6 +82,8 @@ const JAPANESE_SHORT = new Set([
   "Restore to time",
   "History line",
   "Load older",
+  "Recorded range",
+  "Recorded up to",
   "creation state",
   "Upgraded to {to}",
   "Check found errors",
