@@ -68,7 +68,7 @@ export function HistoryGraph({
         {g.lanes.map((l) => (
           <g key={`lane-${l.line}`} className={`hg-lane hg-c${l.line % 6}`}>
             <text x={8} y={l.y + 4} className="hg-lane-label">
-              line {l.line}
+              {t("line {line}", { line: l.line })}
             </text>
             <line x1={l.x1} x2={l.x2} y1={l.y} y2={l.y} className="hg-track" />
           </g>

@@ -5,6 +5,7 @@ import { announceHistoryChange, useHistoryChanged } from "../lib/historysync";
 import { mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
 import { Confirm, PREVIEW_UNSUPPORTED, previewConfirmText } from "./checkpoints";
+import { useTabActive } from "./branchtabs";
 import { TimeRestore } from "./timerestore";
 import { TxTableView } from "./txtable";
 import { ErrorLine } from "./ui";
@@ -53,6 +54,9 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
   graphRef.current = graph;
   const noteRef = useRef<HTMLParagraphElement>(null);
   const [focusNote, setFocusNote] = useState(false);
+  const active = useTabActive();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const readBackRef = useRef(false);
   const olderRef = useRef(0);
 
@@ -85,7 +89,7 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
       }
     };
     void load();
-    const id = setInterval(load, REFRESH_MS);
+    const id = setInterval(() => activeRef.current && void load(), REFRESH_MS);
     return () => {
       alive = false;
       clearInterval(id);
@@ -106,6 +110,10 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
     setPreviewing(false);
   }, [name, line]);
   useHistoryChanged(name, () => setTick((n) => n + 1));
+  // Back on this tab: read what changed meanwhile.
+  useEffect(() => {
+    if (active) setTick((n) => n + 1);
+  }, [active]);
   useEffect(() => {
     if (!pending) return;
     const id = setTimeout(() => (setPending(null), setPicked(null)), CONFIRM_MS);

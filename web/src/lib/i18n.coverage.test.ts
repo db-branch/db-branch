@@ -83,6 +83,8 @@ const JAPANESE_SHORT = new Set([
   "History line",
   "Load older",
   "Recorded range",
+  "Delete branch {name}",
+  "Reset branch {name}",
   "Restore here…",
   "Go back to",
   "just before #{tx}",

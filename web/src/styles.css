@@ -378,6 +378,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; margin: 0
 .rows.compact td, .rows.compact th { padding-top: 6px; padding-bottom: 6px; }
 .th-info { display: inline-flex; align-items: center; gap: 4px; }
 .segmented.small { display: inline-flex; }
+.tab-hint { margin: 0 0 var(--s3); }
+.segmented.tabs { display: flex; width: fit-content; max-width: 100%; margin-bottom: var(--s2); overflow-x: auto; }
+.segmented.tabs button { height: 28px; padding: 0 var(--s3); font-size: 13px; }
 .segmented.small button { height: 24px; padding: 0 8px; font-size: 12px; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .plain-list li { display: flex; align-items: center; gap: 8px; }
@@ -612,8 +615,9 @@ a.wordmark { color: inherit; text-decoration: none; }
 .brow-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brow-meta { display: flex; align-items: center; gap: var(--s3); padding-left: 20px; font-size: 12px; min-width: 0; max-width: 100%; }
 .brow-meta .mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.brow-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex: none; }
-.brow-actions { display: inline-flex; align-items: center; gap: 6px; }
+.brow-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex: 0 1 auto; min-width: 0; }
+.brow-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.brow > .confirm { margin: 0 var(--s3) var(--s2); }
 .brow-actions > button:not(.icon-button) { height: 28px; padding: 0 10px; font-size: 13px; }
 .copy-text.done { color: var(--ok); border-color: var(--ok); }
 .copy-text.failed { color: var(--bad); border-color: var(--bad); }
@@ -638,6 +642,7 @@ a.wordmark { color: inherit; text-decoration: none; }
 .facts.two dd.wide { grid-column: 2 / -1; }
 .brow-manage { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); }
 .brow-keep { display: flex; align-items: center; gap: var(--s2); }
+.brow-actions .brow-danger { display: inline-flex; gap: var(--s2); margin-left: 0; }
 .brow-danger { display: flex; gap: var(--s2); margin-left: auto; }
 .confirm { flex: 1 1 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; padding: var(--s2) var(--s3); border: 1px solid var(--bad); border-radius: var(--radius); background: color-mix(in srgb, var(--bad) 8%, var(--surface)); }
 .confirm-buttons { display: inline-flex; gap: var(--s2); }
@@ -672,7 +677,7 @@ li.brow.skeleton { height: 56px; border-radius: 0; border-bottom: 2px solid var(
   .base-row { height: var(--row); }
   .brow-main { flex-direction: column; align-items: stretch; gap: var(--s2); }
   .brow-id { flex: none; }
-  .brow-side { justify-content: flex-start; }
+  .brow-side { justify-content: flex-start; flex-wrap: wrap; }
   .segmented button { padding: 0 var(--s2); }
 }
 /* Touch: every target at least 40px. */

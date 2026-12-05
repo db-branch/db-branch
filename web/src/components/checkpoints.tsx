@@ -9,6 +9,7 @@ import { t } from "../lib/i18n";
 import { announceHistoryChange, useHistoryChanged } from "../lib/historysync";
 import { useLive } from "../lib/live";
 import { HistoryGraph } from "./historygraph";
+import { useTabActive } from "./branchtabs";
 import { Icon } from "./marks";
 import { MergeBranchModal } from "./mergebranch";
 import { Modal } from "./modal";
@@ -40,6 +41,12 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [fromTx, setFromTx] = useState<Record<number, string>>();
   const [tick, setTick] = useState(0);
+  const tabActive = useTabActive();
+  const tabActiveRef = useRef(tabActive);
+  tabActiveRef.current = tabActive;
+  useEffect(() => {
+    if (tabActive) setTick((n) => n + 1);
+  }, [tabActive]);
   const [selected, setSelected] = useState<GNode | null>(null);
   const [askingTx, setAskingTx] = useState(false);
   const [txPreview, setTxPreview] = useState<HistoryRestorePreview | null>(null);
@@ -125,7 +132,7 @@ function usePanel({ branch: b, ready, allow, onChange }: { branch: Branch; ready
         setFromTx(Object.fromEntries(ok.filter(([, , , f]) => !!f).map(([n, , , f]) => [n, f!])));
       });
     load();
-    const id = setInterval(load, EVENTS_MS);
+    const id = setInterval(() => tabActiveRef.current && load(), EVENTS_MS);
     return () => {
       live = false;
       clearInterval(id);

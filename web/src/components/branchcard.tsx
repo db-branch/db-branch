@@ -5,6 +5,7 @@ import { bytes, formatDateTime, relative } from "../lib/format";
 import { t } from "../lib/i18n";
 import { splitOwned } from "../lib/branchname";
 import { showCheckpoints } from "../lib/checkpoints";
+import { BranchTabs } from "./branchtabs";
 import { CheckpointPanel } from "./checkpoints";
 import { ForkBranch } from "./forkbranch";
 import { UpgradePanel } from "./upgrade";
@@ -262,6 +263,20 @@ export function BranchRow({
                 {t("Extend +4h")}
               </button>
             )}
+            {open && manage && !confirm && (resetAllowed || deleteAllowed) && (
+              <span className="brow-danger" data-tour="branch-danger">
+              {resetAllowed && (
+                <button type="button" data-tour="branch-reset" ref={(el) => void (triggers.current.reset = el)} disabled={!!resetWhy || working} title={resetWhy ?? t("Back to the data it started with")} aria-label={t("Reset branch {name}", { name: b.name })} onClick={() => ask({ type: "ask", what: "reset" })}>
+                  {t("Reset")}
+                </button>
+              )}
+              {deleteAllowed && (
+                <button type="button" ref={(el) => void (triggers.current.delete = el)} className="danger-button" disabled={!!deleteWhy || working} title={deleteWhy} aria-label={t("Delete branch {name}", { name: b.name })} onClick={() => ask({ type: "ask", what: "delete" })}>
+                  {t("Delete")}
+                </button>
+              )}
+              </span>
+            )}
           </span>
         </div>
       </div>
@@ -282,6 +297,37 @@ export function BranchRow({
         <p className="brow-note" role="status">
           {note}
         </p>
+      )}
+      {open && manage && confirm && (
+      <div
+        className="confirm"
+        role="group"
+        aria-label={confirm === "delete" ? t("Delete {name}?", { name: b.name }) : t("Reset {name}?", { name: b.name })}
+        onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), cancel())}
+      >
+        <span role="alert">
+          {confirm === "delete"
+            ? t("Delete {name}? Its data is lost. This cannot be undone.", { name: b.name })
+            : t("Reset {name} to the data of its Snapshot? Changes you made are lost. Checkpoints are kept.", { name: b.name })}
+        </span>
+        <span className="confirm-buttons">
+          <button type="button" ref={cancelButton} onClick={cancel}>
+            {t("Cancel")}
+          </button>
+          <button
+            type="button"
+            className="danger-button"
+            disabled={working}
+            onClick={() => {
+              const what = confirm;
+              ask({ type: "done" });
+              run(what === "delete" ? api.deleteBranch(b.name) : api.resetBranch(b.name), what === "reset" ? t("Reset started") : undefined);
+            }}
+          >
+            {confirm === "delete" ? t("Confirm delete") : t("Confirm reset")}
+          </button>
+        </span>
+      </div>
       )}
       <ErrorLine error={error} />
       {open && (
@@ -356,15 +402,6 @@ export function BranchRow({
               </>
             )}
           </dl>
-          {manage && !failed && showCheckpoints(b, (a) => allowed(can, a)) && (
-            <CheckpointPanel
-              branch={b}
-              ready={ready}
-              allow={(a) => allowed(can, a)}
-              onChange={onChange}
-              onFork={allowed(can, "branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined}
-            />
-          )}
           {manage ? (
             <div className="brow-manage">
               {more.length > 0 && ready && !extendWhy && (
@@ -381,66 +418,27 @@ export function BranchRow({
                   </div>
                 </div>
               )}
-              {confirm ? (
-                <div
-                  className="confirm"
-                  role="group"
-                  aria-label={confirm === "delete" ? t("Delete {name}?", { name: b.name }) : t("Reset {name}?", { name: b.name })}
-                  onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), cancel())}
-                >
-                  <span role="alert">
-                    {confirm === "delete"
-                      ? t("Delete {name}? Its data is lost. This cannot be undone.", { name: b.name })
-                      : t("Reset {name} to the data of its Snapshot? Changes you made are lost. Checkpoints are kept.", { name: b.name })}
-                  </span>
-                  <span className="confirm-buttons">
-                    <button type="button" ref={cancelButton} onClick={cancel}>
-                      {t("Cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      className="danger-button"
-                      disabled={working}
-                      onClick={() => {
-                        const what = confirm;
-                        ask({ type: "done" });
-                        run(what === "delete" ? api.deleteBranch(b.name) : api.resetBranch(b.name), what === "reset" ? t("Reset started") : undefined);
-                      }}
-                    >
-                      {confirm === "delete" ? t("Confirm delete") : t("Confirm reset")}
-                    </button>
-                  </span>
-                </div>
-              ) : (resetAllowed || deleteAllowed) ? (
-                <div className="brow-danger" data-tour="branch-danger">
-                  {resetAllowed && (
-                    <button type="button" data-tour="branch-reset" ref={(el) => void (triggers.current.reset = el)} disabled={!!resetWhy || working} title={resetWhy ?? t("Back to the data it started with")} onClick={() => ask({ type: "ask", what: "reset" })}>
-                      {t("Reset")}
-                    </button>
-                  )}
-                  {deleteAllowed && (
-                    <button type="button" ref={(el) => void (triggers.current.delete = el)} className="danger-button" disabled={!!deleteWhy || working} title={deleteWhy} onClick={() => ask({ type: "ask", what: "delete" })}>
-                      {t("Delete")}
-                    </button>
-                  )}
-                </div>
-              ) : null}
             </div>
           ) : (
             <p className="muted small">{t("Sign in to extend, reset or delete.")}</p>
           )}
-          {extra && (
-            <section className="branch-section">
-              <h2>{t("Transactions")}</h2>
-              {extra}
-            </section>
-          )}
-          {sql && (
-            <section className="branch-section">
-              <h2>SQL</h2>
-              {sql}
-            </section>
-          )}
+          <BranchTabs
+            branch={b.name}
+            tabs={[
+              ...(sql ? [{ id: "sql", label: "SQL", hint: "Run queries on this Branch.", body: sql }] : []),
+              ...(manage && !failed && showCheckpoints(b, (a) => allowed(can, a))
+                ? [
+                    {
+                      id: "checkpoints",
+                      label: "Checkpoints",
+                      hint: "Save the state before risky work, and go back to it later.",
+                      body: <CheckpointPanel branch={b} ready={ready} allow={(a) => allowed(can, a)} hideTitle onChange={onChange} onFork={allowed(can, "branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
+                    },
+                  ]
+                : []),
+              ...(extra ? [{ id: "transactions", label: "Transactions", hint: "Changes recorded on this Branch. Go back to any point in time.", body: extra }] : []),
+            ]}
+          />
         </div>
       )}
       {forking && (

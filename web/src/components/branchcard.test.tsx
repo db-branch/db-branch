@@ -62,8 +62,16 @@ describe("BranchRow as the page of the branch", () => {
     // Snapshot precedes Runtime on its own wide row so Runtime never gets an empty grid cell.
     expect(h).toMatch(/<dt>Snapshot<\/dt><dd class="wide">.*<dt>Runtime<\/dt><dd class="wide">/);
   });
+  it("puts the branch's own Reset and Delete in the row of actions at the top, away from the checkpoints", () => {
+    const h = row({ mode: "page" });
+    const actions = h.slice(h.indexOf('class="brow-actions"'), h.indexOf("brow-details"));
+    expect(actions).toContain('data-tour="branch-reset"');
+    expect(actions).toMatch(/class="danger-button"[^>]*>Delete</);
+    expect(h.indexOf('data-tour="branch-reset"')).toBeLessThan(h.indexOf("Checkpoints"));
+    expect(h.slice(h.indexOf("brow-details"))).not.toContain('data-tour="branch-reset"');
+  });
   it("shows the transactions section only when it is given", () => {
-    expect(row({ mode: "page" })).not.toContain("Transactions");
+    expect(row({ mode: "page" })).not.toContain(">Transactions<");
     const h = row({ mode: "page", extra: <p>TX BODY</p> });
     expect(h).toContain("TX BODY");
   });
@@ -101,11 +109,22 @@ describe("BranchRow: Pause and Resume", () => {
 });
 
 describe("BranchRow page: SQL", () => {
-  it("shows the transactions right after the checkpoints, above the SQL", () => {
+  it("shows SQL, Checkpoints and Transactions as tabs in that order, with SQL first", () => {
     const h = row({ mode: "page", sql: <p>SQL BODY</p>, extra: <p>TX BODY</p> });
-    expect(h).toContain("SQL BODY");
-    expect(h.indexOf("TX BODY")).toBeLessThan(h.indexOf("SQL BODY"));
-    expect(h).toMatch(/<h2>SQL<\/h2>/);
+    expect(h).toContain('role="tablist"');
+    expect(h.indexOf(">SQL</button>")).toBeLessThan(h.indexOf(">Checkpoints</button>"));
+    expect(h.indexOf(">Checkpoints</button>")).toBeLessThan(h.indexOf(">Transactions</button>"));
+    expect(h).toMatch(/aria-selected="true"[^>]*class="on"[^>]*>SQL</);
+    expect(h.indexOf("SQL BODY")).toBeLessThan(h.indexOf("TX BODY"));
+  });
+  it("has no tabs, just the section, when only one of them can be shown", () => {
+    const h = row({ mode: "page", extra: <p>TX BODY</p> }, branch({ checkpoints: false }));
+    expect(h).not.toContain('role="tablist"');
+    expect(h).toContain("<h2>Transactions</h2>");
+  });
+  it("has the Checkpoints panel without its own title inside the tab", () => {
+    const h = row({ mode: "page", sql: <p>SQL BODY</p> });
+    expect(h).not.toContain('class="cps-title"');
   });
   it("shows owner_name in details while keeping owner id in title", () => {
     const h = row({ mode: "page" }, branch({ owner: "sso:alice", owner_name: "alice@example.com" }));
