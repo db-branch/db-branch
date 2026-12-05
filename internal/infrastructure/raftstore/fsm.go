@@ -233,7 +233,8 @@ type BranchOwner struct {
 // 36: MariaDB runtimes, bases, and branches: older nodes (0.4.5 and earlier)
 // reject "mariadb" in RuntimeRef.UnmarshalText, so any Raft command or
 // artifact carrying MariaDB waits for protocol 36 (domain.ProtocolMariaDB).
-const Protocol = domain.ProtocolMariaDB
+// (domain.ProtocolSeats): touch_seat records the day a person signed in.
+const Protocol = domain.ProtocolSeats
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -250,6 +251,7 @@ var opProtocol = map[string]int{
 	"put_token": 8, "delete_token": 8,
 	"put_module_data": 9, "delete_module_data": 9,
 	"start_trial":      10,
+	"touch_seat":       domain.ProtocolSeats,
 	"set_base_refresh": 11, "record_base_refresh_run": 11, "clear_base_refresh": 11,
 	"put_update_check": 12, "start_rollout": 12, "record_rollout": 12,
 	"set_base_replica_nodes": 13, "remove_replica": 13,
@@ -484,6 +486,9 @@ func StartTrial(at time.Time) Command {
 	return Command{Op: "start_trial", Name: at.UTC().Format(time.RFC3339)}
 }
 
+// TouchSeat records that person id signed in on day ("2006-01-02", UTC).
+func TouchSeat(id, day string) Command { return Command{Op: "touch_seat", Name: id, Key: day} }
+
 // SetBaseRefresh stores a base's refresh schedule (its last run is kept);
 // RecordBaseRefreshRun stores the outcome of a run; ClearBaseRefresh removes
 // the schedule.
@@ -651,6 +656,9 @@ func (c Command) complete() bool {
 		return c.User != nil && c.User.ID != ""
 	case "delete_user":
 		return c.Name != ""
+	case "touch_seat":
+		_, err := time.Parse(domain.SeatDayLayout, c.Key)
+		return c.Name != "" && err == nil
 	case "put_module_data", "delete_module_data":
 		return c.Name != "" && c.Key != ""
 	case "set_base_refresh":
@@ -804,6 +812,26 @@ func (f *FSM) apply(c Command) error {
 		}
 		if domain.TrialStartedIn(s.Settings[domain.TrialScope]).IsZero() {
 			s.Settings[domain.TrialScope] = map[string]string{domain.TrialKey: c.Name}
+		}
+	case "touch_seat":
+		if s.Settings == nil {
+			s.Settings = map[string]map[string]string{}
+		}
+		seats := s.Settings[domain.SeatScope]
+		if seats == nil {
+			seats = map[string]string{}
+			s.Settings[domain.SeatScope] = seats
+		}
+		if cur, ok := seats[c.Name]; !ok || c.Key > cur { // days sort as text
+			seats[c.Name] = c.Key
+		}
+		// The command's own day is the clock, so every node drops the same rows.
+		day, _ := time.Parse(domain.SeatDayLayout, c.Key)
+		oldest := domain.SeatDay(day.AddDate(0, 0, -domain.SeatRetentionDays))
+		for id, d := range seats {
+			if d < oldest {
+				delete(seats, id)
+			}
 		}
 	case "init_service_ids":
 		if s.ServiceIDs == nil {

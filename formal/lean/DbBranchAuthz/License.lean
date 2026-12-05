@@ -47,8 +47,8 @@ def currentPlan : Plan → Plan
 
 /-- planFeatures in pkg/ext/license/license.go:94-98. -/
 def planFeatures : Plan → List Feature
-  | .lite     => [.history]
-  | .team     => [.users, .history]
+  | .lite     => [.users, .audit, .sso, .history]
+  | .team     => [.users, .audit, .sso, .history]
   | .business => [.users, .audit, .sso, .history]
   | _         => []
 
@@ -68,11 +68,11 @@ def License.has (l : License) (f : Feature) : Bool :=
 def License.covers (l : License) (module : String) : Bool :=
   l.modules.any (fun m => m == module || m == "*")
 
-/-- License.State in pkg/ext/license/license.go:174-184. -/
-def License.state (l : License) (now : Nat) (nodes : Nat) : LicenseState :=
-  if l.maxNodes > 0 && nodes > l.maxNodes then
-    .overNodes
-  else if now < l.expires then
+/-- License.State in pkg/ext/license/license.go. The number of nodes is not
+    limited any more: `maxNodes` and `nodes` are read and ignored, and
+    `overNodes` is never returned. -/
+def License.state (l : License) (now : Nat) (_nodes : Nat) : LicenseState :=
+  if now < l.expires then
     .valid
   else if now < l.expires + l.graceDays then
     .grace

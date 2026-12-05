@@ -724,10 +724,16 @@ theorem license_usable_iff_valid_or_grace (l : License) (now nodes : Nat) :
       (l.state now nodes = .valid ∨ l.state now nodes = .grace) := by
   cases h : l.state now nodes <;> simp [LicenseState.usable]
 
-theorem license_over_nodes_never_usable (l : License) (now nodes : Nat)
-    (hMax : l.maxNodes > 0) (hOver : nodes > l.maxNodes) :
-    (l.state now nodes).usable = false := by
-  simp [License.state, hMax, hOver, LicenseState.usable]
+/-- The number of nodes never changes a licence's state, and the state is never `overNodes`. -/
+theorem license_state_ignores_nodes (l : License) (now n1 n2 : Nat) :
+    l.state now n1 = l.state now n2 ∧ l.state now n1 ≠ .overNodes := by
+  unfold License.state
+  refine ⟨rfl, ?_⟩
+  split
+  · intro h; cases h
+  · split
+    · intro h; cases h
+    · intro h; cases h
 
 /-! ## F-14 Multi-User OSS Theorems -/
 

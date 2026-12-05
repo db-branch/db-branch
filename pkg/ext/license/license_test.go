@@ -57,8 +57,9 @@ func TestCheck_正しく発行されたライセンスは通り状態を判断�
 	if license.Expired.Usable() || license.OverNodes.Usable() {
 		t.Error("expired and over-nodes are not usable")
 	}
-	if _, st, _ := license.Check(pub, key, "audit", t0, 4); st != license.OverNodes {
-		t.Errorf("4 nodes: %s", st)
+	// The number of nodes is no longer limited: max_nodes is read and ignored.
+	if _, st, _ := license.Check(pub, key, "audit", t0, 4000); st != license.Valid {
+		t.Errorf("many nodes: %s, want valid", st)
 	}
 	if _, _, err := license.Check(pub, key, "billing", t0, 1); !errors.Is(err, license.ErrNotCovered) {
 		t.Errorf("module not bought: %v", err)
@@ -139,31 +140,18 @@ func Test鍵の扱いの失敗(t *testing.T) {
 	}
 }
 
-func TestPlan_プランごとに使える機能が増える(t *testing.T) {
-	for _, c := range []struct {
-		plan string
-		has  []string
-		not  []string
-	}{
-		{license.Lite, []string{license.FeatureHistory}, []string{license.FeatureDiff, license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureMasking}},
-		{license.Team, []string{license.FeatureUsers, license.FeatureHistory}, []string{license.FeatureDiff, license.FeatureAudit, license.FeatureSSO, license.FeatureMasking}},
-		{license.Business, []string{license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureHistory}, []string{license.FeatureDiff, license.FeatureMasking}},
-		// Keys issued under the earlier plans read as the plan that replaced them.
-		{"startup", []string{license.FeatureUsers, license.FeatureHistory}, []string{license.FeatureAudit, license.FeatureDiff}},
-		{"growth", []string{license.FeatureUsers}, []string{license.FeatureSSO}},
-		{"enterprise", []string{license.FeatureAudit, license.FeatureSSO}, []string{license.FeatureMasking}},
-		{"", []string{license.FeatureAudit, license.FeatureSSO}, []string{license.FeatureMasking}},
-	} {
-		l := license.License{Plan: c.plan}
-		for _, f := range c.has {
+func TestPlan_どのプランでも有料モジュールの機能がすべて使える(t *testing.T) {
+	all := []string{license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureHistory}
+	for _, plan := range []string{license.Lite, license.Team, license.Business, "startup", "growth", "enterprise", ""} {
+		l := license.License{Plan: plan}
+		for _, f := range all {
 			if !l.Has(f) {
-				t.Errorf("%q should have %s", c.plan, f)
+				t.Errorf("%q should have %s", plan, f)
 			}
 		}
-		for _, f := range c.not {
-			if l.Has(f) {
-				t.Errorf("%q should not have %s", c.plan, f)
-			}
+		// Discontinued, opt-in features stay opt-in.
+		if l.Has(license.FeatureMasking) || l.Has(license.FeatureDiff) {
+			t.Errorf("%q must not have masking or diff", plan)
 		}
 	}
 	if (license.License{Plan: "bogus"}).Has(license.FeatureUsers) {
@@ -174,9 +162,60 @@ func TestPlan_プランごとに使える機能が増える(t *testing.T) {
 	}
 }
 
-func TestPlan_プランがノード数の上限を決める(t *testing.T) {
-	if license.PlanNodes(license.Lite) != 3 || license.PlanNodes(license.Team) != 5 || license.PlanNodes(license.Business) != 10 || license.PlanNodes("bogus") != 0 {
-		t.Error("nodes a plan allows")
+func TestSeats_プランが人数の上限を決めMaxUsersが上書きする(t *testing.T) {
+	for _, c := range []struct {
+		l    license.License
+		want int
+	}{
+		{license.License{Plan: license.Lite}, 20},
+		{license.License{Plan: license.Team}, 20},
+		{license.License{Plan: license.Business}, 0},
+		{license.License{Plan: "startup"}, 20},
+		{license.License{Plan: "enterprise"}, 0},
+		{license.License{Plan: ""}, 0},
+		{license.License{Plan: license.Team, MaxUsers: 50}, 50},
+		{license.License{Plan: license.Business, MaxUsers: 100}, 100},
+		{license.License{Plan: license.Team, MaxUsers: -3}, 20},
+		{license.License{Plan: "bogus"}, license.FreeUsers},
+	} {
+		if got := c.l.Seats(); got != c.want {
+			t.Errorf("%+v: Seats() = %d, want %d", c.l, got, c.want)
+		}
+	}
+	if license.PlanUsers(license.Team) != 20 || license.PlanUsers(license.Business) != 0 || license.PlanUsers("bogus") != license.FreeUsers {
+		t.Error("PlanUsers")
+	}
+}
+
+func TestFree_キーなしでも5人までは有料モジュールがすべて使えて期限がない(t *testing.T) {
+	l := license.Free()
+	if l.Seats() != 5 || license.FreeUsers != 5 || l.Plan != license.PlanFree {
+		t.Fatalf("Free = %+v, seats %d", l, l.Seats())
+	}
+	for _, f := range []string{license.FeatureUsers, license.FeatureAudit, license.FeatureSSO, license.FeatureHistory} {
+		if !l.Has(f) {
+			t.Errorf("Free should have %s", f)
+		}
+	}
+	if !l.Covers("auth") || !l.Covers("fsx") || l.Has(license.FeatureMasking) || l.Has(license.FeatureDiff) {
+		t.Error("Free covers every paid module but not the discontinued opt-ins")
+	}
+	if st := l.State(t0.AddDate(50, 0, 0), 9999); st != license.Valid {
+		t.Errorf("Free never expires: %s", st)
+	}
+}
+
+func TestVerify_人数の項目は署名されて戻り古い鍵はそれを持たない(t *testing.T) {
+	root, issuing := license.NewLocalSigner(), license.NewLocalSigner()
+	l := lic()
+	l.Plan, l.MaxUsers = license.Team, 35
+	got, err := license.Verify(root.Public(), issue(t, root, issuing, l))
+	if err != nil || got.MaxUsers != 35 || got.Seats() != 35 {
+		t.Fatalf("Verify = %+v %v", got, err)
+	}
+	old, err := license.Verify(root.Public(), issue(t, root, issuing, lic()))
+	if err != nil || old.MaxUsers != 0 {
+		t.Fatalf("a key without max_users: %+v %v", old, err)
 	}
 }
 

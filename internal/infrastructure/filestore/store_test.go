@@ -713,3 +713,31 @@ func TestStore_ModuleDataStampとUsersStampが変更で更新される(t *testin
 		t.Fatalf("external store instance did not see stamp change: %q", stAfter)
 	}
 }
+
+func TestSeats_席の台帳はログインの日を記録する(t *testing.T) {
+	s, path := newStore(t)
+	if seats, err := s.Seats(ctx); err != nil || len(seats) != 0 {
+		t.Fatalf("empty: %v %v", seats, err)
+	}
+	day := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	if err := s.TouchSeat(ctx, "alice", day); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TouchSeat(ctx, "alice", day.AddDate(0, 0, -3)); err != nil { // an earlier day does not replace
+		t.Fatal(err)
+	}
+	again := &filestore.Store{Path: path}
+	seats, _ := again.Seats(ctx)
+	if got := seats["alice"]; !got.Equal(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("seats = %v", seats)
+	}
+	broken := filepath.Join(t.TempDir(), "x.json")
+	_ = os.WriteFile(broken, []byte("{"), 0o600)
+	b := &filestore.Store{Path: broken}
+	if _, err := b.Seats(ctx); err == nil {
+		t.Error("broken: want error")
+	}
+	if err := b.TouchSeat(ctx, "alice", day); err == nil {
+		t.Error("broken: want error")
+	}
+}

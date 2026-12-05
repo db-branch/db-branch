@@ -453,6 +453,34 @@ func (s *Store) StartTrial(_ context.Context, at time.Time) (time.Time, error) {
 	return started, err
 }
 
+// TouchSeat records that id signed in on the day of at (an earlier day than
+// the one recorded is ignored).
+func (s *Store) TouchSeat(_ context.Context, id string, at time.Time) error {
+	return s.update(func(st *state) error {
+		if st.Settings == nil {
+			st.Settings = map[string]map[string]string{}
+		}
+		seats := st.Settings[domain.SeatScope]
+		if seats == nil {
+			seats = map[string]string{}
+			st.Settings[domain.SeatScope] = seats
+		}
+		if day := domain.SeatDay(at); day > seats[id] {
+			seats[id] = day
+		}
+		return nil
+	})
+}
+
+// Seats is every person's last sign-in day.
+func (s *Store) Seats(context.Context) (map[string]time.Time, error) {
+	st, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	return domain.SeatsIn(st.Settings[domain.SeatScope]), nil
+}
+
 // ClusterID is the recorded cluster id ("" before one is, or when the file
 // cannot be read).
 func (s *Store) ClusterID(context.Context) string {

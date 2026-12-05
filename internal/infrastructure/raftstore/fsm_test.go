@@ -1127,3 +1127,37 @@ func TestFSM_MariaDBコマンドはプロトコル36を要求する(t *testing.T
 		t.Errorf("PutRuntimeArtifacts(mysql) Needs() = %d, want %d", got, domain.ProtocolRuntimeArtifacts)
 	}
 }
+
+func TestFSM_席の台帳は人ごとに最終ログイン日を持ち古い行を落とす(t *testing.T) {
+	f := raftstore.NewFSM()
+	apply(t, f, raftstore.TouchSeat("alice", "2026-08-01"))
+	apply(t, f, raftstore.TouchSeat("bob", "2026-11-30"))
+	apply(t, f, raftstore.TouchSeat("alice", "2026-12-01")) // a later day replaces
+	apply(t, f, raftstore.TouchSeat("alice", "2026-11-01")) // an earlier day (another node's clock) does not
+	got := f.State().Settings[domain.SeatScope]
+	if got["alice"] != "2026-12-01" || got["bob"] != "2026-11-30" {
+		t.Fatalf("seats = %v", got)
+	}
+	// A row older than SeatRetentionDays before the command's day is dropped.
+	apply(t, f, raftstore.TouchSeat("carol", "2026-12-01"))
+	apply(t, f, raftstore.TouchSeat("dave", "2027-03-15"))
+	got = f.State().Settings[domain.SeatScope]
+	if _, ok := got["alice"]; ok || got["dave"] != "2027-03-15" {
+		t.Errorf("old rows stay: %v", got)
+	}
+}
+
+func TestCommand_席の記録は名前と日付のないものを断る(t *testing.T) {
+	for _, c := range []raftstore.Command{raftstore.TouchSeat("", "2026-12-01"), raftstore.TouchSeat("alice", ""), raftstore.TouchSeat("alice", "garbage")} {
+		f := raftstore.NewFSM()
+		if res := f.Apply(&raft.Log{Data: mustEncode(c)}); res == nil {
+			t.Errorf("%+v: want an error", c)
+		}
+		if len(f.State().Settings[domain.SeatScope]) != 0 {
+			t.Errorf("%+v: recorded", c)
+		}
+	}
+	if n := (raftstore.TouchSeat("alice", "2026-12-01")).Needs(); n != domain.ProtocolSeats || raftstore.Protocol != domain.ProtocolSeats {
+		t.Errorf("touch_seat needs %d, Protocol %d", n, raftstore.Protocol)
+	}
+}

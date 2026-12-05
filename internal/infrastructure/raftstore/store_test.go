@@ -1375,3 +1375,25 @@ func TestCaughtUp_まだリーダーに会っていない起動直後のノー�
 		t.Error("a node that has heard from no leader reports it is up to date")
 	}
 }
+
+func TestStore_席の台帳はログインの日を記録しすべての節が知るまで書かない(t *testing.T) {
+	c := newCluster(t, 1)
+	l := c.leader(t)
+	if seats, err := l.Seats(ctx); err != nil || len(seats) != 0 {
+		t.Fatalf("empty: %v %v", seats, err)
+	}
+	day := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	if err := l.TouchSeat(ctx, "alice", day); err != nil {
+		t.Fatal(err)
+	}
+	seats, _ := l.Seats(ctx)
+	if got := seats["alice"]; !got.Equal(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("seats = %v", seats)
+	}
+	c2 := newCluster(t, 1)
+	l2 := c2.leader(t)
+	_ = l2.PutNode(ctx, domain.Node{Name: "old", Protocol: 36})
+	if err := l2.TouchSeat(ctx, "alice", day); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Errorf("an older member: %v", err)
+	}
+}

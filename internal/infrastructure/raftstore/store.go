@@ -737,6 +737,16 @@ func (s *Store) StartTrial(ctx context.Context, at time.Time) (time.Time, error)
 	return s.TrialStarted(ctx)
 }
 
+// TouchSeat records that id signed in on the day of at.
+func (s *Store) TouchSeat(ctx context.Context, id string, at time.Time) error {
+	return s.Apply(ctx, TouchSeat(id, domain.SeatDay(at)))
+}
+
+// Seats is every person's last sign-in day.
+func (s *Store) Seats(context.Context) (map[string]time.Time, error) {
+	return domain.SeatsIn(s.fsm.State().Settings[domain.SeatScope]), nil
+}
+
 func (s *Store) ListTokens(context.Context) ([]domain.APIToken, error) {
 	var out []domain.APIToken
 	for _, t := range s.fsm.State().Tokens {
