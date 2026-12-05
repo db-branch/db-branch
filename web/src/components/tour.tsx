@@ -3,6 +3,7 @@
 import { CSSProperties, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { placePopover, resolveSteps, TourLink, TourStep } from "../lib/tour";
 import { t } from "../lib/i18n";
+import { showTab, takeRequestedTab } from "../lib/tabs";
 
 export function TourCard({
   id,
@@ -100,6 +101,18 @@ export function Tour({
   const [, redraw] = useState(0);
   const card = useRef<HTMLDivElement>(null);
   const step = list[index];
+  // The checkpoints are a tab of the branch page: show it for its step.
+  const stepId = step?.id;
+  useEffect(() => {
+    if (stepId !== "checkpoints") return;
+    showTab("checkpoints");
+    // The panel is shown on the next frame: scroll to it then.
+    const raf = requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-tour=checkpoints]")?.scrollIntoView?.({ block: "center", behavior: reduced() ? "auto" : "smooth" }));
+    return () => {
+      cancelAnimationFrame(raf);
+      takeRequestedTab(); // nobody showed it: do not leave it for a later page
+    };
+  }, [stepId]);
 
   const next = useCallback(() => (index >= list.length - 1 ? onClose() : setIndex(index + 1)), [index, list.length, onClose, setIndex]);
   const back = useCallback(() => setIndex(Math.max(0, index - 1)), [index, setIndex]);

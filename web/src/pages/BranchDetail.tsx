@@ -6,6 +6,7 @@ import { ConnectPanel } from "../components/connect";
 import { ForkBranch } from "../components/forkbranch";
 import { UpgradePanel } from "../components/upgrade";
 import { BranchHistory } from "../components/branchhistory";
+import { BranchTabs, type BranchTab } from "../components/branchtabs";
 import { SqlRunner } from "../components/sqlrunner";
 import { engineLabel } from "../lib/format";
 import { hasHistoryModule } from "../lib/history";
@@ -79,29 +80,13 @@ export function BranchDetail({ name }: { name: string }) {
   const upgradeFeature = engineHasFeature(caps, engine, "upgrade");
   const sections: BranchSection[] = [];
   if (ready && can("branch.connect")) sections.push({ id: "connect", title: t("Connect"), body: <ConnectPanel branch={b.name} proxy={b.proxy} /> });
-  if (["ready", "restoring"].includes(b.status)) {
-    if (cpFeature === false && ["branch.checkpoint", "branch.restore", "branch.checkpoint.delete", "branch.checkpoint_delete"].some(can)) {
-      sections.push({
-        id: "checkpoints",
-        title: "Checkpoints",
-        body: (
-          <p className="muted small">
-            {t("Not supported for this engine")}: {t("Checkpoints are not supported for this engine.")}
-          </p>
-        ),
-      });
-    } else if (showCheckpoints(b, can)) {
-      sections.push({
-        id: "checkpoints",
-        title: "Checkpoints",
-        body: <CheckpointPanel branch={b} ready={ready} allow={can} hideTitle onFork={can("branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
-      });
-    }
-  }
+  // SQL, Checkpoints and Transactions are tabs of one section, in that order.
+  const tabs: BranchTab[] = [];
   if (ready && can("branch.query")) {
-    sections.push({
+    tabs.push({
       id: "sql",
-      title: "SQL",
+      label: "SQL",
+      hint: "Run queries on this Branch.",
       body:
         queryFeature === false ? (
           <p className="muted small">
@@ -112,7 +97,27 @@ export function BranchDetail({ name }: { name: string }) {
         ),
     });
   }
-  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) sections.push({ id: "history", title: t("Transactions"), body: <BranchHistory name={b.name} /> });
+  if (["ready", "restoring"].includes(b.status)) {
+    if (cpFeature === false && ["branch.checkpoint", "branch.restore", "branch.checkpoint.delete", "branch.checkpoint_delete"].some(can)) {
+      tabs.push({
+        id: "checkpoints",
+        label: "Checkpoints",
+        body: (
+          <p className="muted small">
+            {t("Not supported for this engine")}: {t("Checkpoints are not supported for this engine.")}
+          </p>
+        ),
+      });
+    } else if (showCheckpoints(b, can)) {
+      tabs.push({
+        id: "checkpoints",
+        label: "Checkpoints",
+        body: <CheckpointPanel branch={b} ready={ready} allow={can} hideTitle onFork={can("branch.fork") ? (cp) => setForking({ checkpoint: cp }) : undefined} />,
+      });
+    }
+  }
+  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} /> });
+  if (tabs.length > 0) sections.push({ id: "tabs", title: "", body: <BranchTabs bare branch={b.name} tabs={tabs} /> });
   if (ready && can("branch.upgrade")) {
     sections.push({
       id: "upgrade",

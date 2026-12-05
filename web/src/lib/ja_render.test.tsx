@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Base, Branch, Checkpoint, Line } from "../api";
 import { BranchRow } from "../components/branchcard";
 import { PanelBody, type Panel } from "../components/checkpoints";
+import { TimeRestore } from "../components/timerestore";
 import { TtlBar } from "../components/marks";
 import { ScopeForm } from "../components/scopeform";
 import { Sparkline, sparkTitle } from "../components/sparkline";
@@ -121,19 +122,8 @@ describe("Japanese UI rendering", () => {
       setAskingTx: noop,
       txPreview: null,
       previewingTx: false,
-      previewingTime: false,
       requestTxRestore: noop,
-      timeRestoreAvailable: false,
-      timeInput: "",
-      setTimeInput: noop,
-      timeLine: 0,
-      setTimeLine: noop,
-      timePreview: null,
-      timeAsk: null,
       previewSupported: true,
-      previewTimeRestore: noop,
-      confirmTimeRestore: noop,
-      cancelTimeRestore: noop,
       restoreCheckpoint: noop,
       deleteCheckpoint: noop,
       restoreTx: noop,
@@ -152,32 +142,27 @@ describe("Japanese UI rendering", () => {
     expect(delHtml).toContain("削除を実行");
     expect(delHtml).not.toContain("Confirm delete");
 
-    const preHtml = renderToStaticMarkup(
-      <PanelBody
-        p={{
-          ...panel,
-          asking: null,
-          timeRestoreAvailable: true,
-          timePreview: { dry_run: true, line: 0, base: "@reset", replay: 2, gtid: "u:9", time: new Date().toISOString() },
-        }}
-        onExpand={noop}
-      />,
-    );
+    const timeProps = {
+      branch: "dev-test",
+      range: { newest: "2026-11-12T10:30:00Z", oldest: "2026-11-12T09:00:00Z" },
+      value: "2026-11-12T10:08:00",
+      working: false,
+      previewing: false,
+      previewSupported: true,
+      preview: null,
+      ask: null,
+      onValue: noop,
+      onPreview: noop,
+      onCancel: noop,
+      onConfirm: noop,
+      saveFirst: { onSave: noop },
+    };
+    const preHtml = renderToStaticMarkup(<TimeRestore {...timeProps} preview={{ dry_run: true, line: 0, base: "@reset", replay: 2, gtid: "u:9", time: new Date().toISOString() }} />);
+    expect(preHtml).toContain("時刻を指定して復元");
     expect(preHtml).toContain("作成時の状態 を復元し、#9");
     expect(preHtml).toContain("2 件のトランザクションを再生します");
 
-    const unsupportedHtml = renderToStaticMarkup(
-      <PanelBody
-        p={{
-          ...panel,
-          asking: null,
-          timeRestoreAvailable: true,
-          previewSupported: false,
-          timeAsk: { line: 0, time: "2026-11-12T10:08:00Z" },
-        }}
-        onExpand={noop}
-      />,
-    );
+    const unsupportedHtml = renderToStaticMarkup(<TimeRestore {...timeProps} previewSupported={false} ask={{ time: "2026-11-12T10:08:00Z" }} />);
     expect(unsupportedHtml).toContain("の時点へ復元しますか？");
     expect(unsupportedHtml).toContain("現在の history モジュールは復元プレビューに未対応です。");
   });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type HistoryRestorePreview, type HistoryStatus, type HistoryTx } from "../api";
-import { filterTxs, firstLine, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
+import { filterTxs, firstLine, historyRange, lineChoices, previousTx, toLocalInput, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
 
 describe("hasHistoryModule", () => {
   it("is true only when the history module is loaded", () => {
@@ -133,5 +133,61 @@ describe("hasRestorePreview and prepareHistoryRestore", () => {
     expect(oldRes).toEqual({ supported: false, known: true, preview: null });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith("/v1/ext/history/status?node=n2", expect.anything());
+  });
+});
+
+const mkTx = (n: number, time: string): HistoryTx => ({ gtid: `u:${n}`, time, sql: "", truncated: false, tables: [], inserted: 0, updated: 0, deleted: 0, ddl: false, file: "f" });
+
+describe("historyRange", () => {
+  it("is the newest and the oldest recorded time when everything is loaded", () => {
+    const r = historyRange([mkTx(3, "2026-11-12T10:03:00Z"), mkTx(1, "2026-11-12T10:01:00Z")], false);
+    expect(r).toEqual({ newest: "2026-11-12T10:03:00Z", oldest: "2026-11-12T10:01:00Z" });
+  });
+  it("has no oldest while older transactions are still unread, and nothing when empty", () => {
+    expect(historyRange([mkTx(3, "2026-11-12T10:03:00Z")], true)).toEqual({ newest: "2026-11-12T10:03:00Z", oldest: undefined });
+    expect(historyRange([], false)).toBeNull();
+  });
+});
+
+describe("toLocalInput", () => {
+  it("writes an instant as the local time a datetime-local field takes", () => {
+    expect(toLocalInput(new Date(2026, 10, 12, 9, 8, 7).toISOString())).toBe("2026-11-12T09:08:07");
+    expect(toLocalInput("nonsense")).toBe("");
+  });
+});
+
+describe("previousTx", () => {
+  const items = [mkTx(3, "c"), mkTx(2, "b"), mkTx(1, "a")];
+  it("is the next older transaction in a newest-first list", () => {
+    expect(previousTx(items, "u:3")?.gtid).toBe("u:2");
+  });
+  it("is undefined for the oldest one or an unknown one", () => {
+    expect(previousTx(items, "u:1")).toBeUndefined();
+    expect(previousTx(items, "u:9")).toBeUndefined();
+  });
+});
+
+describe("lineChoices", () => {
+  const ls = [
+    { line: 0, live: false, parent: null, from: "" },
+    { line: 1, live: false, parent: 0, from: "a" },
+    { line: 2, live: true, parent: 0, from: "b" },
+  ];
+  it("offers one choice per lane drawn on the graph, on its newest line, named as the graph names it", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 1]]);
+    expect(lineChoices(ls, lane, 2)).toEqual({ choices: [{ line: 0, lane: 0 }, { line: 2, lane: 1 }], line: 2 });
+  });
+  it("starts on the live line and never picks one the branch does not have", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 2]]);
+    expect(lineChoices(ls, lane, null).line).toBe(2);
+    expect(lineChoices(ls, lane, 7).line).toBe(2);
+    expect(lineChoices(ls, lane, 0).line).toBe(0);
+  });
+  it("has no choice to make with one lane", () => {
+    expect(lineChoices([ls[0]], new Map([[0, 0]]), null).choices).toHaveLength(1);
+  });
+  it("moves a line that continues another's lane to that lane's newest line", () => {
+    const lane = new Map([[0, 0], [1, 1], [2, 1]]);
+    expect(lineChoices(ls, lane, 1).line).toBe(2);
   });
 });

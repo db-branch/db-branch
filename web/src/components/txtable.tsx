@@ -1,12 +1,12 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { HistoryTx } from "../api";
 import { formatDateTime, formatTime } from "../lib/format";
-import { filterTxs, firstLine, rowsLabel, tablesOf, TxFilter, txNumber } from "../lib/history";
+import { filterTxs, firstLine, previousTx, rowsLabel, tablesOf, TxFilter, txNumber } from "../lib/history";
 import { t } from "../lib/i18n";
 
 // TxTableView lists recorded transactions (newest first) with a search and a
-// table filter. The statement opens to its full text. Read only: a restore is
-// chosen on the graph.
+// table filter. The statement opens to its full text. With restore, each row
+// can take the branch back to just before or just after it.
 export function TxTableView({
   items,
   filter,
@@ -14,7 +14,7 @@ export function TxTableView({
   more,
   loading,
   onMore,
-  line,
+  restore,
 }: {
   items: HistoryTx[];
   filter: TxFilter;
@@ -22,12 +22,16 @@ export function TxTableView({
   more: boolean;
   loading: boolean;
   onMore: () => void;
-  line: number;
+  // restore: a row can take the branch back to just before or just after it. picked is the
+  // row whose way back is being chosen; panel is what the person confirms there.
+  restore?: { why?: string; busy: boolean; picked: { gtid: string; when: "before" | "after" } | null; onPick: (tx: HistoryTx, when: "before" | "after") => void; onClose: () => void; panel: ReactNode };
 }): ReactNode {
+  const uid = useId();
   const shown = filterTxs(items, filter);
   const tables = tablesOf(items);
   return (
     <div className="tx-table">
+      {items.length > 0 && (
       <div className="tx-filter">
         <input type="search" value={filter.text} placeholder={t("Search statements")} aria-label={t("Search statements")} onChange={(e) => onFilter({ ...filter, text: e.target.value })} />
         <select value={filter.table} aria-label={t("Table")} onChange={(e) => onFilter({ ...filter, table: e.target.value })}>
@@ -38,10 +42,10 @@ export function TxTableView({
             </option>
           ))}
         </select>
-        <span className="muted small">{t("line {line}", { line })}</span>
       </div>
+      )}
       {items.length === 0 ? (
-        <p className="muted small">{t("No transactions")}</p>
+        <p className="muted small">{t("No transactions recorded yet. Once changes to this Branch are recorded, they are listed here and you can go back to any point.")}</p>
       ) : shown.length === 0 ? (
         <p className="muted small">{t("No match")}</p>
       ) : (
@@ -54,11 +58,12 @@ export function TxTableView({
                 <th scope="col">Rows</th>
                 <th scope="col">Tables</th>
                 <th scope="col">Statement</th>
+                {restore && <th scope="col">{t("Restore")}</th>}
               </tr>
             </thead>
             <tbody>
-              {shown.map((x) => (
-                <tr key={x.gtid}>
+              {shown.flatMap((x) => [
+                <tr key={x.gtid} className={restore?.picked?.gtid === x.gtid ? "chosen" : ""}>
                   <td className="mono">#{txNumber(x.gtid)}</td>
                   <td className="mono muted" title={formatDateTime(x.time)}>
                     {formatTime(x.time)}
@@ -76,8 +81,43 @@ export function TxTableView({
                       ""
                     )}
                   </td>
-                </tr>
-              ))}
+                  {restore && (
+                    <td className="tx-restore">
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={!!restore.why || restore.busy}
+                        data-tx-restore={x.gtid}
+                        title={restore.why ?? t("Go back to the state around this transaction")}
+                        aria-label={t("Restore here, transaction #{tx}", { tx: txNumber(x.gtid) })}
+                        aria-expanded={restore.picked?.gtid === x.gtid}
+                        aria-controls={restore.picked?.gtid === x.gtid ? `${uid}-restore-${txNumber(x.gtid)}` : undefined}
+                        onClick={() => (restore.picked?.gtid === x.gtid ? restore.onClose() : restore.onPick(x, "after"))}
+                      >
+                        {t("Restore here…")}
+                      </button>
+                    </td>
+                  )}
+                </tr>,
+                ...(restore?.picked?.gtid === x.gtid
+                  ? [
+                      <tr key={`${x.gtid}-restore`} className="tx-restore-row">
+                        <td colSpan={6} id={`${uid}-restore-${txNumber(x.gtid)}`}>
+                          <fieldset className="tx-when">
+                            <legend className="small">{t("Go back to")}</legend>
+                            {(["before", "after"] as const).map((w) => (
+                              <label key={w} className="small">
+                                <input type="radio" autoFocus={w === restore.picked!.when} name={`${uid}-when-${txNumber(x.gtid)}`} checked={restore.picked!.when === w} disabled={restore.busy || (w === "before" && !previousTx(items, x.gtid))} title={w === "before" && !previousTx(items, x.gtid) ? t("There is no earlier recorded transaction to go back to, or older ones are not loaded yet.") : undefined} onChange={() => restore.onPick(x, w)} />{" "}
+                                {w === "before" ? t("just before #{tx}", { tx: txNumber(x.gtid) }) : t("just after #{tx}", { tx: txNumber(x.gtid) })}
+                              </label>
+                            ))}
+                          </fieldset>
+                          {restore.panel}
+                        </td>
+                      </tr>,
+                    ]
+                  : []),
+              ])}
             </tbody>
           </table>
         </div>

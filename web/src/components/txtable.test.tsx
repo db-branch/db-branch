@@ -18,7 +18,7 @@ const mk = (n: number, sql: string, table = "shop.orders", extra: Partial<Histor
 });
 const noop = () => {};
 const view = (items: HistoryTx[], props: Record<string, unknown> = {}) =>
-  renderToStaticMarkup(<TxTableView items={items} filter={{ text: "", table: "" }} onFilter={noop} more={false} loading={false} onMore={noop} line={3} {...props} />);
+  renderToStaticMarkup(<TxTableView items={items} filter={{ text: "", table: "" }} onFilter={noop} more={false} loading={false} onMore={noop} {...props} />);
 
 describe("TxTableView", () => {
   it("lists the transactions newest first as a table with time, number, rows, tables and statement", () => {
@@ -52,6 +52,43 @@ describe("TxTableView", () => {
     expect(view(items, { more: true, loading: true })).toMatch(/<button[^>]*disabled[^>]*>Load older/);
   });
   it("says so when nothing is recorded yet", () => {
-    expect(view([])).toContain("No transactions");
+    expect(view([])).toContain("No transactions recorded yet.");
+  });
+  it("does not describe itself: the Transactions tab says what the list is", () => {
+    expect(view([mk(1, "INSERT one")])).not.toContain("newest first");
+  });
+  describe("restoring from a row", () => {
+    const items = [mk(3, "C"), mk(2, "B"), mk(1, "A")];
+    const restore = { why: undefined as string | undefined, busy: false, picked: null as { gtid: string; when: "before" | "after" } | null, onPick: noop, onClose: noop, panel: null as unknown };
+    it("has one quiet button on each row, not a pair", () => {
+      const h = view(items, { restore });
+      expect(h.match(/>Restore here…</g)).toHaveLength(3);
+      expect(h).not.toContain("just before");
+    });
+    it("offers nothing without a restore, and disables the button with the reason when not allowed", () => {
+      expect(view(items)).not.toContain("Restore here");
+      const h = view(items, { restore: { ...restore, why: "Your role cannot do this." } });
+      expect(h).toMatch(/<button[^>]*disabled=""[^>]*title="Your role cannot do this\."[^>]*>Restore here…</);
+    });
+    it("opens the choice of before or after under the picked row, with what to confirm", () => {
+      const h = view(items, { restore: { ...restore, picked: { gtid: "u:2", when: "after" }, panel: <p>CONFIRM-HERE</p> } });
+      expect(h).toContain("Go back to");
+      expect(h).toMatch(/<input type="radio"[^>]*checked=""[^>]*\/> just after #2/);
+      expect(h).toContain("just before #2");
+      expect(h).toContain("CONFIRM-HERE");
+      expect(h).toContain('aria-expanded="true"');
+      expect(h.match(/aria-expanded="false"/g)).toHaveLength(2);
+      expect(h.indexOf("CONFIRM-HERE")).toBeGreaterThan(h.indexOf("#2"));
+      expect(h.indexOf("CONFIRM-HERE")).toBeLessThan(h.indexOf("#1"));
+    });
+    it("cannot choose before the oldest row it has", () => {
+      const h = view(items, { restore: { ...restore, picked: { gtid: "u:1", when: "after" }, panel: null } });
+      expect(h).toMatch(/<input type="radio"[^>]*disabled=""[^>]*\/> just before #1/);
+    });
+  });
+  it("explains the empty list and has no search or restore to offer", () => {
+    const h = view([], { restore: { busy: false, onRestore: noop } });
+    expect(h).toContain("No transactions recorded yet. Once changes to this Branch are recorded, they are listed here and you can go back to any point.");
+    expect(h).not.toContain('type="search"');
   });
 });

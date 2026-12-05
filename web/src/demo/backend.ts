@@ -321,6 +321,8 @@ export class DemoBackend {
     const can: Record<string, boolean> = {};
     for (const a of CONSOLE_ACTIONS) can[a] = who.admin || a === "base.read" || a.startsWith("branch."); // people manage their own branches
     for (const m of Object.keys(MODULES)) can[`ext.${m}.read`] = can[`ext.${m}.write`] = who.admin;
+    // The history module is the owner's too: a person reads and restores the transactions of their own branches.
+    can["ext.history.read"] = can["ext.history.write"] = true;
     return {
       user: { id: who.id, name: who.name, roles: who.roles },
       csrf_token: this.state.csrf,

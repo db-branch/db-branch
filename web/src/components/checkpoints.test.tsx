@@ -47,19 +47,8 @@ function panel(over: Partial<Panel> = {}): Panel {
     setAskingTx: noop,
     txPreview: null,
     previewingTx: false,
-    previewingTime: false,
     requestTxRestore: noop,
-    timeRestoreAvailable: false,
-    timeInput: "",
-    setTimeInput: noop,
-    timeLine: 1,
-    setTimeLine: noop,
-    timePreview: null,
-    timeAsk: null,
     previewSupported: true,
-    previewTimeRestore: noop,
-    confirmTimeRestore: noop,
-    cancelTimeRestore: noop,
     restoreCheckpoint: noop,
     deleteCheckpoint: noop,
     restoreTx: noop,
@@ -88,7 +77,7 @@ describe("PanelBody inline", () => {
     const h = body(panel({ graph: { items: [], lines: [lines[0]], live: 0, head: null }, rows: [], events: { 0: [tx(7, 5)] } }));
     expect(h).toContain("hg");
     expect(h).toContain("Expand");
-    expect(h).toContain("Dots are recorded transactions");
+    expect(h).toContain("Select a circle (checkpoint) or a dot (transaction) on the graph");
     expect(h).toContain("No checkpoints yet.");
   });
   it("draws no graph for recorded branch whose log is still empty", () => {
@@ -164,7 +153,7 @@ describe("PanelBody in the modal", () => {
     const h = body(panel({ events: { 0: [tx(7, 5)] }, selected: g.nodes.find((n) => n.kind === "tx")! }), true);
     expect(h).toContain("insert 7");
     expect(h).toContain("Restore to here");
-    expect(h).toContain("Dots are recorded transactions");
+    expect(h).toContain("Select a circle (checkpoint) or a dot (transaction) on the graph");
   });
 });
 
@@ -216,19 +205,10 @@ describe("History paging, time restore and preview", () => {
     const h = body(panel({ events: { 0: [tx(7, 5)] }, hasMore: true }));
     expect(h).toContain("Load older");
   });
-  it("shows restore-to-time form and preview confirmation before restore", () => {
-    const pre = { dry_run: true as const, line: 1, base: "c1", replay: 3, gtid: "u:8", time: at(8) };
-    const h = body(panel({
-      branch: { name: "x", record: true } as Branch,
-      events: { 0: [tx(7, 5)] },
-      timeRestoreAvailable: true,
-      timeInput: "2026-11-12T10:08:00",
-      timePreview: pre,
-    }));
-    expect(h).toContain('aria-label="Restore to time"');
-    expect(h).toContain('aria-label="History line"');
-    expect(h).toContain("Restores c1 and replays 3 transaction(s) up to #8");
-    expect(h).toContain("Confirm restore");
+  it("no longer has the restore-to-time form: that is in the Transactions panel", () => {
+    const h = body(panel({ branch: { name: "x", record: true } as Branch, events: { 0: [tx(7, 5)] } }));
+    expect(h).not.toContain('aria-label="Restore to time"');
+    expect(h).not.toContain("datetime-local");
   });
   it("shows preview details inside TxDetail confirmation", () => {
     const g = layoutGraph({ lines, checkpoints: items, head: null, events: { 0: [tx(7, 5)] } });
@@ -249,22 +229,23 @@ describe("History paging, time restore and preview", () => {
       askingTx: true,
       txPreview: null,
       previewSupported: false,
-      timeRestoreAvailable: true,
     }), true);
     expect(hTx).toContain("Restore x to just after this transaction?");
     expect(hTx).toContain("Restore preview is not supported by this history module. Update the history module to enable it.");
     expect(hTx).not.toContain("replays");
+  });
+});
 
-    const hTime = body(panel({
-      branch: { name: "x", record: true } as Branch,
-      events: { 0: [tx(7, 5)] },
-      timeRestoreAvailable: true,
-      previewSupported: false,
-      timeInput: "2026-11-12T10:08:00",
-      timeAsk: { line: 0, time: at(8) },
-    }));
-    expect(hTime).toContain("The branch continues on a new line.");
-    expect(hTime.match(/Restore preview is not supported by this history module\. Update the history module to enable it\./g)).toHaveLength(1);
-    expect(hTime).toContain("Confirm restore");
+describe("clarity of the graph and the list", () => {
+  it("tells what to do with the graph just below it", () => {
+    expect(body(panel())).toContain("Select a circle on the graph to see its details and actions.");
+  });
+  it("marks the selected checkpoint in the list and does not repeat its time and size in the detail", () => {
+    const h = body(panel({ selected: selectedNode("checkpoint:c1") }));
+    expect(h).toMatch(/<li class="cp[^"]*selected[^"]*" aria-current="true"/);
+    expect(h.match(/<li class="cp[^"]*selected/g)).toHaveLength(1);
+    const detail = h.slice(h.indexOf('aria-label="Selected"'), h.indexOf('<ul class="cps-list"'));
+    expect(detail).toContain("c1");
+    expect(detail).not.toMatch(/ago|\bB\b|KiB|MiB/);
   });
 });

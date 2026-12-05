@@ -151,7 +151,7 @@ export function BranchView({
       </div>
       {sections.map((s) => (
         <section key={s.id} id={s.id} className="branch-section">
-          <h2>{s.title}</h2>
+          {s.title && <h2>{s.title}</h2>}
           {s.body}
         </section>
       ))}
