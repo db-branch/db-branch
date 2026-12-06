@@ -70,6 +70,10 @@ type State struct {
 	// expiry in unix seconds); a record goes once the session would have
 	// expired. An older node drops it, and then forgets the logouts.
 	RevokedSessions map[string]int64 `json:"revoked_sessions,omitempty"`
+	// OAuthClients, OAuthCodes, OAuthGrants replicate MCP OAuth 2.1 state across the cluster.
+	OAuthClients map[string]domain.OAuthClient `json:"oauth_clients,omitempty"`
+	OAuthCodes   map[string]domain.OAuthCode   `json:"oauth_codes,omitempty"`
+	OAuthGrants  map[string]domain.OAuthGrant  `json:"oauth_grants,omitempty"`
 }
 
 func newState() State {
@@ -122,6 +126,11 @@ type Command struct {
 	Ext *domain.InstalledExtension `json:"ext,omitempty"`
 	// SubKey carries a third map key (e.g. platform for runtime extension artifacts).
 	SubKey string `json:"sub_key,omitempty"`
+	// OAuth fields for ProtocolMCPOAuth (38).
+	OAuthClient *domain.OAuthClient        `json:"oauth_client,omitempty"`
+	OAuthCode   *domain.OAuthCode          `json:"oauth_code,omitempty"`
+	OAuthGrant  *domain.OAuthGrant         `json:"oauth_grant,omitempty"`
+	OAuthRotate *domain.OAuthRotateRequest `json:"oauth_rotate,omitempty"`
 
 	raw []byte
 }
@@ -234,7 +243,10 @@ type BranchOwner struct {
 // reject "mariadb" in RuntimeRef.UnmarshalText, so any Raft command or
 // artifact carrying MariaDB waits for protocol 36 (domain.ProtocolMariaDB).
 // (domain.ProtocolSeats): touch_seat records the day a person signed in.
-const Protocol = domain.ProtocolSeats
+//
+// 38: MCP OAuth 2.1 (domain.ProtocolMCPOAuth): replicates dynamically
+// registered OAuth clients, single-use authorization codes, and token grants.
+const Protocol = domain.ProtocolMCPOAuth
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -272,6 +284,14 @@ var opProtocol = map[string]int{
 	"remove_runtime_extension":           domain.ProtocolRuntimeExtensions,
 	"put_runtime_extension_artifacts":    domain.ProtocolRuntimeExtensions,
 	"delete_runtime_extension_artifacts": domain.ProtocolRuntimeExtensions,
+	"put_oauth_client":                   domain.ProtocolMCPOAuth,
+	"delete_oauth_client":                domain.ProtocolMCPOAuth,
+	"put_oauth_code":                     domain.ProtocolMCPOAuth,
+	"consume_oauth_code":                 domain.ProtocolMCPOAuth,
+	"delete_oauth_code":                  domain.ProtocolMCPOAuth,
+	"put_oauth_grant":                    domain.ProtocolMCPOAuth,
+	"rotate_oauth_refresh":               domain.ProtocolMCPOAuth,
+	"delete_oauth_grant":                 domain.ProtocolMCPOAuth,
 }
 
 // Needs returns the protocol the command requires (0 for unknown commands).
@@ -508,6 +528,26 @@ func RecordRollout(ev domain.RolloutEvent) Command {
 func PutToken(t domain.APIToken) Command { return Command{Op: "put_token", Token: &t} }
 func DeleteToken(id string) Command      { return Command{Op: "delete_token", Name: id} }
 
+func PutOAuthClient(c domain.OAuthClient) Command {
+	cp := c.Clone()
+	return Command{Op: "put_oauth_client", OAuthClient: &cp}
+}
+func DeleteOAuthClient(id string) Command { return Command{Op: "delete_oauth_client", Name: id} }
+func PutOAuthCode(c domain.OAuthCode) Command {
+	cp := c.Clone()
+	return Command{Op: "put_oauth_code", OAuthCode: &cp}
+}
+func ConsumeOAuthCode(id string) Command { return Command{Op: "consume_oauth_code", Name: id} }
+func DeleteOAuthCode(id string) Command  { return Command{Op: "delete_oauth_code", Name: id} }
+func PutOAuthGrant(g domain.OAuthGrant) Command {
+	cp := g.Clone()
+	return Command{Op: "put_oauth_grant", OAuthGrant: &cp}
+}
+func RotateOAuthRefresh(req domain.OAuthRotateRequest) Command {
+	return Command{Op: "rotate_oauth_refresh", OAuthRotate: &req}
+}
+func DeleteOAuthGrant(id string) Command { return Command{Op: "delete_oauth_grant", Name: id} }
+
 func InsertUser(u domain.User) Command { return Command{Op: "insert_user", User: &u} }
 func PutUser(u domain.User) Command    { return Command{Op: "put_user", User: &u} }
 func DeleteUser(id string) Command     { return Command{Op: "delete_user", Name: id} }
@@ -685,6 +725,16 @@ func (c Command) complete() bool {
 		return c.Name != "" && c.Key != ""
 	case "put_runtime_extension_artifacts":
 		return c.Name != "" && c.Key != "" && c.SubKey != "" && len(c.Artifacts) > 0
+	case "put_oauth_client":
+		return c.OAuthClient != nil && c.OAuthClient.ID != ""
+	case "put_oauth_code":
+		return c.OAuthCode != nil && c.OAuthCode.ID != ""
+	case "put_oauth_grant":
+		return c.OAuthGrant != nil && c.OAuthGrant.ID != ""
+	case "rotate_oauth_refresh":
+		return c.OAuthRotate != nil && c.OAuthRotate.ID != ""
+	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant":
+		return c.Name != ""
 	}
 	return true
 }
@@ -1039,6 +1089,36 @@ func (f *FSM) apply(c Command) error {
 			s.Admin = &admin
 			f.bumpAdminStamp(true)
 		}
+	case "put_oauth_client":
+		if s.OAuthClients == nil {
+			s.OAuthClients = map[string]domain.OAuthClient{}
+		}
+		s.OAuthClients[c.OAuthClient.ID] = c.OAuthClient.Clone()
+	case "delete_oauth_client":
+		delete(s.OAuthClients, c.Name)
+	case "put_oauth_code":
+		if s.OAuthCodes == nil {
+			s.OAuthCodes = map[string]domain.OAuthCode{}
+		}
+		s.OAuthCodes[c.OAuthCode.ID] = c.OAuthCode.Clone()
+	case "consume_oauth_code":
+		if _, ok := s.OAuthCodes[c.Name]; !ok {
+			return domain.ErrOAuthInvalidGrant
+		}
+		delete(s.OAuthCodes, c.Name)
+	case "delete_oauth_code":
+		delete(s.OAuthCodes, c.Name)
+	case "put_oauth_grant":
+		if s.OAuthGrants == nil {
+			s.OAuthGrants = map[string]domain.OAuthGrant{}
+		}
+		s.OAuthGrants[c.OAuthGrant.ID] = c.OAuthGrant.Clone()
+	case "rotate_oauth_refresh":
+		if _, err := domain.ApplyOAuthRotate(s.OAuthGrants, *c.OAuthRotate); err != nil {
+			return err
+		}
+	case "delete_oauth_grant":
+		delete(s.OAuthGrants, c.Name)
 	default:
 		return fmt.Errorf("unknown command %q", c.Op)
 	}
@@ -1198,6 +1278,24 @@ func (f *FSM) State() State {
 			out.RevokedSessions = map[string]int64{}
 		}
 		out.RevokedSessions[k] = v
+	}
+	for k, v := range f.state.OAuthClients {
+		if out.OAuthClients == nil {
+			out.OAuthClients = map[string]domain.OAuthClient{}
+		}
+		out.OAuthClients[k] = v.Clone()
+	}
+	for k, v := range f.state.OAuthCodes {
+		if out.OAuthCodes == nil {
+			out.OAuthCodes = map[string]domain.OAuthCode{}
+		}
+		out.OAuthCodes[k] = v.Clone()
+	}
+	for k, v := range f.state.OAuthGrants {
+		if out.OAuthGrants == nil {
+			out.OAuthGrants = map[string]domain.OAuthGrant{}
+		}
+		out.OAuthGrants[k] = v.Clone()
 	}
 	return out
 }

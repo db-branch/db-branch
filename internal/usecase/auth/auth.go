@@ -584,6 +584,15 @@ func (s *Service) buildSession(id, user, name string, roles []string, renewed bo
 	return out, nil
 }
 
+// SigningKey returns the cluster-shared session signing key (creating it if needed).
+func (s *Service) SigningKey() ([]byte, error) {
+	c, err := s.credentialsWithKey()
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), c.SessionKey...), nil
+}
+
 // credentialsWithKey loads the credentials, adding a session key to ones
 // stored before sessions were signed.
 func (s *Service) credentialsWithKey() (Credentials, error) {

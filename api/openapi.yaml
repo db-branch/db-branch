@@ -3830,6 +3830,284 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/oauth/consent:
+    get:
+      tags: [mcp]
+      operationId: getOAuthConsent
+      summary: Read an OAuth consent flow
+      x-dbb-action: account.token.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Returns the client metadata, validated redirect URI and host, requested scope (`branches`), target resource (`/v1/mcp`), and currently signed-in console user for an in-progress OAuth authorization flow cookie. Requires a console session (`dbb_session` cookie).
+
+        **Action:** `account.token.read`. Needs a console session (scoped API tokens are rejected at runtime).
+      security:
+        - session: []
+      parameters:
+        - name: flow
+          in: query
+          required: true
+          description: The OAuth authorization flow ID from `/oauth/authorize`.
+          schema: {type: string}
+      responses:
+        '200':
+          description: Consent details for the UI.
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: 'invalid_request: missing, expired, or invalid consent flow.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      tags: [mcp]
+      operationId: decideOAuthConsent
+      summary: Approve or deny an OAuth consent flow
+      x-dbb-action: account.token.write
+      x-dbb-token-scopes: [full]
+      description: |-
+        Approves (`decision: "approve"`) or denies (`decision: "deny"`) an OAuth 2.1 authorization request for the signed-in console user, returning the client redirect URL (`redirect_to`) with either the short-lived authorization `code` or `error=access_denied`, `state`, and `iss`. Requires a console session and CSRF header.
+
+        **Action:** `account.token.write`. Needs a console session (scoped API tokens and the local socket have no interactive user session).
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [flow, decision]
+              properties:
+                flow: {type: string}
+                decision: {type: string, enum: [approve, deny]}
+      responses:
+        '200':
+          description: Redirect URL for the OAuth client callback.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirect_to]
+                properties:
+                  redirect_to: {type: string, format: uri}
+        '400':
+          description: 'invalid_request: malformed JSON, unknown decision, or expired consent flow.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /.well-known/oauth-protected-resource:
+    get:
+      tags: [mcp]
+      operationId: getOAuthProtectedResourceMetadata
+      summary: OAuth 2.0 Protected Resource Metadata (RFC 9728)
+      description: Returns protected resource metadata pointing to this server's authorization server and `/v1/mcp` resource URI. No login.
+      security: []
+      responses:
+        '200':
+          description: Protected resource metadata JSON.
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: Unrecognized or disallowed `Host` header when no public URL is configured.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is not available on this node.
+          content:
+            application/json:
+              schema: {type: object}
+  /.well-known/oauth-protected-resource/v1/mcp:
+    get:
+      tags: [mcp]
+      operationId: getOAuthProtectedResourceMcpMetadata
+      summary: OAuth 2.0 Protected Resource Metadata for /v1/mcp (RFC 9728)
+      description: Returns protected resource metadata scoped to `/v1/mcp`, advertised by `WWW-Authenticate` on unauthenticated `/v1/mcp` calls. No login.
+      security: []
+      responses:
+        '200':
+          description: Protected resource metadata JSON.
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: Unrecognized or disallowed `Host` header when no public URL is configured.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is not available on this node.
+          content:
+            application/json:
+              schema: {type: object}
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [mcp]
+      operationId: getOAuthAuthorizationServerMetadata
+      summary: OAuth 2.0 Authorization Server Metadata (RFC 8414)
+      description: Advertises authorization, token, dynamic client registration, and revocation endpoints, PKCE S256 support, and `branches` scope. No login.
+      security: []
+      responses:
+        '200':
+          description: Authorization server metadata JSON.
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: Unrecognized or disallowed `Host` header when no public URL is configured.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is not available on this node.
+          content:
+            application/json:
+              schema: {type: object}
+  /oauth/register:
+    post:
+      tags: [mcp]
+      operationId: registerOAuthClient
+      summary: Dynamic Client Registration (RFC 7591)
+      description: Registers a public OAuth 2.1 client (`token_endpoint_auth_method=none`) with loopback or HTTPS redirect URIs. No login; IP rate-limited.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '201':
+          description: Registered public client metadata.
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: Invalid client metadata or disallowed `Host`.
+          content:
+            application/json:
+              schema: {type: object}
+        '429':
+          description: Too many client registrations.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is temporarily unavailable (or cluster upgrading to protocol 38).
+          content:
+            application/json:
+              schema: {type: object}
+  /oauth/authorize:
+    get:
+      tags: [mcp]
+      operationId: authorizeOAuth
+      summary: Start an OAuth 2.1 authorization code flow
+      description: Validates the registered client, redirect URI, PKCE `S256` challenge, `branches` scope, and target resource, sets a signed `HttpOnly` flow cookie, and redirects the browser to `/oauth/consent?flow=...`. No pre-existing login required here.
+      security: []
+      parameters:
+        - name: response_type
+          in: query
+          schema: {type: string}
+        - name: client_id
+          in: query
+          schema: {type: string}
+        - name: redirect_uri
+          in: query
+          schema: {type: string}
+        - name: code_challenge
+          in: query
+          schema: {type: string}
+        - name: code_challenge_method
+          in: query
+          schema: {type: string}
+        - name: state
+          in: query
+          schema: {type: string}
+        - name: scope
+          in: query
+          schema: {type: string}
+        - name: resource
+          in: query
+          schema: {type: string}
+      responses:
+        '302':
+          description: Redirects to the consent page `/oauth/consent`, or back to `redirect_uri` with an OAuth error.
+        '400':
+          description: Invalid `client_id`, `redirect_uri`, or disallowed `Host`.
+          content:
+            text/plain:
+              schema: {type: string}
+        '503':
+          description: OAuth is not available on this node.
+          content:
+            text/plain:
+              schema: {type: string}
+  /oauth/token:
+    post:
+      tags: [mcp]
+      operationId: exchangeOAuthToken
+      summary: Exchange authorization code or refresh token
+      description: Exchanges a single-use authorization `code` + PKCE `code_verifier`, or rotates a refresh token (`grant_type=refresh_token`), for a short-lived MCP access token (`dbb_oa_...`) and a rotating refresh token (`dbb_or_...`). Reuse of an already-rotated refresh token after the 30-second grace window revokes the entire grant family.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {type: object}
+      responses:
+        '200':
+          description: OAuth token response (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`).
+          content:
+            application/json:
+              schema: {type: object}
+        '400':
+          description: OAuth error (`invalid_request`, `invalid_client`, `invalid_grant`, `invalid_target`, `unsupported_grant_type`).
+          content:
+            application/json:
+              schema: {type: object}
+        '429':
+          description: Too many token requests.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is temporarily unavailable.
+          content:
+            application/json:
+              schema: {type: object}
+  /oauth/revoke:
+    post:
+      tags: [mcp]
+      operationId: revokeOAuthToken
+      summary: Revoke an OAuth access or refresh token (RFC 7009)
+      description: Revokes the OAuth grant matching the presented access or refresh token. Always answers `200` for unknown tokens after request validation. No login.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {type: object}
+      responses:
+        '200':
+          description: Token revoked (or already unknown).
+        '400':
+          description: Missing or invalid form body, or disallowed `Host`.
+          content:
+            application/json:
+              schema: {type: object}
+        '503':
+          description: OAuth is temporarily unavailable.
+          content:
+            application/json:
+              schema: {type: object}
   /v1/mcp:
     post:
       tags: [mcp]

@@ -192,6 +192,10 @@ func reply(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, domain.ErrModuleDataTooLarge):
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, domain.ErrOAuthInvalidGrant):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, domain.ErrOAuthTokenReuse):
+		http.Error(w, err.Error(), http.StatusUnauthorized)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
@@ -597,6 +601,12 @@ func (c *Client) post(ctx context.Context, addr, path string, in, out any) error
 	case resp.StatusCode == http.StatusNotFound:
 		_, _ = msg.ReadFrom(resp.Body)
 		return fmt.Errorf("%w: %s", domain.ErrUnsupported, bytes.TrimSpace(msg.Bytes()))
+	case resp.StatusCode == http.StatusBadRequest:
+		_, _ = msg.ReadFrom(resp.Body)
+		return fmt.Errorf("%w: %s", domain.ErrOAuthInvalidGrant, bytes.TrimSpace(msg.Bytes()))
+	case resp.StatusCode == http.StatusUnauthorized:
+		_, _ = msg.ReadFrom(resp.Body)
+		return fmt.Errorf("%w: %s", domain.ErrOAuthTokenReuse, bytes.TrimSpace(msg.Bytes()))
 	case resp.StatusCode >= 300:
 		_, _ = msg.ReadFrom(resp.Body)
 		return fmt.Errorf("%s%s: %s: %s", addr, path, resp.Status, bytes.TrimSpace(msg.Bytes()))

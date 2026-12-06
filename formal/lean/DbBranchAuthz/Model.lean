@@ -8,6 +8,8 @@ def Endpoint.isGet : Endpoint → Bool
   | .branchList | .branchGet | .branchDSN | .branchCheckpointRead
   | .baseList | .baseGet | .basePublic | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
+  | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
+  | .oauthAuthorize | .oauthConsentRead
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
   | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
   | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead
@@ -16,7 +18,9 @@ def Endpoint.isGet : Endpoint → Bool
   | _ => false
 
 def Endpoint.isPreMuxPublic : Endpoint → Bool
-  | .healthz | .readyz | .tlsPem | .authMethods => true
+  | .healthz | .readyz | .tlsPem | .authMethods
+  | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
+  | .oauthRegister | .oauthAuthorize | .oauthToken | .oauthRevoke => true
   | _ => false
 
 def Endpoint.isLogin : Endpoint → Bool
@@ -33,7 +37,9 @@ def Endpoint.isSocketOnly : Endpoint → Bool
 
 /-- Action name as registered in server.go routes() and ext.go (origin/main). -/
 def Endpoint.action : Endpoint → String
-  | .healthz | .readyz | .tlsPem | .authMethods => ""
+  | .healthz | .readyz | .tlsPem | .authMethods
+  | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
+  | .oauthRegister | .oauthAuthorize | .oauthToken | .oauthRevoke => ""
   | .authLogin => "auth.login"
   | .authSession => "auth.session"
   | .authLogout => "auth.logout"
@@ -82,8 +88,8 @@ def Endpoint.action : Endpoint → String
   | .tokenWrite | .tokenDelete => "token.write"
   | .accountPreferenceRead => "account.preference.read"
   | .accountPreferenceWrite => "account.preference.write"
-  | .accountTokenRead => "account.token.read"
-  | .accountTokenCreate | .accountTokenDelete => "account.token.write"
+  | .accountTokenRead | .oauthConsentRead => "account.token.read"
+  | .accountTokenCreate | .accountTokenDelete | .oauthConsentWrite => "account.token.write"
   | .mcpUse => "mcp.use"
   | .settingRead => "setting.read"
   | .settingWrite => "setting.write"
@@ -120,6 +126,8 @@ def Endpoint.routeMethod : Endpoint → String
   | .branchList | .branchGet | .branchDSN | .branchCheckpointRead
   | .baseList | .baseGet | .basePublic | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
+  | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
+  | .oauthAuthorize | .oauthConsentRead
   | .userList | .userGet
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
   | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
@@ -186,6 +194,14 @@ def Endpoint.routePath : Endpoint → String
   | .accountPreferenceRead | .accountPreferenceWrite => "/v1/account/preferences"
   | .accountTokenRead | .accountTokenCreate => "/v1/account/tokens"
   | .accountTokenDelete => "/v1/account/tokens/{id}"
+  | .oauthProtectedResource => "/.well-known/oauth-protected-resource"
+  | .oauthProtectedResourceMcp => "/.well-known/oauth-protected-resource/v1/mcp"
+  | .oauthAuthServer => "/.well-known/oauth-authorization-server"
+  | .oauthRegister => "/oauth/register"
+  | .oauthAuthorize => "/oauth/authorize"
+  | .oauthToken => "/oauth/token"
+  | .oauthRevoke => "/oauth/revoke"
+  | .oauthConsentRead | .oauthConsentWrite => "/v1/oauth/consent"
   | .mcpUse => "/v1/mcp"
   | .settingRead => "/v1/settings"
   | .settingWrite => "/v1/settings/{scope}"
@@ -222,7 +238,9 @@ def Endpoint.routePath : Endpoint → String
 
 /-- Resource kind extracted by strings.Cut(action, "."). -/
 def Endpoint.resourceKind : Endpoint → String
-  | .healthz | .readyz | .tlsPem | .authMethods => ""
+  | .healthz | .readyz | .tlsPem | .authMethods
+  | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
+  | .oauthRegister | .oauthAuthorize | .oauthToken | .oauthRevoke => ""
   | .authLogin | .authSession | .authLogout | .authPassword | .authReset => "auth"
   | .userList | .userCreate | .userGet | .userPatch | .userResetPassword | .userDelete => "user"
   | .branchList | .branchGet | .branchDSN | .branchQuery | .branchCreate
@@ -237,7 +255,8 @@ def Endpoint.resourceKind : Endpoint → String
   | .routeUserRead | .routeUserWrite | .routeUserDelete => "route-user"
   | .tokenRead | .tokenWrite | .tokenDelete => "token"
   | .accountPreferenceRead | .accountPreferenceWrite
-  | .accountTokenRead | .accountTokenCreate | .accountTokenDelete => "account"
+  | .accountTokenRead | .accountTokenCreate | .accountTokenDelete
+  | .oauthConsentRead | .oauthConsentWrite => "account"
   | .mcpUse => "mcp"
   | .settingRead | .settingWrite => "setting"
   | .licenseRead | .licenseVerify | .licenseWrite | .licenseRenewalRead | .licenseRenew => "license"
@@ -399,6 +418,12 @@ def evalGuarded (localFlag : Bool) (isLocalPrincipal : Bool) (isBuiltInAdmin : B
       Decision.deny .forbidden
     else if (ep == .authSession || ep == .authPassword) && !hasSessionCtx then
       -- misc.go:358, 388: requires console session cookie (s.current(r))
+      Decision.deny .unauthenticated
+    else if (ep == .oauthConsentRead || ep == .oauthConsentWrite) && (r == .scopeFull || r == .scopeBranches) then
+      -- oauth.go:491 rejects any principal carrying a "scope:*" role with 403
+      Decision.deny .forbidden
+    else if (ep == .oauthConsentRead || ep == .oauthConsentWrite) && !hasSessionCtx then
+      -- oauth.go:495 requires console session cookie (s.current(r))
       Decision.deny .unauthenticated
     else if ep == .authPassword && !isBuiltInAdmin then
       -- misc.go:283-292, 394: checks sess.User == "admin" (not Role!), OSS without PasswordChanger denies

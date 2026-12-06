@@ -67,6 +67,8 @@ func coreSettings(cfg config.Config) []ext.Setting {
 		{Key: "ports.max", Label: "Last branch port", Type: "int", Default: strconv.Itoa(cfg.Ports.Max)},
 		{Key: "console.session_ttl", Label: "Console session", Type: "duration", Default: auth.DefaultSessionTTL.String(),
 			Help: "How long a console login lasts without use."},
+		{Key: domain.PublicOriginSetting, Label: "Public console URL", Type: "string", Default: cfg.Console.PublicURL,
+			Help: "External https:// URL for this console and MCP OAuth (when behind a reverse proxy or load balancer), e.g. https://db.example.com. Empty: use the validated request host."},
 		{Key: "license.key", Label: "License key", Type: "secret", Default: "",
 			Help: "Unlocks the paid modules below. Every node gets it."},
 		{Key: licensing.AutoRenewSetting, Label: "Renew the license automatically", Type: "bool", Default: "true",
@@ -138,6 +140,7 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			"notify.slack_url":          checkNotifyURL,
 			"notify.webhook_url":        checkNotifyURL,
 			"cluster.join_token_ttl":    positiveDuration,
+			domain.PublicOriginSetting:  func(v string) error { _, err := domain.ValidatePublicOrigin(v); return err },
 			domain.ModulesListedSetting: domain.ValidateListedModules,
 		}}
 	if st, ok := svc.Store.(domain.SettingsStore); ok {
@@ -156,6 +159,9 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	srv.AnonymousRate = func() int { return int(anonRate.Load()) }
 	var auditFailClosed atomic.Bool
 	srv.AuditFailClosed = auditFailClosed.Load
+	var publicOrigin atomic.Value
+	publicOrigin.Store("")
+	srv.PublicURL = loadString(&publicOrigin)
 	srv.DefaultTTL = func() time.Duration { return time.Duration(defaultTTL.Load()) }
 	srv.Auth.TTL = func() time.Duration { return time.Duration(sessionTTL.Load()) }
 	// The licence service exists before the modules are managed.
@@ -266,6 +272,20 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			if d, err := time.ParseDuration(v["cluster.join_token_ttl"]); err == nil && d > 0 {
 				clusterJoinTokenTTL.Store(int64(d))
 			}
+			pub, perr := domain.ValidatePublicOrigin(v[domain.PublicOriginSetting])
+			if perr != nil || pub == "" {
+				if p, cerr := domain.ValidatePublicOrigin(cfg.Console.PublicURL); cerr == nil && p != "" {
+					pub = p
+				} else if av, aerr := set.Values(ctx, "auth"); aerr == nil {
+					for _, raw := range []string{av["public_url"], av["sso_public_url"]} {
+						if p, serr := domain.ValidatePublicOrigin(raw); serr == nil && p != "" {
+							pub = p
+							break
+						}
+					}
+				}
+			}
+			publicOrigin.Store(pub)
 			arc.sync(v["zfs.arc_max"], log)
 		}
 		core, _ := set.Values(ctx, settings.CoreScope)

@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/pkg/ext"
 )
 
@@ -170,14 +172,49 @@ func (s *Server) listMyTokens(w http.ResponseWriter, r *http.Request) {
 	if !s.withTokens(w) {
 		return
 	}
-	list, err := s.Tokens.ListOwned(r.Context(), principalOf(r).ID)
+	owner := principalOf(r).ID
+	list, err := s.Tokens.ListOwned(r.Context(), owner)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	out := make([]tokenJSON, 0, len(list))
+	type ownedRow struct {
+		at   time.Time
+		view tokenJSON
+	}
+	rows := make([]ownedRow, 0, len(list))
 	for _, t := range list {
-		out = append(out, tokenView(t))
+		rows = append(rows, ownedRow{at: t.CreatedAt, view: tokenView(t)})
+	}
+	if s.OAuth != nil {
+		grants, err := s.OAuth.ListOwnedGrants(r.Context(), owner)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		for _, g := range grants {
+			exp := g.RefreshExpiresAt
+			rows = append(rows, ownedRow{
+				at: g.CreatedAt,
+				view: tokenJSON{
+					ID:        g.ID,
+					Name:      "OAuth: " + g.ClientName,
+					Scope:     g.Scope,
+					CreatedAt: ts(g.CreatedAt),
+					ExpiresAt: optTS(&exp),
+				},
+			})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].at.Equal(rows[j].at) {
+			return rows[i].at.Before(rows[j].at)
+		}
+		return rows[i].view.ID < rows[j].view.ID
+	})
+	out := make([]tokenJSON, len(rows))
+	for i, row := range rows {
+		out[i] = row.view
 	}
 	writeJSON(w, http.StatusOK, items(out))
 }
@@ -217,7 +254,18 @@ func (s *Server) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 	if !s.withTokens(w) {
 		return
 	}
-	if err := s.Tokens.RevokeOwned(r.Context(), principalOf(r).ID, r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	p := principalOf(r)
+	if s.OAuth != nil && strings.HasPrefix(id, oauth.GrantIDPrefix) {
+		if err := s.OAuth.RevokeOwnedGrant(r.Context(), p.ID, id); err != nil {
+			fail(w, err)
+			return
+		}
+		s.audit(r, p, "oauth.token.revoke", ext.Resource{Kind: "oauth", Name: id}, ext.OutcomeOK, http.StatusNoContent)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := s.Tokens.RevokeOwned(r.Context(), p.ID, id); err != nil {
 		fail(w, err)
 		return
 	}

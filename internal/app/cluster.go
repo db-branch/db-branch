@@ -377,6 +377,16 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 			record("token "+t.ID, c.store.PutToken(ctx, t))
 		}
 	}
+	for _, oc := range snap.OAuthClients {
+		if _, exists := existing.OAuthClients[oc.ID]; !exists {
+			record("oauth_client "+oc.ID, c.store.PutOAuthClient(ctx, oc))
+		}
+	}
+	for _, og := range snap.OAuthGrants {
+		if _, exists := existing.OAuthGrants[og.ID]; !exists {
+			record("oauth_grant "+og.ID, c.store.PutOAuthGrant(ctx, og))
+		}
+	}
 	cred, credErr := authfile.Store{Path: filepath.Join(c.cfg.DataDir, "auth.json")}.Load()
 	usersToImport := mergeSingleNodeUsers(snap.Users, cred, credErr == nil)
 	for _, u := range usersToImport {

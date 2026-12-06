@@ -31,6 +31,8 @@ const ENGLISH_ONLY_EXTRA = new Set([
 const JAPANESE_SHORT = new Set([
   "or",
   "Signed in as",
+  "Switch account",
+  "Unverified client name",
   "Creating {name}…",
   "Extended",
   "Reset started",

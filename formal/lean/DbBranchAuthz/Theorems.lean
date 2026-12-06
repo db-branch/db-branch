@@ -347,25 +347,12 @@ theorem prop4_legacy_unmigrated_http_delete_denied :
 private theorem evalGuarded_socketOnly_false (isLoc isBuiltIn validID hasSess : Bool) (r : Role) (isTok : Bool)
     (ep : Endpoint) (rel : OwnerRel) (hSock : ep.isSocketOnly = true) :
     (evalGuarded false isLoc isBuiltIn validID hasSess r isTok ep rel).allowed = false := by
-  unfold evalGuarded
-  split
-  · rfl
-  · split
-    · rfl
-    · dsimp only
-      split
-      · rfl
-      · split
-        · rfl
-        · split
-          · rfl
-          · split
-            · rfl
-            · split
-              · rfl
-              · split
-                · rfl
-                · simp [hSock, Decision.deny]
+  cases ep <;> simp [Endpoint.isSocketOnly] at hSock
+  all_goals
+    cases validID <;> cases r <;>
+      simp [evalGuarded, Endpoint.action, Endpoint.resourceKind, Endpoint.hasBranchName,
+        Endpoint.isSocketOnly, canonicalAction, ownershipAuthorize, tokenScopedAuthorize,
+        branchesAllowedList, isAdmin, Decision.deny]
 
 theorem prop5_socket_only_public_http_denied (req : AuthRequest)
     (hChan : req.channel = .publicHTTP)
@@ -858,5 +845,48 @@ theorem prop8_last_active_password_user_protected
     cases hFind : st.users.find? (fun u => u.id == uid)
     · rfl
     · simp [hNoOther]
+
+/-- OAuth consent endpoints require an interactive console session (never allowed
+    via API tokens, anonymous HTTP, local UNIX socket, or forwarded requests). -/
+theorem prop9_oauth_consent_requires_console_session
+    (chan : Channel) (ak : AuthKind) (r : Role) (tok : Bool) (st : SessState)
+    (ep : Endpoint) (rel : OwnerRel)
+    (hEp : ep = .oauthConsentRead ∨ ep = .oauthConsentWrite)
+    (hAllow : (evalRequest ⟨chan, ak, r, tok, st, ep, rel⟩).allowed = true) :
+    chan = .publicHTTP ∧ ak = .sessionCookie ∧ r ≠ .scopeFull ∧ r ≠ .scopeBranches := by
+  rcases hEp with rfl | rfl
+  all_goals
+    cases chan
+    · simp [evalRequest, evalGuarded, Endpoint.isPreMuxPublic, Endpoint.isLogin,
+        Endpoint.isPublicExt, Endpoint.action,
+        Endpoint.resourceKind, Endpoint.hasBranchName, canonicalAction,
+        tokenScopedAuthorize, ownershipAuthorize, isAdmin,
+        Decision.deny] at hAllow
+    · cases ak <;> cases r <;>
+        simp [evalRequest, evalGuarded, Endpoint.isPreMuxPublic, Endpoint.isLogin,
+          Endpoint.isPublicExt, Endpoint.isSocketOnly, Endpoint.action,
+          Endpoint.resourceKind, Endpoint.hasBranchName, canonicalAction,
+          tokenScopedAuthorize, branchesAllowedList, ownershipAuthorize, isAdmin,
+          Decision.deny] at hAllow
+    · refine ⟨rfl, ?_⟩
+      cases ak
+      · simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin,
+          Endpoint.isPublicExt, Endpoint.anonymousAllowed, Decision.deny] at hAllow
+      · exact ⟨rfl, by
+          cases r <;> cases st <;>
+            simp [evalRequest, evalGuarded, Endpoint.isPreMuxPublic, Endpoint.isLogin,
+              Endpoint.isPublicExt, Endpoint.isGet, Endpoint.allowedBeforePasswordChange,
+              Endpoint.isSocketOnly, Endpoint.action, Endpoint.resourceKind,
+              Endpoint.hasBranchName, canonicalAction, tokenScopedAuthorize,
+              branchesAllowedList, ownershipAuthorize, isAdmin, Decision.deny] at hAllow <;>
+            simp⟩
+      · cases r <;>
+          simp [evalRequest, evalGuarded, Endpoint.isPreMuxPublic, Endpoint.isLogin,
+            Endpoint.isPublicExt, Endpoint.action,
+            Endpoint.resourceKind, Endpoint.hasBranchName, canonicalAction,
+            tokenScopedAuthorize, branchesAllowedList, ownershipAuthorize, isAdmin,
+            Decision.deny] at hAllow
+      · simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin, Decision.deny] at hAllow
+      · simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin, Decision.deny] at hAllow
 
 end DbBranchAuthz.Theorems

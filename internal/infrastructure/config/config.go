@@ -70,9 +70,10 @@ type Branch struct {
 
 // Console configures the web console.
 type Console struct {
-	Listen  string `toml:"listen"`
-	TLSCert string `toml:"tls_cert"`
-	TLSKey  string `toml:"tls_key"`
+	Listen    string `toml:"listen"`
+	TLSCert   string `toml:"tls_cert"`
+	TLSKey    string `toml:"tls_key"`
+	PublicURL string `toml:"public_url"`
 }
 
 // Default returns the built-in configuration.

@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+Browser OAuth 2.1 authentication (Authorization Code + PKCE + Dynamic Client Registration) for MCP clients at `/v1/mcp`.
+
+### Upgrade notes (read before upgrading)
+
+- **Raft Protocol `37` → `38`** (`register_oauth_client`, `issue_oauth_code`, `consume_oauth_code`, `create_oauth_grant`, `rotate_oauth_grant`, `revoke_oauth_grant`, `revoke_oauth_owner`, `sweep_oauth`): upgrade nodes one at a time, **followers first and the leader last**, as usual. **While the nodes are mixed (some on `37`, some on `38`)**, existing API tokens and sessions continue working, while new OAuth client registrations, code issuance/exchange, refresh rotations, and revocations answer `503 cluster_upgrading` / `temporarily_unavailable` until every node is on Protocol `38`.
+- **No downgrade below Protocol `38` once upgraded:** once the cluster records Protocol `38` operations in the Raft log, do not downgrade a node to an older release. Older nodes cannot apply or replay the new OAuth log commands or snapshots.
+- **Reverse-proxy deployments (optional):** set `console.public_url` (setting key `console.public_url` or config `console.public_url`) if clients reach `/v1/mcp` through an external load balancer or hostname not listed on the cluster nodes. Without `console.public_url`, the OAuth issuer and resource URL are derived from the validated request `Host` restricted to cluster node names, node addresses, and loopback hosts.
+
+### Added
+
+- **OAuth 2.1 server for `/v1/mcp`** with RFC 9728 protected resource metadata (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/v1/mcp`), RFC 8414 authorization server metadata (`/.well-known/oauth-authorization-server`), RFC 7591 Dynamic Client Registration (`POST /oauth/register`), PKCE `S256` authorization (`GET /oauth/authorize`, `/oauth/consent`, `GET`/`POST /v1/oauth/consent`), token exchange and rotating refresh tokens (`POST /oauth/token`), and RFC 7009 revocation (`POST /oauth/revoke`).
+- **Console consent UI (`/oauth/consent`)** reusing console password sign-in and configured `auth` module SSO (so seat limits, `allowed_domains`, and `sso_only` are enforced automatically).
+- **Short refresh-token reuse grace window (30s):** concurrent refreshes using the immediately preceding refresh token within 30 seconds of rotation receive `invalid_grant` without invalidating the active session; reuse outside that window revokes the grant family and writes `oauth.token.reuse` / `oauth.token.revoke` audit events.
+- **Unified MCP access list in `Account → MCP access`:** authorized OAuth grants (`OAuth: <client>`) are listed and revocable alongside personal `dbb_...` API tokens, and user removal/disablement revokes their OAuth grants too.
+
 ## [0.4.12] - 2026-12-06
 
 Fixes found by checking the Community, Free, Team and Business editions end to end (seat limits, licence changes, the console's Modules page).

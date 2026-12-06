@@ -498,6 +498,22 @@ a.wordmark { color: inherit; text-decoration: none; }
 .login-or { text-align: center; color: var(--muted); font-size: 12px; }
 .login-box a.button { height: 34px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--ink); background: var(--surface); }
 
+/* OAuth consent page */
+.oauth-consent { display: grid; place-items: center; min-height: 100%; padding: 24px 16px; }
+.oauth-box { width: min(520px, 100%); display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.oauth-box h1 { margin: 0; font-size: 20px; }
+.oauth-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.oauth-head .wordmark { padding: 0; }
+.oauth-user { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+.oauth-user-meta { flex: 1; min-width: 0; }
+.oauth-client { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; gap: 6px; }
+.oauth-client-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.oauth-client-name { font-size: 16px; }
+.oauth-client p, .oauth-scope p { margin: 0; }
+.oauth-target { margin: 0; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); word-break: break-all; }
+.warn-badge { font: 500 11px var(--mono); padding: 2px 6px; border-radius: 2px; border: 1px solid var(--warn, #b45309); color: var(--warn, #b45309); }
+.mono { font-family: var(--mono); }
+
 /* Scheduled refresh card (base detail) */
 .refresh-card { margin: 16px 0; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 12px; }

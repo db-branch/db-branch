@@ -803,6 +803,7 @@ func (s *Store) PutUser(ctx context.Context, u domain.User) error {
 var (
 	_ domain.UserStamper       = (*Store)(nil)
 	_ domain.ModuleDataStamper = (*Store)(nil)
+	_ domain.OAuthStore        = (*Store)(nil)
 )
 
 // UsersStamp returns a monotonic change stamp for replicated user accounts.
@@ -1070,3 +1071,110 @@ func (r SessionRevocations) Revoke(id string, expires, now time.Time) error {
 
 // Revoked reads this node's copy of the state.
 func (r SessionRevocations) Revoked(id string) bool { return r.Store.fsm.SessionRevoked(id) }
+
+func (s *Store) ListOAuthClients(context.Context) ([]domain.OAuthClient, error) {
+	st := s.fsm.State()
+	out := make([]domain.OAuthClient, 0, len(st.OAuthClients))
+	for _, c := range st.OAuthClients {
+		out = append(out, c.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Store) GetOAuthClient(_ context.Context, id string) (domain.OAuthClient, error) {
+	c, ok := s.fsm.State().OAuthClients[id]
+	if !ok {
+		return domain.OAuthClient{}, fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
+	}
+	return c.Clone(), nil
+}
+
+func (s *Store) PutOAuthClient(ctx context.Context, c domain.OAuthClient) error {
+	return s.Apply(ctx, PutOAuthClient(c))
+}
+
+func (s *Store) DeleteOAuthClient(ctx context.Context, id string) error {
+	if _, ok := s.fsm.State().OAuthClients[id]; !ok {
+		return fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
+	}
+	return s.Apply(ctx, DeleteOAuthClient(id))
+}
+
+func (s *Store) ListOAuthCodes(context.Context) ([]domain.OAuthCode, error) {
+	st := s.fsm.State()
+	out := make([]domain.OAuthCode, 0, len(st.OAuthCodes))
+	for _, c := range st.OAuthCodes {
+		out = append(out, c.Clone())
+	}
+	return out, nil
+}
+
+func (s *Store) PutOAuthCode(ctx context.Context, c domain.OAuthCode) error {
+	return s.Apply(ctx, PutOAuthCode(c))
+}
+
+func (s *Store) ConsumeOAuthCode(ctx context.Context, id string) (domain.OAuthCode, error) {
+	code, ok := s.fsm.State().OAuthCodes[id]
+	if !ok && !s.IsLeader() {
+		deadline := time.Now().Add(200 * time.Millisecond)
+		for !ok && time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return domain.OAuthCode{}, ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			code, ok = s.fsm.State().OAuthCodes[id]
+		}
+	}
+	if !ok {
+		return domain.OAuthCode{}, domain.ErrOAuthInvalidGrant
+	}
+	if err := s.Apply(ctx, ConsumeOAuthCode(id)); err != nil {
+		return domain.OAuthCode{}, err
+	}
+	return code.Clone(), nil
+}
+
+func (s *Store) DeleteOAuthCode(ctx context.Context, id string) error {
+	if _, ok := s.fsm.State().OAuthCodes[id]; !ok {
+		return fmt.Errorf("oauth code %s: %w", id, domain.ErrNotFound)
+	}
+	return s.Apply(ctx, DeleteOAuthCode(id))
+}
+
+func (s *Store) ListOAuthGrants(context.Context) ([]domain.OAuthGrant, error) {
+	st := s.fsm.State()
+	out := make([]domain.OAuthGrant, 0, len(st.OAuthGrants))
+	for _, g := range st.OAuthGrants {
+		out = append(out, g.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Store) GetOAuthGrant(_ context.Context, id string) (domain.OAuthGrant, error) {
+	g, ok := s.fsm.State().OAuthGrants[id]
+	if !ok {
+		return domain.OAuthGrant{}, fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
+	}
+	return g.Clone(), nil
+}
+
+func (s *Store) PutOAuthGrant(ctx context.Context, g domain.OAuthGrant) error {
+	return s.Apply(ctx, PutOAuthGrant(g))
+}
+
+func (s *Store) RotateOAuthRefresh(ctx context.Context, req domain.OAuthRotateRequest) (domain.OAuthGrant, error) {
+	if err := s.Apply(ctx, RotateOAuthRefresh(req)); err != nil {
+		return domain.OAuthGrant{}, err
+	}
+	return s.GetOAuthGrant(ctx, req.ID)
+}
+
+func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
+	if _, ok := s.fsm.State().OAuthGrants[id]; !ok {
+		return fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
+	}
+	return s.Apply(ctx, DeleteOAuthGrant(id))
+}

@@ -25,9 +25,23 @@ export const ja: Record<string, string> = {
     "ライセンスが無効なため auth モジュールは停止中です。組み込みのログインに切り替えています。",
   "You are signed in with the built-in login.": "組み込みのログインに切り替えています。",
 
-  // Tokens
-  "Tokens for Claude Code and other MCP clients. They act as you: branches they make are yours, and they can do what your role allows with branches, and no more. Revoke one when a laptop is lost.":
-    "Claude Code などの MCP クライアント用のトークンです。あなた本人として動きます。作ったブランチはあなたのもので、できるのはあなたの権限で許されたブランチの操作だけです。PC をなくしたら取り消してください。",
+  // Tokens & MCP OAuth consent
+  "External https:// URL for this console and MCP OAuth (when behind a reverse proxy or load balancer), e.g. https://db.example.com. Empty: use the validated request host.":
+    "リバースプロキシやロードバランサー配下でコンソールと MCP OAuth が公開する外部 https:// URL（例: https://db.example.com）。空欄の場合は検証済みのリクエスト Host を使用します。",
+  "Authorized MCP clients (OAuth) and manual personal tokens for CI appear here. They act as you and can do only what your role allows with branches. Revoke one when a laptop or client is lost.":
+    "ブラウザ OAuth で認可した MCP クライアントと、CI 用の個人用トークンがここに表示されます。どちらもあなた本人として動き、あなたの権限で許されたブランチの操作だけを行えます。端末やクライアントを紛失した場合はここから取り消してください。",
+  "Switch account": "アカウント切り替え",
+  "Unverified client name": "未確認のクライアント名",
+  "Sign in to choose whether to authorize this MCP client.": "この MCP クライアントを認可するか選択するため、サインインしてください。",
+  "Authorization request is missing. Start again from your MCP client.": "認可リクエストが見つかりません。MCP クライアントからやり直してください。",
+  "Start the authorization again from your MCP client.": "MCP クライアントから認可をやり直してください。",
+  "Change your initial password in the console before authorizing MCP clients.": "MCP クライアントを認可する前に、コンソールで初期パスワードを変更してください。",
+  "This client name was sent by the client itself and is not verified.": "このクライアント名は自己申告であり検証されていません。",
+  "Confirm the return address below matches the MCP client you started.": "下記の戻り先アドレスが起動した MCP クライアントのものであることを確認してください。",
+  "This client will act as you in MCP: list bases, inspect branches, create, fork, reset, and delete branches, manage checkpoints, and run queries allowed by your role.":
+    "このクライアントは MCP 上であなた本人として動作し、Base の一覧取得、Branch の参照・作成・フォーク・リセット・削除、チェックポイント操作、ロールで許可されたクエリを実行できます。",
+  "It cannot access cluster administration settings, user accounts, backups, or service tokens.":
+    "管理設定・ユーザー・バックアップ・サービストークンにはアクセスできません。",
   "None yet.": "まだありません。",
   ", shown only now:": "（いまだけ表示）：",
   "Add it to Claude Code (MCP):": "Claude Code（MCP）に追加：",

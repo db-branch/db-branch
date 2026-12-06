@@ -30,9 +30,9 @@ export async function switchLanguage(choice: string, signedIn: boolean) {
 }
 
 // LanguagePicker is a compact switch for people who are not signed in.
-export function LanguagePicker() {
+export function LanguagePicker({ signedIn = false }: { signedIn?: boolean }) {
   return (
-    <select className="language-picker" aria-label={t("Language")} value={language()} onChange={(e) => switchLanguage(e.target.value, false)}>
+    <select className="language-picker" aria-label={t("Language")} value={language()} onChange={(e) => switchLanguage(e.target.value, signedIn)}>
       {languages
         .filter(([v]) => v !== "")
         .map(([v, label]) => (
@@ -169,7 +169,7 @@ export function AccountPage({ session }: { session: Session }) {
       <TokenManager
         title={t("MCP access")}
         hint={t(
-          "Tokens for Claude Code and other MCP clients. They act as you: branches they make are yours, and they can do what your role allows with branches, and no more. Revoke one when a laptop is lost.",
+          "Authorized MCP clients (OAuth) and manual personal tokens for CI appear here. They act as you and can do only what your role allows with branches. Revoke one when a laptop or client is lost.",
         )}
         list={api.myTokens}
         create={(tok) => api.createMyToken({ name: tok.name, ttl: tok.ttl })}

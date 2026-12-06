@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/infrastructure/filestore"
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/interface/nodeapi"
 	"github.com/db-branch/db-branch/internal/usecase/auth"
 	"github.com/db-branch/db-branch/internal/usecase/membership"
+	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/token"
 	"github.com/db-branch/db-branch/pkg/ext"
@@ -247,6 +249,8 @@ func newLeanHarness(t *testing.T) *leanHarness {
 		t.Fatal(err)
 	}
 	f.srv.Auth = authSvc
+	oauthStore := &filestore.Store{Path: filepath.Join(t.TempDir(), "oauth.json")}
+	f.srv.OAuth = &oauth.Service{Store: oauthStore, Clock: func() time.Time { return h.clock }, Settle: time.Millisecond}
 	f.srv.TokenAuth = leanTokenAuth{}
 	f.srv.Tokens = newLeanMemTokens()
 	f.srv.Providers = providersOf(&fakeQuery{})
@@ -372,6 +376,7 @@ func (h *leanHarness) mustChangeHandler(t *testing.T) (http.Handler, *http.Cooki
 		t.Fatal(err)
 	}
 	f2.srv.Auth = a2
+	f2.srv.OAuth = h.f.srv.OAuth
 	f2.srv.Backups = &fakeBackups{files: []domain.BackupFile{{Name: "b1.json.gz", Size: 10, TakenAt: t0}}}
 	f2.srv.Cluster = &leanCluster{leader: "node1"}
 	f2.srv.ExtHandlers = map[string]ext.Handler{"mod": leanExtHandler{}}
@@ -617,6 +622,24 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodPost, "/v1/account/tokens", map[string]any{"name": "pt1"}
 	case "account_token_delete":
 		return http.MethodDelete, "/v1/account/tokens/p1", nil
+	case "oauth_protected_resource":
+		return http.MethodGet, "/.well-known/oauth-protected-resource", nil
+	case "oauth_protected_resource_mcp":
+		return http.MethodGet, "/.well-known/oauth-protected-resource/v1/mcp", nil
+	case "oauth_auth_server":
+		return http.MethodGet, "/.well-known/oauth-authorization-server", nil
+	case "oauth_register":
+		return http.MethodPost, "/oauth/register", map[string]any{}
+	case "oauth_authorize":
+		return http.MethodGet, "/oauth/authorize", nil
+	case "oauth_token":
+		return http.MethodPost, "/oauth/token", nil
+	case "oauth_revoke":
+		return http.MethodPost, "/oauth/revoke", nil
+	case "oauth_consent_read":
+		return http.MethodGet, "/v1/oauth/consent?flow=missing", nil
+	case "oauth_consent_write":
+		return http.MethodPost, "/v1/oauth/consent", map[string]any{"flow": "missing", "decision": "deny"}
 	case "mcp_use":
 		return http.MethodPost, "/v1/mcp", map[string]any{}
 	case "setting_read":
