@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -46,5 +47,12 @@ func TestActiveSeats_30日の境目(t *testing.T) {
 func TestProtocolSeats_プロトコル37が予約されている(t *testing.T) {
 	if domain.ProtocolSeats != 37 {
 		t.Fatalf("ProtocolSeats = %d, want 37", domain.ProtocolSeats)
+	}
+}
+
+func TestSeatLimitError_TeamとBusinessの両方を案内する(t *testing.T) {
+	msg := (&domain.SeatLimitError{Used: 5, Limit: 5}).Error()
+	if !strings.Contains(msg, "Team") || !strings.Contains(msg, "Business") {
+		t.Fatalf("SeatLimitError = %q", msg)
 	}
 }

@@ -16,4 +16,9 @@ describe("TestModules_プラン機能表記がlicense仕様と一致する", () 
     expect(planLabel(undefined)).toContain("Business");
     expect(planLabel("mystery")).toBe("mystery");
   });
+  it("reflects custom max_users in planLabel when non-zero", () => {
+    expect(planLabel("team", 2)).toBe("Team · up to 2 people");
+    expect(planLabel("team", 0)).toBe("Team · up to 20 people");
+    expect(planLabel("business", 100)).toBe("Business · up to 100 people");
+  });
 });

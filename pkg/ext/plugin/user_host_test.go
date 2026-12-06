@@ -10,8 +10,9 @@ import (
 )
 
 type fakeUserHost struct {
-	calls []string
-	fail  error
+	calls      []string
+	fail       error
+	lastUpdate ext.UserUpdate
 }
 
 func (f *fakeUserHost) ListUsers(context.Context) ([]ext.User, error) {
@@ -40,11 +41,13 @@ func (f *fakeUserHost) CreateUser(_ context.Context, in ext.UserCreate) (ext.Use
 
 func (f *fakeUserHost) UpdateUser(_ context.Context, id string, in ext.UserUpdate) (ext.User, error) {
 	f.calls = append(f.calls, "update "+id)
+	f.lastUpdate = in
 	if f.fail != nil {
 		return ext.User{}, f.fail
 	}
 	disabled := in.Disabled != nil && *in.Disabled
-	return ext.User{ID: id, Disabled: disabled}, nil
+	mustChange := in.MustChange != nil && *in.MustChange
+	return ext.User{ID: id, Disabled: disabled, MustChange: mustChange}, nil
 }
 
 func (f *fakeUserHost) DeleteUser(_ context.Context, id string) error {
@@ -115,6 +118,25 @@ func Test_モジュールはエージェントのユーザー操作を呼べる(
 	dis := true
 	if upd, err := u.UpdateUser(ctx, "user:b@example.com", ext.UserUpdate{Disabled: &dis}); err != nil || !upd.Disabled {
 		t.Fatalf("UpdateUser = %+v %v", upd, err)
+	}
+	enable := false
+	noMustChange := false
+	clearName := ""
+	emptyPW := ""
+	if _, err := u.UpdateUser(ctx, "user:b@example.com", ext.UserUpdate{Name: &clearName, Password: &emptyPW, Disabled: &enable, MustChange: &noMustChange}); err != nil {
+		t.Fatalf("UpdateUser enable = %v", err)
+	}
+	if fu.lastUpdate.Name == nil || *fu.lastUpdate.Name != "" {
+		t.Fatalf("Name=&\"\" lost over RPC: %+v", fu.lastUpdate.Name)
+	}
+	if fu.lastUpdate.Password == nil || *fu.lastUpdate.Password != "" {
+		t.Fatalf("Password=&\"\" lost over RPC: %+v", fu.lastUpdate.Password)
+	}
+	if fu.lastUpdate.Disabled == nil || *fu.lastUpdate.Disabled {
+		t.Fatalf("Disabled=&false lost over RPC: %+v", fu.lastUpdate.Disabled)
+	}
+	if fu.lastUpdate.MustChange == nil || *fu.lastUpdate.MustChange {
+		t.Fatalf("MustChange=&false lost over RPC: %+v", fu.lastUpdate.MustChange)
 	}
 	if ver, err := u.VerifyPassword(ctx, "1.2.3.4", "b@example.com", "pw"); err != nil || ver.ID != "user:b@example.com" {
 		t.Fatalf("VerifyPassword = %+v %v", ver, err)

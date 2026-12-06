@@ -11,9 +11,11 @@ const plans: Record<string, [string, string]> = {
   business: ["Business", "unlimited people"],
 };
 
-export function planLabel(plan?: string): string {
+export function planLabel(plan?: string, maxUsers?: number): string {
   const p = plans[plan || "business"];
-  return p ? `${p[0]} · ${p[1]}` : (plan ?? "");
+  if (!p) return plan ?? "";
+  const limit = maxUsers && maxUsers > 0 ? `up to ${maxUsers} ${maxUsers === 1 ? "person" : "people"}` : p[1];
+  return `${p[0]} · ${limit}`;
 }
 
 // moduleLabel is how a module reads in the sidebar and headings; the module name itself is unchanged.

@@ -195,6 +195,15 @@ type UserHostCall struct {
 	ID, Client, Username, PW string
 	Create                   ext.UserCreate
 	Update                   ext.UserUpdate
+	// Explicit flags preserve zero-value pointers (&false, &"") across encoding/gob, which omits zero-value pointers.
+	SetName       bool
+	NameVal       string
+	SetPassword   bool
+	PasswordVal   string
+	SetDisabled   bool
+	DisabledVal   bool
+	SetMustChange bool
+	MustChangeVal bool
 }
 
 // UserHostReply is its result.
@@ -220,7 +229,24 @@ func (s *UserHostServer) Call(c UserHostCall, out *UserHostReply) error {
 	case "create":
 		out.User, err = u.CreateUser(ctx, c.Create)
 	case "update":
-		out.User, err = u.UpdateUser(ctx, c.ID, c.Update)
+		upd := c.Update
+		if c.SetName {
+			v := c.NameVal
+			upd.Name = &v
+		}
+		if c.SetPassword {
+			v := c.PasswordVal
+			upd.Password = &v
+		}
+		if c.SetDisabled {
+			v := c.DisabledVal
+			upd.Disabled = &v
+		}
+		if c.SetMustChange {
+			v := c.MustChangeVal
+			upd.MustChange = &v
+		}
+		out.User, err = u.UpdateUser(ctx, c.ID, upd)
 	case "delete":
 		err = u.DeleteUser(ctx, c.ID)
 	case "verify":
@@ -262,7 +288,24 @@ func (u *userRemote) CreateUser(_ context.Context, in ext.UserCreate) (ext.User,
 }
 
 func (u *userRemote) UpdateUser(_ context.Context, id string, in ext.UserUpdate) (ext.User, error) {
-	out, err := u.call(UserHostCall{Op: "update", ID: id, Update: in})
+	call := UserHostCall{Op: "update", ID: id, Update: in}
+	if in.Name != nil {
+		call.SetName = true
+		call.NameVal = *in.Name
+	}
+	if in.Password != nil {
+		call.SetPassword = true
+		call.PasswordVal = *in.Password
+	}
+	if in.Disabled != nil {
+		call.SetDisabled = true
+		call.DisabledVal = *in.Disabled
+	}
+	if in.MustChange != nil {
+		call.SetMustChange = true
+		call.MustChangeVal = *in.MustChange
+	}
+	out, err := u.call(call)
 	return out.User, err
 }
 

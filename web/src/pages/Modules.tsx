@@ -21,6 +21,15 @@ export function isBetaModule(name: string, state?: ModuleState, betaAvailable?: 
   return Boolean(state?.beta || betaAvailable?.includes(name));
 }
 
+export function moduleCovered(rep: LicenseReport | undefined, name: string): boolean {
+  if (!rep || !["valid", "grace"].includes(rep.state)) return false;
+  if (name === "audit") {
+    const plan = rep.license.plan || "business";
+    if (plan !== "business" && plan !== "enterprise") return false;
+  }
+  return rep.all || rep.license.modules.includes(name);
+}
+
 // Modules: /admin/modules is the overview (licence, and every module in the
 // package repositories with Enable/Disable); /admin/modules/<name> is one
 // enabled module's detail with its settings. Its pages are in the sidebar.
@@ -40,7 +49,7 @@ export function Modules({ name, onOpen }: { name?: string; onOpen?: (name: strin
       (e: unknown) => setActionError(e),
     );
 
-  const covered = (n: string) => !!lic?.report && (lic.report.all || lic.report.license.modules.includes(n)) && ["valid", "grace"].includes(lic.report.state);
+  const covered = (n: string) => moduleCovered(lic?.report, n);
   const available = modules?.available ?? {};
   const names = visibleModuleNames(modules);
   const row = (n: string, detail: boolean) => {
@@ -275,21 +284,23 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
   const usable = rep && (rep.state === "valid" || rep.state === "grace");
   const renewal = rep ? renewalInfo(rep.license, current?.renewal, isAdmin() || can("license.write")) : undefined;
   const people = seatsLine(current?.seats);
+  const freePaid = paid.filter((n) => n !== "audit");
+  const freePaidLabel = (freePaid.length > 0 ? freePaid : ["auth", "fsx", "history"]).join(", ");
   const peopleTitle = t("People who signed in to the console during the last {days} days. The built-in admin, API tokens and database connections are not counted.", { days: current?.seats?.window_days ?? 30 });
   return (
     <form id="license" className="license-card" onSubmit={verify}>
       <div className="license-head">
         <h3>{t("License")}</h3>
         <span className="muted small">
-          {t("Paid modules{list} work without a key for up to {n} people. A license key adds people: Team 20, Business no limit. There is no limit on nodes.", { list: paid.length > 0 ? ` (${paid.join(", ")})` : "", n: 5 })}
+          {t("Paid modules except audit{list} work without a key for up to {n} people. A license key adds people: Team 20, Business no limit (and adds audit). There is no limit on nodes.", { list: freePaid.length > 0 ? ` (${freePaid.join(", ")})` : "", n: 5 })}
         </span>
       </div>
       <div className="license-status">
-        {!current?.configured && !free && <span className="muted">{t("No license key. Every paid module works for up to 5 people.")}</span>}
+        {!current?.configured && !free && <span className="muted">{t("No license key. {list} work for up to 5 people (audit requires Business).", { list: freePaidLabel })}</span>}
         {free && (
           <>
             <span className="state-badge ok">Free</span>
-            <span>{t("Every paid module works without a key for up to {n} people.", { n: free.license.max_users || 5 })}</span>
+            <span>{t("{list} work without a key for up to {n} people.", { list: freePaidLabel, n: free.license.max_users || 5 })}</span>
             {free.invalid && (
               <span className="warn" role="alert">
                 {t("The saved key is not valid, so db-branch runs as Free:")} <ErrorText error={serverError(free.invalid)} />
@@ -311,7 +322,7 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
           <>
             <span className={`state-badge ${usable ? "ok" : "bad"}`}>{rep.state.replace("_", " ")}</span>
             <span>{rep.license.customer || rep.license.id}</span>
-            <span className="plan-badge">{planLabel(rep.license.plan)}</span>
+            <span className="plan-badge">{planLabel(rep.license.plan, rep.license.max_users)}</span>
             {billingLabel(rep.license.billing) && <span className="plan-badge">{billingLabel(rep.license.billing)}</span>}
             <span className="muted">{t("until {date}", { date: formatDate(rep.license.expires) })}</span>
             <span className="muted">{t("covers {what}", { what: rep.all ? t("every module") : rep.license.modules.join(", ") })}</span>

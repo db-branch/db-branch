@@ -694,7 +694,7 @@ func (s *Server) checkForkRecord(ctx context.Context, p ext.Principal, name, own
 		return fmt.Errorf("%w: recording needs a login", ext.ErrForbidden)
 	}
 	if s.Ext.ServerOptioner == nil {
-		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", domain.ErrInvalidName)
+		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", ext.ErrInvalid)
 	}
 	return s.requireFeature(ctx, rt.Engine, "history_record")
 }

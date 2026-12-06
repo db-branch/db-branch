@@ -28,7 +28,7 @@ func (s *Server) checkRecord(ctx context.Context, svc Branches, p ext.Principal,
 		return fmt.Errorf("%w: recording needs a login", ext.ErrForbidden)
 	}
 	if s.Ext.ServerOptioner == nil {
-		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", domain.ErrInvalidName)
+		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", ext.ErrInvalid)
 	}
 	base, err := domain.ParseName(in.Base)
 	if err != nil {
@@ -46,7 +46,7 @@ func (s *Server) checkRecordRuntime(ctx context.Context, p ext.Principal, name, 
 		return fmt.Errorf("%w: recording needs a login", ext.ErrForbidden)
 	}
 	if s.Ext.ServerOptioner == nil {
-		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", domain.ErrInvalidName)
+		return fmt.Errorf("%w: recording needs the history module, which is not installed (db-branch module install history)", ext.ErrInvalid)
 	}
 	// An engine that does not declare history_record cannot be recorded, whatever the module says.
 	if err := s.requireFeature(ctx, rt.Engine, "history_record"); err != nil {
@@ -55,7 +55,7 @@ func (s *Server) checkRecordRuntime(ctx context.Context, p ext.Principal, name, 
 	_, err := s.Ext.ServerOptioner.ServerOptions(ctx, ext.ServerBranch{Name: name, Owner: owner, Engine: string(rt.Engine),
 		Version: rt.Version, Record: true})
 	if err != nil && !errors.Is(err, ext.ErrForbidden) {
-		return fmt.Errorf("%w: %v", domain.ErrInvalidName, err)
+		return fmt.Errorf("%w: %v", ext.ErrInvalid, err)
 	}
 	return err
 }

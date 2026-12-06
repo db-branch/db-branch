@@ -77,7 +77,7 @@ type SeatLimitError struct{ Used, Limit int }
 
 func (e *SeatLimitError) Error() string {
 	return fmt.Sprintf("seat limit reached: %d of %d people have signed in during the last %d days; "+
-		"a licence with more seats (Business: no limit) adds people, or wait until someone drops out of the %d-day window", e.Used, e.Limit, SeatDays, SeatDays)
+		"a licence with more seats (Team: 20, Business: no limit) adds people, or wait until someone drops out of the %d-day window", e.Used, e.Limit, SeatDays, SeatDays)
 }
 
 // ErrSeatLimit matches a *SeatLimitError (errors.Is).
