@@ -111,6 +111,9 @@ func (s *Server) applyLicense(w http.ResponseWriter, r *http.Request) {
 		licenseFail(w, err)
 		return
 	}
+	if s.SyncSettings != nil {
+		s.SyncSettings()
+	}
 	s.Bus.PublishTo(operation.Audience{Action: "module.read"}, "module.updated", map[string]string{})
 	writeJSON(w, http.StatusOK, rep)
 }
@@ -227,6 +230,9 @@ func (s *Server) renewLicense(w http.ResponseWriter, r *http.Request) {
 		licenseFail(w, err)
 	default:
 		if st.LastResult == licensing.ResultRenewed {
+			if s.SyncSettings != nil {
+				s.SyncSettings()
+			}
 			s.Bus.PublishTo(operation.Audience{Action: "module.read"}, "module.updated", map[string]string{})
 		}
 		writeJSON(w, http.StatusOK, st)

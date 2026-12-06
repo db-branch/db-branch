@@ -128,6 +128,33 @@ func Testユースケースのエラーを決まったコードに対応させ�
 	}
 }
 
+func TestErrStopAuthをAPIのエラー文に出さない(t *testing.T) {
+	f := newFixture(t)
+	f.branches.fail = errors.Join(ext.ErrUnauthenticated, ext.ErrStopAuth)
+	resp, body := f.do(t, "DELETE", "/v1/bases/prod", nil)
+	if resp.StatusCode != 401 || errCode(body) != "invalid_credentials" {
+		t.Fatalf("got %d %v", resp.StatusCode, body)
+	}
+	errObj, _ := body["error"].(map[string]any)
+	msg, _ := errObj["message"].(string)
+	if strings.Contains(msg, "stop authentication chain") {
+		t.Fatalf("leaked internal ErrStopAuth in message: %q", msg)
+	}
+}
+
+func Test記録モジュールのないrecord指定でinvalidNameを出さない(t *testing.T) {
+	f := newFixture(t)
+	resp, body := f.do(t, "POST", "/v1/branches", map[string]any{"name": "x", "base": "prod", "record": true})
+	if resp.StatusCode != 400 || errCode(body) != "invalid_request" {
+		t.Fatalf("got %d %v", resp.StatusCode, body)
+	}
+	errObj, _ := body["error"].(map[string]any)
+	msg, _ := errObj["message"].(string)
+	if strings.Contains(msg, "invalid name") {
+		t.Fatalf("misleading invalid name prefix: %q", msg)
+	}
+}
+
 func Test一覧の失敗は500(t *testing.T) {
 	f := newFixture(t)
 	f.branches.fail = errors.New("boom")

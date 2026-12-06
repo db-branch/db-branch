@@ -40,9 +40,11 @@ func TestSettings_一覧と変更(t *testing.T) {
 	if ja, _ := mod["translations"].(map[string]any)["ja"].(map[string]any); ja["label"] != "コメントで振り分ける" || ja["help"] == "" {
 		t.Errorf("module translations = %v", mod)
 	}
+	syncs := 0
+	f.srv.SyncSettings = func() { syncs++ }
 	resp, body := f.do(t, "PUT", "/v1/settings/core", map[string]any{"values": map[string]string{"branch.memory_mb": "256"}})
-	if resp.StatusCode != 200 || body["settings"].([]any)[0].(map[string]any)["value"] != "256" {
-		t.Errorf("put: %d %v", resp.StatusCode, body)
+	if resp.StatusCode != 200 || body["settings"].([]any)[0].(map[string]any)["value"] != "256" || syncs != 1 {
+		t.Errorf("put: %d %v syncs=%d", resp.StatusCode, body, syncs)
 	}
 	if resp, _ := f.do(t, "PUT", "/v1/settings/core", map[string]any{"values": map[string]string{"branch.memory_mb": "lots"}}); resp.StatusCode != 400 {
 		t.Errorf("invalid: %d", resp.StatusCode)

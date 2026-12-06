@@ -100,6 +100,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if s.SyncSettings != nil {
+		s.SyncSettings()
+	}
 	for _, sc := range s.Settings.Scopes() {
 		if sc.Name == scope {
 			v, err := s.scopeView(r.Context(), sc)

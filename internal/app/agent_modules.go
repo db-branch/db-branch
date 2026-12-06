@@ -177,8 +177,13 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			if mem > 0 && lo > 0 && hi >= lo {
 				svc.SetLimits(mem, dbbranch.PortRange{Min: lo, Max: hi})
 			}
-			if lo > 0 && hi >= lo && applied["core:ports"] != v["ports.min"]+"-"+v["ports.max"] {
+			cfgMu.Lock()
+			portsApplied := lo > 0 && hi >= lo && applied["core:ports"] != v["ports.min"]+"-"+v["ports.max"]
+			if portsApplied {
 				applied["core:ports"] = v["ports.min"] + "-" + v["ports.max"]
+			}
+			cfgMu.Unlock()
+			if portsApplied {
 				// Keep outgoing connections off the branch ports, or a server
 				// started on a port one of them holds fails ("Address already in use").
 				if changed, err := portreserve.Reserve(lo, hi); err != nil {
@@ -229,16 +234,25 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			}
 			if dir := v["backup.dir"]; dir == "" {
 				backupPath.Store("")
+				cfgMu.Lock()
 				delete(applied, "core:backup.dir.err")
+				cfgMu.Unlock()
 			} else if err := backupdir.ValidatePath(dir); err != nil {
 				backupPath.Store("")
-				if applied["core:backup.dir.err"] != dir {
+				cfgMu.Lock()
+				seenErr := applied["core:backup.dir.err"]
+				if seenErr != dir {
 					applied["core:backup.dir.err"] = dir
+				}
+				cfgMu.Unlock()
+				if seenErr != dir {
 					log.Warn("ignoring invalid backup.dir setting", "dir", dir, "err", err)
 				}
 			} else {
 				backupPath.Store(dir)
+				cfgMu.Lock()
 				delete(applied, "core:backup.dir.err")
+				cfgMu.Unlock()
 			}
 			notifySlack.Store(v["notify.slack_url"])
 			notifyWebhook.Store(v["notify.webhook_url"])
@@ -300,6 +314,8 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 					delete(inFlight, t.mod.Info.Name)
 					if err == nil {
 						applied[t.mod.Info.Name] = t.payload
+					} else {
+						delete(applied, t.mod.Info.Name)
 					}
 					cfgMu.Unlock()
 					if err != nil {
@@ -327,6 +343,7 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 		}
 	}
 	apply()
+	srv.SyncSettings = apply
 	go every(ctx, 5*time.Second, apply)
 
 	store, ok := svc.Store.(domain.ModuleStore)

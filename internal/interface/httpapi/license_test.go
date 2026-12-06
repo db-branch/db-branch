@@ -66,13 +66,15 @@ func TestLicense_検証は保存せず適用は保存して有効にする(t *te
 		t.Errorf("Free: %v", body)
 	}
 	lic.free = false
+	syncs := 0
+	f.srv.SyncSettings = func() { syncs++ }
 	resp, body := f.do(t, "POST", "/v1/license/verify", map[string]any{"key": "good"})
-	if resp.StatusCode != 200 || body["state"] != "valid" || body["license"].(map[string]any)["customer"] != "Acme" || lic.applied != "" {
-		t.Errorf("verify: %d %v", resp.StatusCode, body)
+	if resp.StatusCode != 200 || body["state"] != "valid" || body["license"].(map[string]any)["customer"] != "Acme" || lic.applied != "" || syncs != 0 {
+		t.Errorf("verify: %d %v syncs=%d", resp.StatusCode, body, syncs)
 	}
 	resp, body = f.do(t, "PUT", "/v1/license", map[string]any{"key": "good"})
-	if resp.StatusCode != 200 || body["enabled"].([]any)[0] != "auth" || lic.applied != "good" {
-		t.Errorf("apply: %d %v", resp.StatusCode, body)
+	if resp.StatusCode != 200 || body["enabled"].([]any)[0] != "auth" || lic.applied != "good" || syncs != 1 {
+		t.Errorf("apply: %d %v syncs=%d", resp.StatusCode, body, syncs)
 	}
 	if _, body := f.do(t, "GET", "/v1/license", nil); body["configured"] != true || body["report"].(map[string]any)["state"] != "valid" {
 		t.Errorf("current: %v", body)

@@ -932,3 +932,68 @@ func TestModuleAccount_ドメインの規則とプラグインの規則が一致
 		}
 	}
 }
+
+func TestWireModulesAndSettings_Configure失敗後に元の設定へ戻してもSyncSettingsで再適用される(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	if err := st.PutSettings(ctx, "core", map[string]string{"license.key": "biz-key"}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &dbbranch.Service{Store: st}
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	var mu sync.Mutex
+	var licensed bool
+	mods := []*plugin.Loaded{{
+		Info: plugin.Info{Name: "audit", Version: "0.1.9", Configurable: true},
+		Module: ext.Module{Name: "audit", Version: "0.1.9", Configurable: stubConfigurable{fn: func(_ context.Context, v map[string]string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if v[ext.LicenseKey] == "biz-key" {
+				licensed = true
+				return nil
+			}
+			licensed = false
+			return errors.New("not recording: the audit log comes with the Business plan")
+		}}},
+	}}
+	_ = wireModulesAndSettings(ctx, cfg, svc, srv, mods, nil, []string{"audit"}, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+
+	mu.Lock()
+	got := licensed
+	mu.Unlock()
+	if !got {
+		t.Fatal("initial biz-key did not enable module")
+	}
+
+	// Transition to an unlicensed key (Configure fails).
+	if err := st.PutSettings(ctx, "core", map[string]string{"license.key": "team-key"}); err != nil {
+		t.Fatal(err)
+	}
+	srv.SyncSettings()
+	mu.Lock()
+	got = licensed
+	mu.Unlock()
+	if got {
+		t.Fatal("team-key should set licensed=false")
+	}
+
+	// Revert to the original biz-key; Configure must be called again despite having succeeded earlier.
+	if err := st.PutSettings(ctx, "core", map[string]string{"license.key": "biz-key"}); err != nil {
+		t.Fatal(err)
+	}
+	srv.SyncSettings()
+	mu.Lock()
+	got = licensed
+	mu.Unlock()
+	if !got {
+		t.Fatalf("after reverting to biz-key, licensed = false, problems = %v", problems.all())
+	}
+}

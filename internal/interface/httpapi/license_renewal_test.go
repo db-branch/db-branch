@@ -68,6 +68,8 @@ func TestRenewal_単一ノードでは状態を返し今すぐ確認できる(t 
 	at := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	fr := &fakeRenewal{leading: true, status: licensing.RenewalStatus{Enabled: true, LastResult: licensing.ResultRenewed, LastAttempt: &at, Message: "valid until 2026-12-10"}}
 	f.srv.Renewal = fr
+	syncs := 0
+	f.srv.SyncSettings = func() { syncs++ }
 	_, body := f.do(t, "GET", "/v1/license", nil)
 	r, _ := body["renewal"].(map[string]any)
 	if r["enabled"] != true || r["last_result"] != "renewed" || r["last_attempt"] != "2026-11-10T12:00:00Z" || r["message"] != "valid until 2026-12-10" {
@@ -77,8 +79,8 @@ func TestRenewal_単一ノードでは状態を返し今すぐ確認できる(t 
 		t.Errorf("%v", body)
 	}
 	resp, body := f.do(t, "POST", "/v1/license/renew", nil)
-	if resp.StatusCode != 200 || body["last_result"] != "renewed" || fr.checks != 1 {
-		t.Errorf("%d %v", resp.StatusCode, body)
+	if resp.StatusCode != 200 || body["last_result"] != "renewed" || fr.checks != 1 || syncs != 1 {
+		t.Errorf("%d %v syncs=%d", resp.StatusCode, body, syncs)
 	}
 }
 

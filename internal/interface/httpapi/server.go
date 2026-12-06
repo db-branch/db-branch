@@ -275,6 +275,8 @@ type Server struct {
 	OnPasswordReset func()
 	// OnRuntimesChanged runs after an engine is installed or removed here. Optional.
 	OnRuntimesChanged func()
+	// SyncSettings applies saved settings to loaded modules right away. Optional.
+	SyncSettings func()
 }
 
 type ctxKey struct{}
@@ -753,7 +755,11 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, ext.ErrSSORequired):
 		writeError(w, http.StatusUnauthorized, "sso_required", ext.ErrSSORequired.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, ext.ErrUnauthenticated):
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", err.Error())
+		msg := err.Error()
+		if errors.Is(err, ext.ErrStopAuth) {
+			msg = "invalid credentials"
+		}
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", msg)
 	case errors.Is(err, auth.ErrNoSession):
 		writeError(w, http.StatusUnauthorized, "unauthenticated", err.Error())
 	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, ext.ErrWeakPassword):
