@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_5_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_5_1からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +315,13 @@ func TestDocs_CHANGELOGはv0_5_0からv0_4_5の見出しとProtocol注意を含�
 		forbiddenPattern *regexp.Regexp
 		bodyWants        []string
 	}{
+		{
+			version:   "0.5.1",
+			headingRe: regexp.MustCompile(`^## \[0\.5\.1\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Added": {"License expiration visibility in the Web console", "admin-only top banner"},
+			},
+		},
 		{
 			version:   "0.5.0",
 			headingRe: regexp.MustCompile(`^## \[0\.5\.0\] - \d{4}-\d{2}-\d{2}$`),
