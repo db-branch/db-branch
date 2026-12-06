@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_4_12からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_5_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +315,14 @@ func TestDocs_CHANGELOGはv0_4_12からv0_4_5の見出しとProtocol注意を含
 		forbiddenPattern *regexp.Regexp
 		bodyWants        []string
 	}{
+		{
+			version:   "0.5.0",
+			headingRe: regexp.MustCompile(`^## \[0\.5\.0\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {"Raft Protocol `37` → `38`", "followers first and the leader last", "No downgrade below Protocol `38`"},
+				"### Added": {"OAuth 2.1 server for `/v1/mcp`", "consent UI", "MCP access"},
+			},
+		},
 		{
 			version:   "0.4.12",
 			headingRe: regexp.MustCompile(`^## \[0\.4\.12\] - \d{4}-\d{2}-\d{2}$`),
