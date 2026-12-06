@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModuleState } from "../api";
+import { formatDate } from "../lib/format";
 import { setLanguage } from "../lib/i18n";
 import { ForgetModuleDialog, isBetaModule, LicenseCard, moduleCovered, ModuleRow, visibleModuleNames } from "./Modules";
 
@@ -149,6 +150,73 @@ describe("LicenseCard", () => {
     expect(html).toContain("People 42 / unlimited");
     expect(html).toContain("Business · unlimited people");
     expect(html).not.toMatch(/up to \d+ nodes/);
+  });
+
+  it("Free(9999年)・valid・残り30日以内・grace・expiredの5状態の有効期限と案内を表示する", () => {
+    const now = Date.parse("2026-12-06T00:00:00Z");
+
+    // 1. Free (9999-12-31)
+    const freeReport = { license: { id: "free", customer: "", modules: ["*"], max_nodes: 0, expires: "9999-12-31T00:00:00Z", grace_days: 0, plan: "free" }, state: "valid" as const, free: true, all: true, modules: [], unavailable: [], enabled: [] };
+    const freeHtml = renderToStaticMarkup(<LicenseCard current={{ configured: false, report: freeReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(freeHtml).toContain("Expires: No expiry");
+
+    // 2. Valid (> 30 days left)
+    const validReport = { license: { id: "L1", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2027-06-01T00:00:00Z", grace_days: 14, plan: "team" }, state: "valid" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const validHtml = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: validReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(validHtml).toContain(`Expires: ${formatDate("2027-06-01T00:00:00Z")} (177 days left)`);
+    expect(validHtml).not.toContain("chip-soon");
+
+    // 3. Valid (<= 30 days left)
+    const soonReport = { license: { id: "L2", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2026-12-20T00:00:00Z", grace_days: 14, plan: "team" }, state: "valid" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const soonHtml = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: soonReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(soonHtml).toContain("chip-soon");
+    expect(soonHtml).toContain("Expires soon");
+    expect(soonHtml).toContain(`Expires: ${formatDate("2026-12-20T00:00:00Z")} (14 days left)`);
+
+    // 4. Grace
+    const graceReport = { license: { id: "L3", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2026-12-01T00:00:00Z", grace_days: 14, plan: "business" }, state: "grace" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const graceHtml = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: graceReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(graceHtml).toContain("state-badge warn");
+    expect(graceHtml).toContain("Grace period");
+    expect(graceHtml).toContain(formatDate("2026-12-15T00:00:00.000Z"));
+    expect(graceHtml).toContain("9 days left");
+    expect(graceHtml).toContain("databases do not stop");
+
+    // 5. Expired (both direct state=expired and Free fallback with expired invalid reason)
+    const expiredReport = { license: { id: "L4", customer: "Acme", modules: ["*"], max_nodes: 0, expires: "2026-11-01T00:00:00Z", grace_days: 14, plan: "team" }, state: "expired" as const, all: true, modules: [], unavailable: [], enabled: [] };
+    const expiredHtml = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: expiredReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(expiredHtml).toContain("chip-expired");
+    expect(expiredHtml).toContain("Expired");
+    expect(expiredHtml).toContain("databases do not stop");
+
+    const fallbackExpired = { license: { id: "free", customer: "", modules: ["*"], max_nodes: 0, expires: "9999-12-31T00:00:00Z", grace_days: 0, plan: "free" }, state: "valid" as const, free: true, invalid: "licence L4 expired on 2026-11-01", all: true, modules: [], unavailable: [], enabled: [] };
+    const fallbackHtml = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: fallbackExpired }} paid={[]} now={now} onApplied={noop} />);
+    expect(fallbackHtml).toContain("chip-expired");
+    expect(fallbackHtml).toContain(formatDate("2026-11-01"));
+    expect(fallbackHtml).toContain("databases do not stop");
+
+    // Subscription with auto-renew off still shows renewal hint when expiring soon
+    const manualSubHtml = renderToStaticMarkup(
+      <LicenseCard current={{ configured: true, report: { ...soonReport, license: { ...soonReport.license, subscription: "sub_1" } }, renewal: { enabled: false } }} paid={[]} now={now} onApplied={noop} />,
+    );
+    expect(manualSubHtml).toContain("Obtain a renewed key");
+
+    // Japanese labels
+    setLanguage("ja");
+    const jaSoon = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: soonReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(jaSoon).toContain("まもなく期限切れ");
+    expect(jaSoon).toContain("残り 14 日");
+    const jaGrace = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: graceReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(jaGrace).toContain("猶予期間");
+    expect(jaGrace).toContain("データベースは止まりません");
+    const jaExpired = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: expiredReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(jaExpired).toContain("期限切れ：");
+    expect(jaExpired).toContain("データベースは止まりません");
+    const jaFallbackExpired = renderToStaticMarkup(<LicenseCard current={{ configured: true, report: fallbackExpired }} paid={[]} now={now} onApplied={noop} />);
+    expect(jaFallbackExpired).toContain("期限切れ：2026/11/01");
+    expect(jaFallbackExpired).toContain("データベースは止まりません");
+    const jaFree = renderToStaticMarkup(<LicenseCard current={{ configured: false, report: freeReport }} paid={[]} now={now} onApplied={noop} />);
+    expect(jaFree).toContain("有効期限：期限なし");
   });
 });
 

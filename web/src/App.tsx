@@ -2,7 +2,9 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError, can, isAdmin, LoginMethod, managesBases, onUnauthorized, Session, ssoReturn } from "./api";
 import { AccountMenu } from "./components/account";
 import { AuthFallbackBanner } from "./components/authfallback";
+import { LicenseExpiryBanner } from "./components/licensebanner";
 import { SeatsBanner } from "./components/seatsbanner";
+import { licenseBanner } from "./lib/license";
 import { seatsBanner } from "./lib/seats";
 import { FirstPassword } from "./components/firstpassword";
 import { SideNav } from "./components/sidenav";
@@ -372,6 +374,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
       <main className="main">
         <AuthFallbackBanner state={authFallback(lic, mods?.items)} onGo={go} />
         <SeatsBanner state={seatsBanner(lic?.seats)} onGo={go} />
+        <LicenseExpiryBanner state={licenseBanner(lic, canSettings)} onGo={go} />
         {frame ? (
           <iframe className="module-frame" title={frame.title} {...moduleFrame(frame.module, frame.path, language())} />
         ) : route.kind === "overview" ? (

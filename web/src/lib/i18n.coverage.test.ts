@@ -173,6 +173,11 @@ const JAPANESE_SHORT = new Set([
   "line {line}",
   "Beta",
   "Discontinued",
+  "{n} day left",
+  "{n} days left",
+  "Grace period",
+  "License expires soon",
+  "License expired",
 ]);
 
 function isShort(text: string): boolean {

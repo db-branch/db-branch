@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **License expiration visibility in the Web console:** `Modules → License` now displays the license expiration date and remaining days (or `No expiry` for Free), highlights keys expiring within 30 days, explains the grace period end date and Free fallback when expired (databases never stop) with a one-line renewal hint, and shows an admin-only top banner when attention is needed.
+
 ## [0.5.0] - 2026-12-06
 
 Browser OAuth 2.1 authentication (Authorization Code + PKCE + Dynamic Client Registration) for MCP clients at `/v1/mcp`.

@@ -28,6 +28,10 @@ describe("authFallback", () => {
     expect(authFallback(lic, [])).toEqual({ reason: "free", why: "issuer certificate: invalid licence: bad signature" });
     expect(authFallback(lic, undefined)).toEqual({ reason: "free", why: "issuer certificate: invalid licence: bad signature" });
   });
+  it("defers expired-key Free fallback to the license expiry banner when auth has no problem", () => {
+    const lic = { configured: true, report: { invalid: "licence E1 expired on 2026-12-01" } };
+    expect(authFallback(lic, [auth()])).toBeNull();
+  });
   it("is off when the auth module is not part of the cluster", () => {
     expect(authFallback({ configured: true, error: "bad signature" }, [auth({ wanted: false })])).toBeNull();
     expect(authFallback({ configured: true, error: "bad signature" }, [])).toBeNull();

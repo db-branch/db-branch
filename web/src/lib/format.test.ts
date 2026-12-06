@@ -13,6 +13,11 @@ describe("locale date formatting", () => {
     expect(formatTime(iso)).toMatch(/^\d{2}:\d{2}:\d{2}$/);
   });
 
+  it("formats date-only YYYY-MM-DD strings without UTC timezone day shift", () => {
+    setLanguage("ja");
+    expect(formatDate("2026-11-15")).toBe("2026/11/15");
+  });
+
   it("does not throw on invalid or empty timestamps", () => {
     for (const lang of ["ja", "en"] as const) {
       setLanguage(lang);
