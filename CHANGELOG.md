@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
 Browser OAuth 2.1 authentication (Authorization Code + PKCE + Dynamic Client Registration) for MCP clients at `/v1/mcp`.
 
 ### Upgrade notes (read before upgrading)
