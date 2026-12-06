@@ -1,10 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { api, type Branch, type Session } from "./api";
+import { api, can, isAdmin, type Branch, type Session } from "./api";
 import { visiblePages } from "./App";
 import { AccountMenu } from "./components/account";
 import { BranchRow } from "./components/branchcard";
 import { BranchView } from "./components/branchview";
+import { LicenseExpiryBanner } from "./components/licensebanner";
+import { licenseBanner } from "./lib/license";
 import { buildNav } from "./lib/nav";
 import { showsAdminTour } from "./lib/tour";
 import { Bases } from "./pages/Bases";
@@ -181,5 +183,23 @@ describe("TestApp_MaintainerにBranchesが表示され権限のないボタン�
       />,
     );
     expect(adminMenu).toContain("Take the tour");
+  });
+
+  it("ライセンス期限の全体通知はadminのみに表示されmaintainerには表示されない", async () => {
+    const now = Date.parse("2026-12-06T00:00:00Z");
+    const expiring = { report: { license: { expires: "2026-12-20T00:00:00Z", grace_days: 14 }, state: "valid" } };
+
+    await setSession(maintainerSession);
+    const maintBanner = renderToStaticMarkup(
+      <LicenseExpiryBanner state={licenseBanner(expiring, isAdmin() || can("setting.write"), now)} onGo={noop} />,
+    );
+    expect(maintBanner).toBe("");
+
+    const adminSess: Session = { user: { id: "admin", name: "admin", roles: ["admin"] }, csrf_token: "csrf" };
+    await setSession(adminSess);
+    const adminBanner = renderToStaticMarkup(
+      <LicenseExpiryBanner state={licenseBanner(expiring, isAdmin() || can("setting.write"), now)} onGo={noop} />,
+    );
+    expect(adminBanner).toContain("License expires soon");
   });
 });

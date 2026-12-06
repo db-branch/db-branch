@@ -3,8 +3,8 @@ import { api, can, isAdmin, LicenseReport, ModuleState, SettingScope } from "../
 import { ScopeForm } from "../components/scopeform";
 import { Dialog, ErrorLine, ErrorText } from "../components/ui";
 import { serverError } from "../lib/errors";
-import { formatDate, relative } from "../lib/format";
-import { billingLabel, Renewal, renewalInfo, resultLabel } from "../lib/license";
+import { formatDate, formatDateTime, relative } from "../lib/format";
+import { billingLabel, daysLeftText, licenseExpiry, Renewal, renewalHintText, renewalInfo, resultLabel } from "../lib/license";
 import { useLive } from "../lib/live";
 import { t } from "../lib/i18n";
 import { moduleLabel, planLabel } from "../lib/modules";
@@ -245,7 +245,17 @@ export function ModuleRow({
 
 // LicenseCard is where paid modules are unlocked: paste the key, Verify;
 // a good key is saved and the modules it covers are enabled on every node.
-export function LicenseCard({ current, paid, onApplied }: { current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal; seats?: Seats }; paid: string[]; onApplied: () => void }) {
+export function LicenseCard({
+  current,
+  paid,
+  now = Date.now(),
+  onApplied,
+}: {
+  current?: { configured: boolean; report?: LicenseReport; error?: string; renewal?: Renewal; seats?: Seats };
+  paid: string[];
+  now?: number;
+  onApplied: () => void;
+}) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -282,11 +292,34 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
   const free = current?.report?.free ? current.report : undefined;
   const rep = free ? undefined : current?.report;
   const usable = rep && (rep.state === "valid" || rep.state === "grace");
+  const expiry = licenseExpiry(current?.report, now) ?? (current && !current.configured && !current.report && !current.error ? { kind: "none" as const } : null);
   const renewal = rep ? renewalInfo(rep.license, current?.renewal, isAdmin() || can("license.write")) : undefined;
   const people = seatsLine(current?.seats);
   const freePaid = paid.filter((n) => n !== "audit");
   const freePaidLabel = (freePaid.length > 0 ? freePaid : ["auth", "fsx", "history"]).join(", ");
   const peopleTitle = t("People who signed in to the console during the last {days} days. The built-in admin, API tokens and database connections are not counted.", { days: current?.seats?.window_days ?? 30 });
+  const expiryChip =
+    expiry?.kind === "none" ? (
+      <span className="muted">{t("Expires: {value}", { value: t("No expiry") })}</span>
+    ) : expiry?.kind === "valid" && expiry.soon ? (
+      <span className="chip chip-soon" title={formatDateTime(expiry.expires)}>
+        <strong>{t("Expires soon")} · </strong>
+        {t("Expires: {date} ({left})", { date: formatDate(expiry.expires), left: daysLeftText(expiry.daysLeft) })}
+      </span>
+    ) : expiry?.kind === "valid" ? (
+      <span className="muted" title={formatDateTime(expiry.expires)}>
+        {t("Expires: {date} ({left})", { date: formatDate(expiry.expires), left: daysLeftText(expiry.daysLeft) })}
+      </span>
+    ) : expiry?.kind === "grace" ? (
+      <span className="chip chip-soon" title={formatDateTime(expiry.graceUntil)}>
+        <strong>{t("Grace period")} · </strong>
+        {t("Expires: {date}", { date: formatDate(expiry.expires) })}
+      </span>
+    ) : expiry?.kind === "expired" ? (
+      <span className="chip chip-expired" title={expiry.expires && expiry.expires.includes("T") ? formatDateTime(expiry.expires) : undefined}>
+        <strong>{expiry.expires ? t("Expired: {date}", { date: formatDate(expiry.expires) }) : t("License expired")}</strong>
+      </span>
+    ) : null;
   return (
     <form id="license" className="license-card" onSubmit={verify}>
       <div className="license-head">
@@ -296,12 +329,18 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
         </span>
       </div>
       <div className="license-status">
-        {!current?.configured && !free && <span className="muted">{t("No license key. {list} work for up to 5 people (audit requires Business).", { list: freePaidLabel })}</span>}
+        {!current?.configured && !free && (
+          <>
+            <span className="muted">{t("No license key. {list} work for up to 5 people (audit requires Business).", { list: freePaidLabel })}</span>
+            {expiryChip}
+          </>
+        )}
         {free && (
           <>
             <span className="state-badge ok">Free</span>
             <span>{t("{list} work without a key for up to {n} people.", { list: freePaidLabel, n: free.license.max_users || 5 })}</span>
-            {free.invalid && (
+            {expiryChip}
+            {free.invalid && expiry?.kind !== "expired" && (
               <span className="warn" role="alert">
                 {t("The saved key is not valid, so db-branch runs as Free:")} <ErrorText error={serverError(free.invalid)} />
               </span>
@@ -320,15 +359,32 @@ export function LicenseCard({ current, paid, onApplied }: { current?: { configur
         )}
         {rep && (
           <>
-            <span className={`state-badge ${usable ? "ok" : "bad"}`}>{rep.state.replace("_", " ")}</span>
+            <span className={`state-badge ${rep.state === "grace" ? "warn" : usable ? "ok" : "bad"}`}>{rep.state.replace("_", " ")}</span>
             <span>{rep.license.customer || rep.license.id}</span>
             <span className="plan-badge">{planLabel(rep.license.plan, rep.license.max_users)}</span>
             {billingLabel(rep.license.billing) && <span className="plan-badge">{billingLabel(rep.license.billing)}</span>}
-            <span className="muted">{t("until {date}", { date: formatDate(rep.license.expires) })}</span>
+            {expiryChip}
             <span className="muted">{t("covers {what}", { what: rep.all ? t("every module") : rep.license.modules.join(", ") })}</span>
           </>
         )}
       </div>
+      {expiry?.kind === "grace" && (
+        <p className="warn license-note" role="alert">
+          {t("Expired.")}{" "}
+          {t("Grace period until {date} ({left}). After that, paid features beyond Free stop (databases do not stop).", {
+            date: formatDate(expiry.graceUntil),
+            left: daysLeftText(expiry.daysLeft),
+          })}
+        </p>
+      )}
+      {expiry?.kind === "expired" && (
+        <p className="warn license-note" role="alert">
+          {t("Expired.")} {t("Paid features beyond Free have stopped and the cluster runs as Free (databases do not stop).")}
+        </p>
+      )}
+      {(expiry?.kind === "expired" || expiry?.kind === "grace" || (expiry?.kind === "valid" && expiry.soon)) && (
+        <p className="muted small license-note">{renewalHintText(expiry?.kind !== "expired" && !!renewal?.auto)}</p>
+      )}
       {renewal?.subscribed && (
         <div className="license-status license-renewal">
           {renewal.auto ? (

@@ -12,7 +12,8 @@ function parseDate(iso: string): Date | null {
 }
 
 export function formatDate(iso: string): string {
-  const d = parseDate(iso);
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  const d = dateOnly ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])) : parseDate(iso);
   if (!d) return iso || "—";
   if (language() === "ja") {
     return new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
