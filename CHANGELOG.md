@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-06
+
+Fixes found by checking the Community, Free, Team and Business editions end to end (seat limits, licence changes, the console's Modules page).
+
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `37`): upgrade nodes one at a time, followers first and the leader last, as usual.
+- **Update the modules to `0.1.10` after the core.** Re-enabling a user (`disabled: false`), clearing a name or `must_change: false` through the `auth` module needs both the core `0.4.12` and modules built against it; with older modules the core behaves as before.
+
+### Fixed
+
+- **A module could not set a user field back to false or empty** (`PATCH /v1/ext/auth/users/{email}` with `{"disabled": false}` answered `200` but the user stayed disabled). The plugin RPC now sends explicit flags for these fields.
+- **Licence and settings changes reach the modules at once**, instead of up to 5 seconds later, and a module whose configuration failed is configured again on the next change: putting back the same Business key after a Free or Team key turns `audit` on again (it stayed off).
+- **The console's Modules page no longer shows `audit` as usable on Free or Team**, the Free text says `audit` needs Business, and a key with its own `max_users` shows that number ("Team · up to 2 people").
+- **A wrong password gives `invalid credentials`** without an internal message, and asking for `record: true` without the `history` module no longer says "invalid name".
+- **The seat-limit error names the plans that add people** (Team: 20, Business: no limit).
+
 ## [0.4.11] - 2026-12-05
 
 The Branch page of the console is easier to read: SQL, Checkpoints and Transactions are tabs, and the Branch's own Reset and Delete moved away from the checkpoint list.
