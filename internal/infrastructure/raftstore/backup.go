@@ -39,8 +39,10 @@ type backupFile struct {
 	RouteUsers map[string]domain.RouteUser  `json:"route_users,omitempty"`
 	Modules    map[string]domain.ModuleSpec `json:"modules,omitempty"`
 	Settings   map[string]map[string]string `json:"settings,omitempty"`
-	Tokens     map[string]domain.APIToken   `json:"tokens,omitempty"`
-	Users      map[string]domain.User       `json:"users,omitempty"`
+	Tokens       map[string]domain.APIToken    `json:"tokens,omitempty"`
+	OAuthClients map[string]domain.OAuthClient `json:"oauth_clients,omitempty"`
+	OAuthGrants  map[string]domain.OAuthGrant  `json:"oauth_grants,omitempty"`
+	Users        map[string]domain.User        `json:"users,omitempty"`
 	ModuleData map[string]map[string][]byte `json:"module_data,omitempty"`
 	Bases      map[string]domain.Base       `json:"bases,omitempty"`
 	Branches   map[string]domain.Branch     `json:"branches,omitempty"`
@@ -53,7 +55,7 @@ func (s *Store) WriteBackup(w io.Writer, node string, now time.Time) error {
 	st := s.fsm.State()
 	b := backupFile{Format: BackupFormat, TakenAt: now.UTC(), Node: node, Admin: st.Admin, Runtimes: st.Runtimes, RuntimeArtifacts: st.RuntimeArtifacts,
 		RuntimeExtensions: st.RuntimeExtensions, RuntimeExtensionArtifacts: st.RuntimeExtensionArtifacts, RouteUsers: st.RouteUsers,
-		Modules: st.Modules, Settings: st.Settings, Tokens: st.Tokens, Users: st.Users, ModuleData: st.ModuleData, Bases: st.Bases, Branches: st.Branches}
+		Modules: st.Modules, Settings: st.Settings, Tokens: st.Tokens, OAuthClients: st.OAuthClients, OAuthGrants: st.OAuthGrants, Users: st.Users, ModuleData: st.ModuleData, Bases: st.Bases, Branches: st.Branches}
 	zw := gzip.NewWriter(w)
 	if err := json.NewEncoder(zw).Encode(b); err != nil {
 		return err
@@ -135,6 +137,14 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 	}
 	for _, t := range b.Tokens {
 		apply(s.PutToken(ctx, t), &sum.Tokens)
+	}
+	if s.ClusterProtocol() >= domain.ProtocolMCPOAuth {
+		for _, c := range b.OAuthClients {
+			apply(s.PutOAuthClient(ctx, c), nil)
+		}
+		for _, g := range b.OAuthGrants {
+			apply(s.PutOAuthGrant(ctx, g), nil)
+		}
 	}
 	for _, m := range b.Modules {
 		apply(s.PutModule(ctx, m), &sum.Modules)

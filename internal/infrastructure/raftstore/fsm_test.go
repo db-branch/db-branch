@@ -1168,7 +1168,7 @@ func TestCommand_席の記録は名前と日付のないものを断る(t *testi
 			t.Errorf("%+v: recorded", c)
 		}
 	}
-	if n := (raftstore.TouchSeat("alice", "2026-12-01")).Needs(); n != domain.ProtocolSeats || raftstore.Protocol != domain.ProtocolSeats {
+	if n := (raftstore.TouchSeat("alice", "2026-12-01")).Needs(); n != domain.ProtocolSeats || raftstore.Protocol < domain.ProtocolSeats {
 		t.Errorf("touch_seat needs %d, Protocol %d", n, raftstore.Protocol)
 	}
 }

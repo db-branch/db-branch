@@ -185,7 +185,7 @@ export function Login({
         </button>
         {methods.length > 0 && <div className="login-or">{t("or")}</div>}
         {methods.map((m) => (
-          <a key={m.url} className="button wide" href={`${m.url}?return=${encodeURIComponent(location.pathname)}`}>
+          <a key={m.url} className="button wide" href={`${m.url}?return=${encodeURIComponent(ssoReturnPath(location))}`}>
             {t(m.label)}
           </a>
         ))}
@@ -197,6 +197,11 @@ export function Login({
       </form>
     </main>
   );
+}
+
+// ssoReturnPath returns the URL path + query string to restore after SSO sign-in.
+export function ssoReturnPath(loc: Pick<Location, "pathname" | "search"> = location): string {
+  return loc.pathname + (loc.search ?? "");
 }
 
 // The mark: a trunk with one branch, drawn with the same hairline as the UI.

@@ -32,6 +32,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/auth"
 	"github.com/db-branch/db-branch/internal/usecase/backup"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
+	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/token"
 	"github.com/db-branch/db-branch/pkg/ext"
@@ -194,10 +195,11 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		Ops:      ops,
 		Bus:      bus,
 		Auth:     authService(cfg),
-		Host:     AdvertiseHost(cfg),
-		Node:     node,
-		Version:  opts.Version,
-		Console:  web.Handler(),
+		Host:       AdvertiseHost(cfg),
+		Node:       node,
+		Version:    opts.Version,
+		Console:    web.Handler(),
+		LocalAddrs: httpapi.LocalInterfaceAddrs(),
 	}
 	system := nodesys.Default(execx.Runner{}.Run)
 	srv.System = system.Get
@@ -337,6 +339,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		}
 	}})
 	var tokens *token.Service
+	var oauthSvc *oauth.Service
 	if svc, err := a.Branches(); err == nil {
 		svc.LifecycleCtx = runCtx
 		svc.OnBranchChanged = func(n domain.Name) {
@@ -361,7 +364,25 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 				tokens.Settle = 2 * time.Second // a token made on another node may not have arrived yet
 			}
 			srv.Tokens, srv.TokenAuth = tokens, tokens
-			srv.Auth.RevokeTokens = tokens.RevokeByOwner
+		}
+		if ost, ok := svc.Store.(domain.OAuthStore); ok {
+			oauthSvc = &oauth.Service{Store: ost, Clock: time.Now}
+			if cl != nil {
+				oauthSvc.Settle = 2 * time.Second
+			}
+			srv.OAuth = oauthSvc
+		}
+		if tokens != nil || oauthSvc != nil {
+			srv.Auth.RevokeTokens = func(ctx context.Context, owner string) error {
+				var errs []error
+				if tokens != nil {
+					errs = append(errs, tokens.RevokeByOwner(ctx, owner))
+				}
+				if oauthSvc != nil {
+					errs = append(errs, oauthSvc.RevokeByOwner(ctx, owner))
+				}
+				return errors.Join(errs...)
+			}
 		}
 	}
 	var onStarted func()
@@ -513,6 +534,9 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 		sock.Close()
 		return fmt.Errorf("console listen %s: %w", cfg.Console.Listen, err)
 	}
+	if addr, ok := console.Addr().(*net.TCPAddr); ok && addr.Port > 0 {
+		srv.ConsolePort = addr.Port
+	}
 
 	local := &http.Server{Handler: srv.Handler(true), ReadHeaderTimeout: 10 * time.Second}
 	remote := &http.Server{Handler: srv.Handler(false), ReadHeaderTimeout: 10 * time.Second}
@@ -575,6 +599,7 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 				}
 			}
 			sweepExpiredTokens(runCtx, tokens, func() bool { return cl == nil || cl.store.IsLeader() }, log)
+			sweepExpiredOAuth(runCtx, oauthSvc, func() bool { return cl == nil || cl.store.IsLeader() }, log)
 		})
 		if cl != nil {
 			go cl.replicationLoop(runCtx, svc.Replicate, log)
@@ -617,5 +642,16 @@ func sweepExpiredTokens(ctx context.Context, tokens *token.Service, shouldSweep 
 		log.Error("sweeping expired tokens", "err", err)
 	} else if n > 0 {
 		log.Info("expired API tokens deleted", "count", n)
+	}
+}
+
+func sweepExpiredOAuth(ctx context.Context, oa *oauth.Service, shouldSweep func() bool, log *slog.Logger) {
+	if oa == nil || (shouldSweep != nil && !shouldSweep()) {
+		return
+	}
+	if n, err := oa.SweepExpired(ctx); err != nil {
+		log.Error("sweeping expired OAuth records", "err", err)
+	} else if n > 0 {
+		log.Info("expired OAuth records deleted", "count", n)
 	}
 }

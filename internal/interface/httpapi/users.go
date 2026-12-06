@@ -56,13 +56,20 @@ func (s *Server) resolveTargetUserID(w http.ResponseWriter, r *http.Request) (st
 }
 
 func (s *Server) revokeUserTokens(r *http.Request, id string) error {
-	if s.Auth != nil && s.Auth.RevokeTokens != nil {
-		return nil // already revoked inside Auth.UpdateUser / Auth.DeleteUser
+	var errs []error
+	if s.Auth == nil || s.Auth.RevokeTokens == nil {
+		if s.Tokens != nil {
+			if err := s.Tokens.RevokeByOwner(r.Context(), id); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
-	if s.Tokens != nil {
-		return s.Tokens.RevokeByOwner(r.Context(), id)
+	if s.OAuth != nil && (s.Auth == nil || s.Auth.RevokeTokens == nil) {
+		if err := s.OAuth.RevokeByOwner(r.Context(), id); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {

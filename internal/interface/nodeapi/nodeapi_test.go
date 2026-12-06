@@ -20,6 +20,7 @@ import (
 	"github.com/db-branch/db-branch/internal/infrastructure/clusterpki"
 	"github.com/db-branch/db-branch/internal/infrastructure/raftstore"
 	"github.com/db-branch/db-branch/internal/interface/nodeapi"
+	"github.com/db-branch/db-branch/internal/usecase/membership"
 )
 
 var ctx = context.Background()
@@ -962,5 +963,54 @@ func TestApply_不正JSONと非メンバーのput_nodeを拒否する(t *testing
 	_, err := nodeapi.NewClient(n.ClientTLS()).Forward(ctx, a.api, raftstore.PutNode(domain.Node{Name: "outsider"}))
 	if !errors.Is(err, domain.ErrUnsupported) || !strings.Contains(err.Error(), "not a member") {
 		t.Errorf("non-member put_node err = %v, want ErrUnsupported (not a member)", err)
+	}
+}
+
+type fakeApplyStore struct {
+	err error
+}
+
+func (f *fakeApplyStore) ApplyAt(context.Context, raftstore.Command) (uint64, error) {
+	return 0, f.err
+}
+func (*fakeApplyStore) IsLeader() bool                                     { return true }
+func (*fakeApplyStore) Leader() (string, string)                           { return "n1", "127.0.0.1:7071" }
+func (*fakeApplyStore) AddNonvoter(string, string) error                   { return nil }
+func (*fakeApplyStore) Servers(context.Context) ([]membership.Server, error) { return nil, nil }
+func (*fakeApplyStore) JoinSecretHash() string                             { return "" }
+func (*fakeApplyStore) SetJoinSecretHash(context.Context, string) error    { return nil }
+func (*fakeApplyStore) ConsumeJoinSecret(context.Context, string, time.Time) error {
+	return nil
+}
+func (*fakeApplyStore) State() raftstore.State { return raftstore.State{} }
+func (*fakeApplyStore) ModuleDataOp(context.Context, raftstore.ModuleDataOpRequest) (raftstore.ModuleDataOpResponse, error) {
+	return raftstore.ModuleDataOpResponse{}, nil
+}
+
+func TestOAuthErrors_400と401がreplyとForwardで往復する(t *testing.T) {
+	st := &fakeApplyStore{}
+	h := (&nodeapi.Server{Store: st}).Handler()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, asMember(r))
+	}))
+	defer srv.Close()
+
+	c := nodeapi.NewClient(&tls.Config{InsecureSkipVerify: true})
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	cmd := raftstore.ConsumeOAuthCode("c1")
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"invalid_grant", fmt.Errorf("%w: stale code", domain.ErrOAuthInvalidGrant), domain.ErrOAuthInvalidGrant},
+		{"token_reuse", fmt.Errorf("%w: family revoked", domain.ErrOAuthTokenReuse), domain.ErrOAuthTokenReuse},
+	} {
+		st.err = tc.err
+		_, err := c.Forward(ctx, addr, cmd)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: got err=%v, want %v", tc.name, err, tc.want)
+		}
 	}
 }

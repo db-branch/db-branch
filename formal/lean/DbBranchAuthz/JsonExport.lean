@@ -113,9 +113,18 @@ def Endpoint.toString : Endpoint → String
   | .tokenDelete            => "token_delete"
   | .accountPreferenceRead  => "account_preference_read"
   | .accountPreferenceWrite => "account_preference_write"
-  | .accountTokenRead       => "account_token_read"
-  | .accountTokenCreate     => "account_token_create"
-  | .accountTokenDelete     => "account_token_delete"
+  | .accountTokenRead           => "account_token_read"
+  | .accountTokenCreate         => "account_token_create"
+  | .accountTokenDelete         => "account_token_delete"
+  | .oauthProtectedResource     => "oauth_protected_resource"
+  | .oauthProtectedResourceMcp  => "oauth_protected_resource_mcp"
+  | .oauthAuthServer            => "oauth_auth_server"
+  | .oauthRegister              => "oauth_register"
+  | .oauthAuthorize             => "oauth_authorize"
+  | .oauthToken                 => "oauth_token"
+  | .oauthRevoke                => "oauth_revoke"
+  | .oauthConsentRead           => "oauth_consent_read"
+  | .oauthConsentWrite          => "oauth_consent_write"
   | .mcpUse                 => "mcp_use"
   | .settingRead            => "setting_read"
   | .settingWrite           => "setting_write"
@@ -187,7 +196,10 @@ def allEndpoints : List Endpoint :=
   , .routeUserRead, .routeUserWrite, .routeUserDelete
   , .tokenRead, .tokenWrite, .tokenDelete
   , .accountPreferenceRead, .accountPreferenceWrite
-  , .accountTokenRead, .accountTokenCreate, .accountTokenDelete, .mcpUse
+  , .accountTokenRead, .accountTokenCreate, .accountTokenDelete
+  , .oauthProtectedResource, .oauthProtectedResourceMcp, .oauthAuthServer
+  , .oauthRegister, .oauthAuthorize, .oauthToken, .oauthRevoke
+  , .oauthConsentRead, .oauthConsentWrite, .mcpUse
   , .settingRead, .settingWrite
   , .licenseRead, .licenseVerify, .licenseWrite, .licenseRenewalRead, .licenseRenew
   , .moduleRead, .moduleInstall, .moduleRuntimeInstall, .moduleRemove, .moduleForget
@@ -210,7 +222,7 @@ def sessionCheckEndpoints : List Endpoint :=
   , .userList, .userCreate, .userGet, .userPatch, .userResetPassword, .userDelete
   , .branchList, .branchGet, .branchCreate, .branchDelete
   , .settingRead, .settingWrite, .clusterToken, .backupRestore
-  , .accountTokenCreate, .baseLoadPath, .baseLoadUpload
+  , .accountTokenCreate, .oauthConsentRead, .oauthConsentWrite, .baseLoadPath, .baseLoadUpload
   , .extPublicRead, .extPublicWrite, .extPrivateRead, .extPrivateWrite ]
 
 def endpointRelPairs : List (Endpoint × OwnerRel) :=

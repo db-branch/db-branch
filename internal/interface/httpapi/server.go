@@ -17,6 +17,7 @@ import (
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/usecase/auth"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
+	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/settings"
 	"github.com/db-branch/db-branch/internal/usecase/token"
@@ -208,6 +209,11 @@ type Server struct {
 	// Tokens manages API tokens; TokenAuth checks them. Optional.
 	Tokens    Tokens
 	TokenAuth ext.Authenticator
+	// OAuth serves MCP OAuth 2.1 discovery, registration, consent, and tokens. Optional.
+	OAuth       OAuth
+	PublicURL   func() string
+	ConsolePort int
+	LocalAddrs  []string
 	// Providers are the engines' runtime providers; SQL runs on branches
 	// through them (API and MCP). Optional.
 	Providers domain.RuntimeProviders
@@ -267,9 +273,11 @@ type Server struct {
 	// business for nothing. Optional (nil: licensed).
 	AuditLicensed func(ctx context.Context) bool
 	// Log receives audit events and audit failures. Optional.
-	Log      *slog.Logger
-	inner    internalMux
-	requests requestCounter
+	Log             *slog.Logger
+	inner           internalMux
+	requests        requestCounter
+	oauthRegLimiter IPLimiter
+	oauthTokLimiter IPLimiter
 
 	// OnPasswordReset runs after a reset through the socket. Optional.
 	OnPasswordReset func()
@@ -329,6 +337,9 @@ func (s *Server) Handler(local bool) http.Handler {
 				return
 			}
 		}
+		if s.handleOAuthPublic(w, r) {
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
 			api.ServeHTTP(w, r)
 			return
@@ -358,7 +369,19 @@ func (s *Server) tlsCertPEM() []byte {
 	return s.TLSCertPEM
 }
 
-var outerPatterns = []string{"GET " + pathHealthz, "GET " + pathReadyz, "GET " + pathTLS, "GET " + pathAuthMethods}
+var outerPatterns = []string{
+	"GET " + pathHealthz,
+	"GET " + pathReadyz,
+	"GET " + pathTLS,
+	"GET " + pathAuthMethods,
+	"GET " + pathOAuthProtectedResource,
+	"GET " + pathOAuthProtectedResourceMCP,
+	"GET " + pathOAuthAuthServer,
+	"POST " + pathOAuthRegister,
+	"GET " + pathOAuthAuthorize,
+	"POST " + pathOAuthToken,
+	"POST " + pathOAuthRevoke,
+}
 
 // router is the part of *http.ServeMux that routes needs: registering
 // handlers. Tests pass one that only records the patterns.
@@ -432,6 +455,8 @@ func (s *Server) routes(mux router, local bool) {
 	r("GET /v1/account/tokens", "account.token.read", s.listMyTokens)
 	r("POST /v1/account/tokens", "account.token.write", s.createMyToken)
 	r("DELETE /v1/account/tokens/{id}", "account.token.write", s.revokeMyToken)
+	r("GET /v1/oauth/consent", "account.token.read", s.getOAuthConsent)
+	r("POST /v1/oauth/consent", "account.token.write", s.postOAuthConsent)
 	// MCP: each tool call goes through the routes above (authorized and audited there).
 	r("POST /v1/mcp", "mcp.use", s.mcpHandler().ServeHTTP)
 
@@ -540,17 +565,29 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-			// API clients: a module's Authenticator checks the token. No CSRF:
-			// browsers never send this header on their own.
-			p, err := s.authenticator().Authenticate(r.Context(), ext.Credentials{Token: token})
-			if err == nil {
-				p, err = s.resolvePrincipal(r.Context(), p)
+		if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			// API clients: OAuth dbbo_ tokens are bound to /v1/mcp; other bearer
+			// tokens pass through s.authenticator(). No CSRF: browsers never send
+			// Authorization headers on their own.
+			var (
+				p   ext.Principal
+				err error
+			)
+			if strings.HasPrefix(tok, oauth.AccessTokenPrefix) {
+				p, err = s.authenticateOAuthBearer(r.Context(), r, tok)
+			} else {
+				p, err = s.authenticator().Authenticate(r.Context(), ext.Credentials{Token: tok})
+				if err == nil {
+					p, err = s.resolvePrincipal(r.Context(), p)
+				}
 			}
 			if err != nil || p.ID == LocalPrincipal.ID {
 				// The ID "local" is the socket's alone (path dumps, no guard
 				// for local admin): no remote identity may take it.
 				s.auditAuthFailure(r, Anonymous, "auth.token", http.StatusUnauthorized)
+				if r.URL.Path == "/v1/mcp" {
+					s.setMCPAuthenticateHeader(w, r, true)
+				}
 				writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
 				return
 			}
@@ -584,6 +621,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
+			if r.URL.Path == "/v1/mcp" {
+				s.setMCPAuthenticateHeader(w, r, false)
+			}
 			writeError(w, http.StatusUnauthorized, "unauthenticated", "log in first")
 			return
 		}
@@ -594,6 +634,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			s.auditAuthFailure(r, Anonymous, "auth.session", http.StatusUnauthorized)
+			if r.URL.Path == "/v1/mcp" {
+				s.setMCPAuthenticateHeader(w, r, false)
+			}
 			writeError(w, http.StatusUnauthorized, "unauthenticated", "session expired; log in again")
 			return
 		}
@@ -605,6 +648,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		if resolved, rerr := s.resolvePrincipal(r.Context(), p); rerr != nil {
 			if !isLogout {
 				s.auditAuthFailure(r, p, "auth.session", http.StatusUnauthorized)
+				if r.URL.Path == "/v1/mcp" {
+					s.setMCPAuthenticateHeader(w, r, false)
+				}
 				writeError(w, http.StatusUnauthorized, "unauthenticated", "session invalid; log in again")
 				return
 			}
@@ -623,6 +669,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 // request made with a session; it answers 403 and returns false otherwise.
 func (s *Server) sessionAllowed(w http.ResponseWriter, r *http.Request, sess auth.Session) bool {
 	if sess.User == LocalPrincipal.ID {
+		if r.URL.Path == "/v1/mcp" {
+			s.setMCPAuthenticateHeader(w, r, false)
+		}
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "session expired; log in again")
 		return false
 	}

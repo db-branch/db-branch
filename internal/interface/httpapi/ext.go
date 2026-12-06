@@ -191,8 +191,15 @@ func (s *Server) revokeDeletedAuthUserTokens(ctx context.Context, modPath string
 		}
 	}
 	for _, owner := range owners {
-		if err := s.Tokens.RevokeByOwner(ctx, owner); err != nil && s.Log != nil {
-			s.Log.Warn("revoking personal tokens for deleted user", "owner", owner, "err", err)
+		if s.Tokens != nil {
+			if err := s.Tokens.RevokeByOwner(ctx, owner); err != nil && s.Log != nil {
+				s.Log.Warn("revoking personal tokens for deleted user", "owner", owner, "err", err)
+			}
+		}
+		if s.OAuth != nil {
+			if err := s.OAuth.RevokeByOwner(ctx, owner); err != nil && s.Log != nil {
+				s.Log.Warn("revoking OAuth grants for deleted user", "owner", owner, "err", err)
+			}
 		}
 	}
 }

@@ -42,6 +42,7 @@ var (
 	_ domain.ModuleDataStamper   = (*Store)(nil)
 	_ domain.BaseRefreshStore    = (*Store)(nil)
 	_ domain.UpdateStore         = (*Store)(nil)
+	_ domain.OAuthStore          = (*Store)(nil)
 )
 
 type state struct {
@@ -50,8 +51,11 @@ type state struct {
 	RouteUsers map[string]domain.RouteUser  `json:"route_users,omitempty"`
 	Modules    map[string]domain.ModuleSpec `json:"modules,omitempty"`
 	Settings   map[string]map[string]string `json:"settings,omitempty"`
-	Tokens     map[string]domain.APIToken   `json:"tokens,omitempty"`
-	Users      map[string]domain.User       `json:"users,omitempty"`
+	Tokens       map[string]domain.APIToken    `json:"tokens,omitempty"`
+	OAuthClients map[string]domain.OAuthClient `json:"oauth_clients,omitempty"`
+	OAuthCodes   map[string]domain.OAuthCode   `json:"oauth_codes,omitempty"`
+	OAuthGrants  map[string]domain.OAuthGrant  `json:"oauth_grants,omitempty"`
+	Users        map[string]domain.User        `json:"users,omitempty"`
 	ModuleData map[string]map[string][]byte `json:"module_data,omitempty"`
 	// BaseRefreshes are the base refresh schedules by base name.
 	BaseRefreshes map[string]domain.BaseRefresh `json:"base_refreshes,omitempty"`
@@ -688,6 +692,8 @@ type Snapshot struct {
 	Modules       []domain.ModuleSpec
 	Settings      map[string]map[string]string
 	Tokens        []domain.APIToken
+	OAuthClients  []domain.OAuthClient
+	OAuthGrants   []domain.OAuthGrant
 	Users         []domain.User
 	ModuleData    map[string]map[string][]byte
 	BaseRefreshes []domain.BaseRefresh
@@ -792,6 +798,8 @@ func (s *Store) Snapshot() (Snapshot, error) {
 		Modules:       make([]domain.ModuleSpec, 0, len(st.Modules)),
 		Settings:      st.Settings,
 		Tokens:        make([]domain.APIToken, 0, len(st.Tokens)),
+		OAuthClients:  make([]domain.OAuthClient, 0, len(st.OAuthClients)),
+		OAuthGrants:   make([]domain.OAuthGrant, 0, len(st.OAuthGrants)),
 		Users:         make([]domain.User, 0, len(st.Users)),
 		ModuleData:    st.ModuleData,
 		BaseRefreshes: make([]domain.BaseRefresh, 0, len(st.BaseRefreshes)),
@@ -819,6 +827,12 @@ func (s *Store) Snapshot() (Snapshot, error) {
 		out.Tokens = append(out.Tokens, t)
 	}
 	sort.Slice(out.Tokens, func(i, j int) bool { return out.Tokens[i].CreatedAt.Before(out.Tokens[j].CreatedAt) })
+	for _, c := range st.OAuthClients {
+		out.OAuthClients = append(out.OAuthClients, c.Clone())
+	}
+	for _, g := range st.OAuthGrants {
+		out.OAuthGrants = append(out.OAuthGrants, g.Clone())
+	}
 	for _, u := range st.Users {
 		out.Users = append(out.Users, u.Clone())
 	}
@@ -828,4 +842,156 @@ func (s *Store) Snapshot() (Snapshot, error) {
 	}
 	sort.Slice(out.BaseRefreshes, func(i, j int) bool { return out.BaseRefreshes[i].Base.String() < out.BaseRefreshes[j].Base.String() })
 	return out, nil
+}
+
+func (s *Store) ListOAuthClients(context.Context) ([]domain.OAuthClient, error) {
+	st, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.OAuthClient, 0, len(st.OAuthClients))
+	for _, c := range st.OAuthClients {
+		out = append(out, c.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Store) GetOAuthClient(_ context.Context, id string) (domain.OAuthClient, error) {
+	st, err := s.read()
+	if err != nil {
+		return domain.OAuthClient{}, err
+	}
+	c, ok := st.OAuthClients[id]
+	if !ok {
+		return domain.OAuthClient{}, fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
+	}
+	return c.Clone(), nil
+}
+
+func (s *Store) PutOAuthClient(_ context.Context, c domain.OAuthClient) error {
+	return s.update(func(st *state) error {
+		if st.OAuthClients == nil {
+			st.OAuthClients = map[string]domain.OAuthClient{}
+		}
+		st.OAuthClients[c.ID] = c.Clone()
+		return nil
+	})
+}
+
+func (s *Store) DeleteOAuthClient(_ context.Context, id string) error {
+	return s.update(func(st *state) error {
+		if _, ok := st.OAuthClients[id]; !ok {
+			return fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
+		}
+		delete(st.OAuthClients, id)
+		return nil
+	})
+}
+
+func (s *Store) ListOAuthCodes(context.Context) ([]domain.OAuthCode, error) {
+	st, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.OAuthCode, 0, len(st.OAuthCodes))
+	for _, c := range st.OAuthCodes {
+		out = append(out, c.Clone())
+	}
+	return out, nil
+}
+
+func (s *Store) PutOAuthCode(_ context.Context, c domain.OAuthCode) error {
+	return s.update(func(st *state) error {
+		if st.OAuthCodes == nil {
+			st.OAuthCodes = map[string]domain.OAuthCode{}
+		}
+		st.OAuthCodes[c.ID] = c.Clone()
+		return nil
+	})
+}
+
+func (s *Store) ConsumeOAuthCode(_ context.Context, id string) (domain.OAuthCode, error) {
+	var out domain.OAuthCode
+	err := s.update(func(st *state) error {
+		c, ok := st.OAuthCodes[id]
+		if !ok {
+			return domain.ErrOAuthInvalidGrant
+		}
+		out = c.Clone()
+		delete(st.OAuthCodes, id)
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) DeleteOAuthCode(_ context.Context, id string) error {
+	return s.update(func(st *state) error {
+		if _, ok := st.OAuthCodes[id]; !ok {
+			return fmt.Errorf("oauth code %s: %w", id, domain.ErrNotFound)
+		}
+		delete(st.OAuthCodes, id)
+		return nil
+	})
+}
+
+func (s *Store) ListOAuthGrants(context.Context) ([]domain.OAuthGrant, error) {
+	st, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.OAuthGrant, 0, len(st.OAuthGrants))
+	for _, g := range st.OAuthGrants {
+		out = append(out, g.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Store) GetOAuthGrant(_ context.Context, id string) (domain.OAuthGrant, error) {
+	st, err := s.read()
+	if err != nil {
+		return domain.OAuthGrant{}, err
+	}
+	g, ok := st.OAuthGrants[id]
+	if !ok {
+		return domain.OAuthGrant{}, fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
+	}
+	return g.Clone(), nil
+}
+
+func (s *Store) PutOAuthGrant(_ context.Context, g domain.OAuthGrant) error {
+	return s.update(func(st *state) error {
+		if st.OAuthGrants == nil {
+			st.OAuthGrants = map[string]domain.OAuthGrant{}
+		}
+		st.OAuthGrants[g.ID] = g.Clone()
+		return nil
+	})
+}
+
+func (s *Store) RotateOAuthRefresh(_ context.Context, req domain.OAuthRotateRequest) (domain.OAuthGrant, error) {
+	var out domain.OAuthGrant
+	var rotErr error
+	err := s.update(func(st *state) error {
+		out, rotErr = domain.ApplyOAuthRotate(st.OAuthGrants, req)
+		if errors.Is(rotErr, domain.ErrOAuthTokenReuse) {
+			return nil // persist deletion of the compromised grant family
+		}
+		return rotErr
+	})
+	if err != nil {
+		return domain.OAuthGrant{}, err
+	}
+	return out, rotErr
+}
+
+func (s *Store) DeleteOAuthGrant(_ context.Context, id string) error {
+	return s.update(func(st *state) error {
+		if _, ok := st.OAuthGrants[id]; !ok {
+			return fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
+		}
+		delete(st.OAuthGrants, id)
+		return nil
+	})
 }

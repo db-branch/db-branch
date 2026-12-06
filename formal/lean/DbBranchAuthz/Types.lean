@@ -120,6 +120,15 @@ inductive Endpoint where
   | accountTokenRead
   | accountTokenCreate
   | accountTokenDelete
+  | oauthProtectedResource
+  | oauthProtectedResourceMcp
+  | oauthAuthServer
+  | oauthRegister
+  | oauthAuthorize
+  | oauthToken
+  | oauthRevoke
+  | oauthConsentRead
+  | oauthConsentWrite
   | mcpUse
   | settingRead
   | settingWrite

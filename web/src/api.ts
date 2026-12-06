@@ -550,6 +550,18 @@ export async function ssoReturn(): Promise<{ session?: Session; error?: unknown 
 
 export type LoginMethod = { module: string; label: string; url: string };
 
+export type OAuthConsentInfo = {
+  flow: string;
+  client_id: string;
+  client_name: string;
+  client_verified: boolean;
+  redirect_uri: string;
+  redirect_host: string;
+  scope: string;
+  resource: string;
+  user: { id: string; name: string; roles: string[] };
+};
+
 export const api = {
   async session(): Promise<Session> {
     const s = await call<Session>("GET", "/v1/auth/session");
@@ -703,4 +715,7 @@ export const api = {
   removeRuntimeExtension: (runtime: string, extension: string) =>
     call<void>("DELETE", `/v1/runtimes/${runtime.replace("@", "/")}/extensions/${encodeURIComponent(extension)}`),
   operations: () => call<{ items: Operation[] }>("GET", "/v1/operations").then((r) => r.items),
+  oauthConsent: (flow: string) => call<OAuthConsentInfo>("GET", `/v1/oauth/consent?flow=${encodeURIComponent(flow)}`),
+  oauthDecide: (flow: string, decision: "approve" | "deny") =>
+    call<{ redirect_to: string }>("POST", "/v1/oauth/consent", { flow, decision }),
 };
