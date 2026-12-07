@@ -198,3 +198,5 @@ Mac / Windows では、Multipass のコマンド1つで試せます: <https://db
 X: [@db_branch1](https://x.com/db_branch1)
 
 開発を支援する場合は、[GitHub Sponsors](https://github.com/sponsors/MaSuCcHI) から行えます（任意です。サポートや有償モジュールの提供は伴いません）。
+
+<!-- ci-check: temporary verification -->
