@@ -1,9 +1,5 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
-    <img alt="db-branch" src="docs/assets/logo-light.svg" height="56">
-  </picture>
+  <img alt="db-branch" src="docs/assets/logo-banner.svg" height="64">
 </h1>
 
 [![Release](https://img.shields.io/github/v/release/db-branch/db-branch)](https://github.com/db-branch/db-branch/releases)
