@@ -9,18 +9,43 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.check.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: ./scripts/ci-docs-only.sh
+
   test:
+    needs: changes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-      - run: make vet
-      - run: make cover
-      - run: go test -race ./...
+      - if: needs.changes.outputs.docs_only == 'true'
+        run: go test ./scripts/...
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: make vet
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: make cover
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: go test -race ./...
 
   web:
+    needs: changes
+    if: success() && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -33,7 +58,8 @@ jobs:
       - run: make web
 
   deb:
-    needs: [test, web]
+    needs: [changes, test, web]
+    if: success() && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -58,6 +84,8 @@ jobs:
           path: dist/*.deb
 
   lean:
+    needs: changes
+    if: success() && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
