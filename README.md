@@ -1,4 +1,10 @@
-# db-branch
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
+    <img alt="db-branch" src="docs/assets/logo-light.svg" height="56">
+  </picture>
+</h1>
 
 [![Release](https://img.shields.io/github/v/release/db-branch/db-branch)](https://github.com/db-branch/db-branch/releases)
 [![License](https://img.shields.io/github/license/db-branch/db-branch)](LICENSE)
