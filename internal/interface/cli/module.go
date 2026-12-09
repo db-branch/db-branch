@@ -34,6 +34,17 @@ type moduleView struct {
 
 func (a *App) moduleCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "module", Short: "Manage cluster modules and local runtime modules"}
+	cmd.AddCommand(
+		a.moduleInstallCommand(),
+		a.moduleRemoveCommand(),
+		a.moduleForgetCommand(),
+		a.moduleListCommand(),
+		a.moduleTrustCommand(),
+	)
+	return cmd
+}
+
+func (a *App) moduleInstallCommand() *cobra.Command {
 	var (
 		version   string
 		trustKey  string
@@ -45,32 +56,39 @@ func (a *App) moduleCommand() *cobra.Command {
 		Short: "Install a cluster APT module or a local runtime module from GitHub Releases",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			target := args[0]
-			if isRuntimeInstallTarget(target) {
-				if version != "" {
-					return exitError(exitCodeUsage, fmt.Errorf("--version is only for cluster APT modules; specify @<tag> on the GitHub reference"))
-				}
-				return a.runRuntimeModuleInstall(cmd.Context(), target, trustKey, upgrade, noRestart)
-			}
-			if trustKey != "" || upgrade || noRestart {
-				return exitError(exitCodeUsage, fmt.Errorf("--trust-key, --upgrade, and --no-restart are only for local runtime modules (github.com/<owner>/<repo>)"))
-			}
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			var m moduleView
-			if err := c.Do(cmd.Context(), "POST", "/v1/modules", map[string]any{"name": target, "version": version}, &m); err != nil {
-				return err
-			}
-			fmt.Fprintf(a.Stdout, "module %s %s: every node installs it and restarts its agent; see `db-branch module list`\n", m.Name, m.Version)
-			return nil
+			return a.runModuleInstall(cmd.Context(), args[0], version, trustKey, upgrade, noRestart)
 		},
 	}
 	install.Flags().StringVar(&version, "version", "", "package version for cluster APT modules (default: the newest available)")
 	install.Flags().StringVar(&trustKey, "trust-key", "", "expected SHA-256 fingerprint (sha256:<64hex>) for trusting an unknown runtime module signing key")
 	install.Flags().BoolVar(&upgrade, "upgrade", false, "upgrade an already installed local runtime module")
 	install.Flags().BoolVar(&noRestart, "no-restart", false, "do not restart db-branch.service after installing a local runtime module")
+	return install
+}
+
+func (a *App) runModuleInstall(ctx context.Context, target, version, trustKey string, upgrade, noRestart bool) error {
+	if isRuntimeInstallTarget(target) {
+		if version != "" {
+			return exitError(exitCodeUsage, fmt.Errorf("--version is only for cluster APT modules; specify @<tag> on the GitHub reference"))
+		}
+		return a.runRuntimeModuleInstall(ctx, target, trustKey, upgrade, noRestart)
+	}
+	if trustKey != "" || upgrade || noRestart {
+		return exitError(exitCodeUsage, fmt.Errorf("--trust-key, --upgrade, and --no-restart are only for local runtime modules (github.com/<owner>/<repo>)"))
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	var m moduleView
+	if err := c.Do(ctx, "POST", "/v1/modules", map[string]any{"name": target, "version": version}, &m); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "module %s %s: every node installs it and restarts its agent; see `db-branch module list`\n", m.Name, m.Version)
+	return nil
+}
+
+func (a *App) moduleRemoveCommand() *cobra.Command {
 	var (
 		removeRuntime   bool
 		removeNoRestart bool
@@ -80,125 +98,146 @@ func (a *App) moduleCommand() *cobra.Command {
 		Short: "Remove a cluster module or a locally installed runtime module",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			if !removeRuntime {
-				c, target, ok, err := a.clusterModuleRemoveTarget(cmd.Context(), name)
-				if err != nil {
-					return err
-				}
-				if ok {
-					if removeNoRestart {
-						return exitError(exitCodeUsage, fmt.Errorf("--no-restart is only for local runtime modules"))
-					}
-					if err := deleteClusterModule(cmd.Context(), c, target); err != nil {
-						return err
-					}
-					if a.output == "json" {
-						return a.printJSON(map[string]any{"name": target, "wanted": false})
-					}
-					fmt.Fprintf(a.Stdout, "module %s: removed from cluster; every node uninstalls it and restarts its agent; see `db-branch module list`\n", target)
-					return nil
-				}
-			}
-			isLocal := removeRuntime
-			if !isLocal && !a.useRemoteTransport() {
-				var err error
-				isLocal, err = a.hasLocalRuntimeModule(name)
-				if err != nil {
-					return err
-				}
-			}
-			if isLocal {
-				return a.runRuntimeModuleRemove(cmd.Context(), name, removeNoRestart)
-			}
-			if removeNoRestart {
-				return exitError(exitCodeUsage, fmt.Errorf("--no-restart is only for local runtime modules"))
-			}
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			return deleteClusterModule(cmd.Context(), c, name)
+			return a.runModuleRemove(cmd.Context(), args[0], removeRuntime, removeNoRestart)
 		},
 	}
 	remove.Flags().BoolVar(&removeRuntime, "runtime", false, "remove a locally installed runtime module")
 	remove.Flags().BoolVar(&removeNoRestart, "no-restart", false, "do not restart db-branch.service after removing a local runtime module")
-	forget := &cobra.Command{
+	return remove
+}
+
+func (a *App) runModuleRemove(ctx context.Context, name string, removeRuntime, removeNoRestart bool) error {
+	if !removeRuntime {
+		handled, err := a.tryRemoveClusterModule(ctx, name, removeNoRestart)
+		if err != nil || handled {
+			return err
+		}
+	}
+	isLocal := removeRuntime
+	if !isLocal && !a.useRemoteTransport() {
+		var err error
+		isLocal, err = a.hasLocalRuntimeModule(name)
+		if err != nil {
+			return err
+		}
+	}
+	if isLocal {
+		return a.runRuntimeModuleRemove(ctx, name, removeNoRestart)
+	}
+	if removeNoRestart {
+		return exitError(exitCodeUsage, fmt.Errorf("--no-restart is only for local runtime modules"))
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	return deleteClusterModule(ctx, c, name)
+}
+
+func (a *App) tryRemoveClusterModule(ctx context.Context, name string, removeNoRestart bool) (bool, error) {
+	c, target, ok, err := a.clusterModuleRemoveTarget(ctx, name)
+	if err != nil || !ok {
+		return false, err
+	}
+	if removeNoRestart {
+		return true, exitError(exitCodeUsage, fmt.Errorf("--no-restart is only for local runtime modules"))
+	}
+	if err := deleteClusterModule(ctx, c, target); err != nil {
+		return true, err
+	}
+	if a.output == "json" {
+		return true, a.printJSON(map[string]any{"name": target, "wanted": false})
+	}
+	fmt.Fprintf(a.Stdout, "module %s: removed from cluster; every node uninstalls it and restarts its agent; see `db-branch module list`\n", target)
+	return true, nil
+}
+
+func (a *App) moduleForgetCommand() *cobra.Command {
+	return &cobra.Command{
 		Use:   "forget <name>",
 		Short: "Forget a removed cluster module so it is no longer listed",
 		Long:  "Delete the cluster record of a module whose state is removed. Only removed modules can be forgotten; to install a module again, run `db-branch module install <name>`.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			if err := c.Do(cmd.Context(), "POST", "/v1/modules/"+url.PathEscape(name)+"/forget", nil, nil); err != nil {
-				var apiErr *APIError
-				if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
-					return exitError(exitCodeConflict, err)
-				}
-				return err
-			}
-			if a.output == "json" {
-				return a.printJSON(map[string]any{"name": name, "forgotten": true})
-			}
-			fmt.Fprintf(a.Stdout, "Forgot module %s (the cluster no longer lists it)\n", name)
-			return nil
+			return a.runModuleForget(cmd.Context(), args[0])
 		},
 	}
+}
+
+func (a *App) runModuleForget(ctx context.Context, name string) error {
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	if err := c.Do(ctx, "POST", "/v1/modules/"+url.PathEscape(name)+"/forget", nil, nil); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+			return exitError(exitCodeConflict, err)
+		}
+		return err
+	}
+	if a.output == "json" {
+		return a.printJSON(map[string]any{"name": name, "forgotten": true})
+	}
+	fmt.Fprintf(a.Stdout, "Forgot module %s (the cluster no longer lists it)\n", name)
+	return nil
+}
+
+func (a *App) moduleListCommand() *cobra.Command {
 	var listRuntime bool
 	list := &cobra.Command{
 		Use: "list", Short: "List cluster modules and locally installed runtime modules", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if listRuntime {
-				return a.runRuntimeModuleList()
-			}
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			var out struct {
-				Items []moduleView `json:"items"`
-			}
-			apiErr := c.Do(cmd.Context(), "GET", "/v1/modules", nil, &out)
-			if a.output == "json" {
-				if apiErr != nil {
-					return apiErr
-				}
-				return a.printJSON(out.Items)
-			}
-			if a.RuntimeModules == nil {
-				if apiErr != nil {
-					return apiErr
-				}
-				return a.printClusterModulesTable(out.Items)
-			}
-			var httpErr *APIError
-			if errors.As(apiErr, &httpErr) {
-				return apiErr
-			}
-			svc, err := a.rtService(nil)
-			if err != nil {
-				return err
-			}
-			if apiErr != nil {
-				fmt.Fprintf(a.Stderr, "Note: agent unreachable (%v); showing local runtime modules only.\n", apiErr)
-			} else {
-				fmt.Fprintln(a.Stdout, "CLUSTER MODULES")
-				if err := a.printClusterModulesTable(out.Items); err != nil {
-					return err
-				}
-				fmt.Fprintln(a.Stdout)
-			}
-			fmt.Fprintln(a.Stdout, "RUNTIME MODULES (LOCAL NODE)")
-			return a.printRuntimeModulesTable(svc.List())
+			return a.runModuleList(cmd.Context(), listRuntime)
 		},
 	}
 	list.Flags().BoolVar(&listRuntime, "runtime", false, "list locally installed runtime modules only")
-	cmd.AddCommand(install, remove, forget, list, a.moduleTrustCommand())
-	return cmd
+	return list
+}
+
+func (a *App) runModuleList(ctx context.Context, listRuntime bool) error {
+	if listRuntime {
+		return a.runRuntimeModuleList()
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []moduleView `json:"items"`
+	}
+	apiErr := c.Do(ctx, "GET", "/v1/modules", nil, &out)
+	if a.output == "json" {
+		if apiErr != nil {
+			return apiErr
+		}
+		return a.printJSON(out.Items)
+	}
+	if a.RuntimeModules == nil {
+		if apiErr != nil {
+			return apiErr
+		}
+		return a.printClusterModulesTable(out.Items)
+	}
+	var httpErr *APIError
+	if errors.As(apiErr, &httpErr) {
+		return apiErr
+	}
+	svc, err := a.rtService(nil)
+	if err != nil {
+		return err
+	}
+	if apiErr != nil {
+		fmt.Fprintf(a.Stderr, "Note: agent unreachable (%v); showing local runtime modules only.\n", apiErr)
+	} else {
+		fmt.Fprintln(a.Stdout, "CLUSTER MODULES")
+		if err := a.printClusterModulesTable(out.Items); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.Stdout)
+	}
+	fmt.Fprintln(a.Stdout, "RUNTIME MODULES (LOCAL NODE)")
+	return a.printRuntimeModulesTable(svc.List())
 }
 
 func (a *App) moduleTrustCommand() *cobra.Command {
