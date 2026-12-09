@@ -32,6 +32,10 @@ type EngineSpec struct {
 	CollationBound bool
 	// RunAsUser is the OS user the engine runs as; empty: the default one.
 	RunAsUser string
+	// MemoryOverheadMB is the estimated non-cache memory (in MiB) one
+	// running branch server uses beyond branch.memory_mb. Zero means use
+	// DefaultServerOverheadMB.
+	MemoryOverheadMB int
 	// ZFSProps are recommended ZFS properties for datasets holding the engine's data.
 	ZFSProps map[string]string
 	// Protocols are the TCP ports an instance needs; when set, exactly one is primary.
@@ -59,6 +63,30 @@ func (s EngineSpec) Clone() EngineSpec {
 	return s
 }
 
+const (
+	// DefaultServerOverheadMB is the fallback non-cache memory overhead in MiB
+	// for an engine that does not declare one.
+	DefaultServerOverheadMB = 256
+	// DefaultMySQLOverheadMB is MySQL's non-buffer-pool RSS overhead under
+	// typical load (4 threads, measured 425-443 MiB beyond innodb_buffer_pool_size).
+	DefaultMySQLOverheadMB = 448
+	// DefaultMariaDBOverheadMB matches MySQL's multi-threaded InnoDB overhead.
+	DefaultMariaDBOverheadMB = 448
+	// DefaultPostgresOverheadMB is PostgreSQL's non-shared-buffers PSS overhead
+	// under load (measured 35-40 MiB beyond shared_buffers, plus work_mem headroom).
+	DefaultPostgresOverheadMB = 64
+	maxMemoryOverheadMB       = 1 << 20
+)
+
+// EngineOverheadMB returns the placement overhead in MiB for engine e: the
+// value declared on its EngineSpec when > 0, else DefaultServerOverheadMB.
+func EngineOverheadMB(e Engine) int {
+	if spec, ok := DefaultRuntimes.Spec(e); ok && spec.MemoryOverheadMB > 0 {
+		return spec.MemoryOverheadMB
+	}
+	return DefaultServerOverheadMB
+}
+
 var enginePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
 // allowedZFSProps are dataset performance-tuning properties an engine spec may set.
@@ -79,6 +107,39 @@ var allowedZFSProps = map[string]bool{
 
 var zfsPropValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
 
+func (s EngineSpec) validateZFSProps(bad func(string, ...any) error) error {
+	for k, v := range s.ZFSProps {
+		if !allowedZFSProps[k] {
+			return bad("ZFS property %q is not allowed", k)
+		}
+		if !zfsPropValuePattern.MatchString(v) {
+			return bad("ZFS property %q has invalid value %q", k, v)
+		}
+	}
+	return nil
+}
+
+func (s EngineSpec) validateProtocols(bad func(string, ...any) error) error {
+	if len(s.Protocols) == 0 {
+		return nil
+	}
+	primaries := 0
+	seen := map[string]bool{}
+	for _, p := range s.Protocols {
+		if p.Name == "" || seen[p.Name] {
+			return bad("protocol names must be set and unique")
+		}
+		seen[p.Name] = true
+		if p.Primary {
+			primaries++
+		}
+	}
+	if primaries != 1 {
+		return bad("exactly one protocol must be primary, got %d", primaries)
+	}
+	return nil
+}
+
 func (s EngineSpec) validate() (*regexp.Regexp, error) {
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("%w: engine %q: %s", ErrInvalidEngineSpec, s.Engine, fmt.Sprintf(format, a...))
@@ -89,29 +150,14 @@ func (s EngineSpec) validate() (*regexp.Regexp, error) {
 	if s.RunAsUser == "root" {
 		return nil, bad("must not run as root")
 	}
-	for k, v := range s.ZFSProps {
-		if !allowedZFSProps[k] {
-			return nil, bad("ZFS property %q is not allowed", k)
-		}
-		if !zfsPropValuePattern.MatchString(v) {
-			return nil, bad("ZFS property %q has invalid value %q", k, v)
-		}
+	if s.MemoryOverheadMB < 0 || s.MemoryOverheadMB > maxMemoryOverheadMB {
+		return nil, bad("memory_overhead_mb %d out of range [0, %d]", s.MemoryOverheadMB, maxMemoryOverheadMB)
 	}
-	if len(s.Protocols) > 0 {
-		primaries := 0
-		seen := map[string]bool{}
-		for _, p := range s.Protocols {
-			if p.Name == "" || seen[p.Name] {
-				return nil, bad("protocol names must be set and unique")
-			}
-			seen[p.Name] = true
-			if p.Primary {
-				primaries++
-			}
-		}
-		if primaries != 1 {
-			return nil, bad("exactly one protocol must be primary, got %d", primaries)
-		}
+	if err := s.validateZFSProps(bad); err != nil {
+		return nil, err
+	}
+	if err := s.validateProtocols(bad); err != nil {
+		return nil, err
 	}
 	re := versionPattern
 	if s.VersionPattern != "" {

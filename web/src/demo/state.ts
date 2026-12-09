@@ -195,6 +195,27 @@ export function seed(now: number): State {
           iv("branch.default_ttl", "Default TTL", "duration", "", "Expiry for branches created without one, e.g. 72h. Empty: no expiry."),
           iv("branch.memory_mb", "Branch memory (MB)", "int", "512"),
           iv(
+            "branch.mysql_overhead_mb",
+            "MySQL overhead (MB)",
+            "int",
+            "448",
+            "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches.",
+          ),
+          iv(
+            "branch.mariadb_overhead_mb",
+            "MariaDB overhead (MB)",
+            "int",
+            "448",
+            "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches.",
+          ),
+          iv(
+            "branch.postgres_overhead_mb",
+            "PostgreSQL overhead (MB)",
+            "int",
+            "64",
+            "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches.",
+          ),
+          iv(
             "branch.max_checkpoints",
             "Checkpoints per branch",
             "int",

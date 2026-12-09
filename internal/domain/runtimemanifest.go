@@ -46,9 +46,10 @@ type RuntimeManifest struct {
 	BinarySHA256   string            `json:"binary_sha256"`
 	Catalog        string            `json:"catalog"`
 	CatalogSHA256  string            `json:"catalog_sha256"`
-	RunAsUser      string            `json:"run_as_user"`
-	CollationBound bool              `json:"collation_bound"`
-	ZFSProps       map[string]string `json:"zfs_props"`
+	RunAsUser        string            `json:"run_as_user"`
+	CollationBound   bool              `json:"collation_bound"`
+	MemoryOverheadMB int               `json:"memory_overhead_mb,omitempty"`
+	ZFSProps         map[string]string `json:"zfs_props"`
 	Protocols      []ManifestPort    `json:"protocols"`
 	Capabilities   map[string]bool   `json:"capabilities"`
 	Systemd        ManifestSystemd   `json:"systemd"`
@@ -183,7 +184,7 @@ func (m RuntimeManifest) Spec() EngineSpec {
 	}
 	return EngineSpec{
 		Engine: Engine(m.Engine), DisplayName: m.DisplayName, CollationBound: m.CollationBound,
-		RunAsUser: m.RunAsUser, ZFSProps: m.ZFSProps, Protocols: ports, Capabilities: caps,
+		RunAsUser: m.RunAsUser, MemoryOverheadMB: m.MemoryOverheadMB, ZFSProps: m.ZFSProps, Protocols: ports, Capabilities: caps,
 	}
 }
 

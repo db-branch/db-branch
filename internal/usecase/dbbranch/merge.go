@@ -107,27 +107,22 @@ func (s *Service) checkMergeCapacity(ctx context.Context, br domain.Branch, dryR
 	if err != nil {
 		return err
 	}
-	running := 0
+	var running []domain.Branch
 	for _, b := range branches {
-		bNode := b.Node
-		if bNode == "" {
-			bNode = s.Node
+		if b.Node == "" {
+			b.Node = s.Node
 		}
-		if bNode == targetNode && b.Status != domain.BranchPaused {
-			running++
+		if !dryRun && b.Name == br.Name && br.Status == domain.BranchReady {
+			// In normal mode the live branch server is stopped cleanly before the 3 temp clones start.
+			continue
 		}
+		running = append(running, b)
 	}
-	if !dryRun && br.Status == domain.BranchReady && running > 0 {
-		// In normal mode the live branch server is stopped cleanly before the 3 temp clones start.
-		running--
-	}
-	usedMB := running * (s.memory() + ServerOverheadMB)
 	cloneMem := min(max(s.memory(), mergeCloneMemMB), mergeCloneMemMB)
 	tempMB := 3 * (cloneMem + mergeCloneOverheadMB)
-	if float64(usedMB+tempMB) > hostNode.BranchBudgetMB() {
-		return fmt.Errorf("%w: node %s lacks memory for 3 temporary merge instances (%d MiB needed)", domain.ErrNoCapacity, targetNode, tempMB)
-	}
-	return nil
+	p := s.newPlacement(br.Runtime.Engine)
+	p.Nodes, p.Branches = nodes, running
+	return p.CheckExtra(targetNode, tempMB, "3 temporary merge instances")
 }
 
 // ValidateMerge checks all synchronous preconditions for a MergeBranch request.

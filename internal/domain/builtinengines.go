@@ -31,9 +31,10 @@ func builtinZFSProps() map[string]string {
 
 func mysqlSpec() EngineSpec {
 	return EngineSpec{
-		Engine:      MySQL,
-		DisplayName: "MySQL",
-		ZFSProps:    builtinZFSProps(),
+		Engine:           MySQL,
+		DisplayName:      "MySQL",
+		MemoryOverheadMB: DefaultMySQLOverheadMB,
+		ZFSProps:         builtinZFSProps(),
 		Protocols:   []ProtocolPort{{Name: "mysql", Primary: true}},
 		Capabilities: RuntimeCaps{
 			Query: true, Checkpoints: true, LiveFreeze: false, Upgrade: true,
@@ -46,9 +47,10 @@ func mysqlSpec() EngineSpec {
 
 func mariadbSpec() EngineSpec {
 	return EngineSpec{
-		Engine:      MariaDB,
-		DisplayName: "MariaDB",
-		ZFSProps:    builtinZFSProps(),
+		Engine:           MariaDB,
+		DisplayName:      "MariaDB",
+		MemoryOverheadMB: DefaultMariaDBOverheadMB,
+		ZFSProps:         builtinZFSProps(),
 		Protocols:   []ProtocolPort{{Name: "mysql", Primary: true}},
 		Capabilities: RuntimeCaps{
 			Query: true, Checkpoints: true, LiveFreeze: false, Upgrade: true,
@@ -61,10 +63,11 @@ func mariadbSpec() EngineSpec {
 
 func postgresSpec() EngineSpec {
 	return EngineSpec{
-		Engine:         Postgres,
-		DisplayName:    "PostgreSQL",
-		CollationBound: true,
-		ZFSProps:       builtinZFSProps(),
+		Engine:           Postgres,
+		DisplayName:      "PostgreSQL",
+		CollationBound:   true,
+		MemoryOverheadMB: DefaultPostgresOverheadMB,
+		ZFSProps:         builtinZFSProps(),
 		Protocols:      []ProtocolPort{{Name: "postgres", Primary: true}},
 		Capabilities: RuntimeCaps{
 			Query: true, Checkpoints: true, Upgrade: true,

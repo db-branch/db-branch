@@ -41,12 +41,17 @@ describe("formatError", () => {
     });
   });
 
-  it("includes reason detail for forbidden, quota_exceeded, conflict, and invalid_request in ja mode", () => {
+  it("includes reason detail for forbidden, quota_exceeded, conflict, invalid_request, and no_capacity in ja mode", () => {
     setLanguage("ja");
     const err = new ApiError(403, "forbidden", "team pay has 2 branches, its limit; delete one first");
     expect(formatError(err)).toEqual({
       text: ja[ERROR_CODES.forbidden],
       detail: "team pay has 2 branches, its limit; delete one first",
+    });
+    const capErr = new ApiError(503, "no_capacity", "every node is full: node1: 5760 MiB used (mysql: 10×576 MiB) + 576 MiB needed (mysql) > 6144 MiB budget");
+    expect(formatError(capErr)).toEqual({
+      text: ja[ERROR_CODES.no_capacity],
+      detail: "every node is full: node1: 5760 MiB used (mysql: 10×576 MiB) + 576 MiB needed (mysql) > 6144 MiB budget",
     });
   });
 

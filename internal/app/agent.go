@@ -548,6 +548,16 @@ func wireNodeSettingsAndUpdates(runCtx context.Context, a *App, cfg config.Confi
 	}
 }
 
+func wireHostMetrics(a *App, cl *clusterRuntime, latest func() *domain.Metrics) {
+	if cl != nil {
+		cl.metrics = latest
+		return
+	}
+	if svc, err := a.Branches(); err == nil {
+		svc.HostMetrics = latest
+	}
+}
+
 func wireTelemetryAndStorage(runCtx context.Context, a *App, cfg config.Config, cl *clusterRuntime, srv *httpapi.Server, pool, node string, api *lateHandler) *backup.Service {
 	// Performance: a sample every 10s, the last hour kept here; the latest
 	// travels in the heartbeat.
@@ -555,6 +565,13 @@ func wireTelemetryAndStorage(runCtx context.Context, a *App, cfg config.Config, 
 	history.Add(sampler.Sample())
 	go every(runCtx, 10*time.Second, func() { history.Add(sampler.Sample()) })
 	srv.Metrics = history.List
+	latestMetrics := func() *domain.Metrics {
+		if h := history.List(); len(h) > 0 {
+			return &h[len(h)-1]
+		}
+		return nil
+	}
+	wireHostMetrics(a, cl, latestMetrics)
 	if pool != "" { // a node with its own ZFS pool (shared storage reports none)
 		srv.Storage = func(ctx context.Context) (domain.StorageReport, error) {
 			z := zfs.New(execx.Runner{})
@@ -568,14 +585,6 @@ func wireTelemetryAndStorage(runCtx context.Context, a *App, cfg config.Config, 
 				return domain.StorageReport{}, err
 			}
 			return domain.StorageReport{Pool: pool, PoolSize: size, PoolFree: free, Root: root, Nodes: nodes}, nil
-		}
-	}
-	if cl != nil {
-		cl.metrics = func() *domain.Metrics {
-			if h := history.List(); len(h) > 0 {
-				return &h[len(h)-1]
-			}
-			return nil
 		}
 	}
 	srv.Providers = a.Providers()
