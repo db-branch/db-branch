@@ -51,7 +51,7 @@ Test a migration, let an AI agent loose, or give every pull request its own copy
 
 ## What it does
 
-- **Branches in seconds.** On our own 3-node test cluster a PostgreSQL branch is ready in about 0.5 s and a MySQL branch in about 3 s, with 0 bytes copied at creation (copy-on-write).
+- **Branches in seconds.** On our own 3-node test cluster a PostgreSQL branch is ready in about 0.5 s and a MySQL branch in about 3–3.5 s, with 0 bytes copied at creation (copy-on-write). See [docs/performance.md](docs/performance.md) for full benchmarks and sizing notes.
 - **Reset and expire.** `branch reset` returns a branch to its creation state; `--ttl` deletes it automatically.
 - **Checkpoints, fork and line merge.** `branch checkpoint` saves a running branch's state instantly; `branch restore` puts it back (restoring replaces the current state, and every checkpoint you already have stays restorable). `branch fork` clones a running or paused branch (or one of its checkpoints) into a new independent branch. Within a single branch, `branch merge` logically merges changes from an older history line (left behind by `branch restore`) into the live line, aborting without modifying live data if any conflict is detected.
 - **Per-branch upgrades.** `branch upgrade` moves one branch to a newer MySQL or PostgreSQL version while the base and the other branches stay put. A checkpoint is saved first, and a failed upgrade rolls back by itself.
@@ -170,6 +170,7 @@ Prices are on the [plans page](https://db-branch.com/plans/). To buy Team or Bus
 ## Documentation
 
 - [docs/README.md](docs/README.md): index of the design and reference documents (written in Japanese)
+- [docs/performance.md](docs/performance.md): performance benchmarks, ZFS ARC sharing, tuning and sizing guide (written in Japanese)
 - [docs/roadmap.md](docs/roadmap.md): public roadmap toward 1.0 (written in Japanese)
 - English user documentation: <https://db-branch.com/docs/getting-started/>
 - Website: <https://db-branch.com> (English), <https://db-branch.com/ja/> (Japanese)
