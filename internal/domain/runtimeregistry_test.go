@@ -41,6 +41,8 @@ func TestRuntimeRegistry_不正なEngineSpecの登録を拒否する(t *testing.
 		"プロトコル名の重複":  {Engine: "x", Protocols: []domain.ProtocolPort{{Name: "a", Primary: true}, {Name: "a"}}},
 		"プロトコル名が空":   {Engine: "x", Protocols: []domain.ProtocolPort{{Primary: true}}},
 		"正規表現が壊れている": {Engine: "x", VersionPattern: "^($"},
+		"負のメモリ固定分":   {Engine: "x", MemoryOverheadMB: -1},
+		"大きすぎるメモリ固定分": {Engine: "x", MemoryOverheadMB: 1<<20 + 1},
 	}
 	for name, spec := range cases {
 		reg := domain.NewRuntimeRegistry()
@@ -86,6 +88,35 @@ func TestDefaultRuntimes_MySQLとPostgreSQLが組み込みで登録されてい�
 	}
 	if !my.Capabilities.HistoryRecord || pg.Capabilities.HistoryRecord {
 		t.Errorf("history record: mysql %v postgres %v, want true/false (today only MySQL records)", my.Capabilities.HistoryRecord, pg.Capabilities.HistoryRecord)
+	}
+	if my.MemoryOverheadMB != domain.DefaultMySQLOverheadMB {
+		t.Errorf("mysql MemoryOverheadMB = %d, want %d", my.MemoryOverheadMB, domain.DefaultMySQLOverheadMB)
+	}
+	if pg.MemoryOverheadMB != domain.DefaultPostgresOverheadMB {
+		t.Errorf("postgres MemoryOverheadMB = %d, want %d", pg.MemoryOverheadMB, domain.DefaultPostgresOverheadMB)
+	}
+	mdb, ok := domain.DefaultRuntimes.Spec(domain.MariaDB)
+	if !ok || mdb.MemoryOverheadMB != domain.DefaultMariaDBOverheadMB {
+		t.Errorf("mariadb spec = %+v (%v), want MemoryOverheadMB=%d", mdb, ok, domain.DefaultMariaDBOverheadMB)
+	}
+}
+
+func TestEngineOverheadMB_宣言があればそれを使い未宣言や未登録は256MBを使う(t *testing.T) {
+	swapDefaultRuntimes(t)
+	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "clickhouse", MemoryOverheadMB: 512}); err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "mongodb"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := domain.EngineOverheadMB("clickhouse"); got != 512 {
+		t.Errorf("clickhouse = %d, want 512", got)
+	}
+	if got := domain.EngineOverheadMB("mongodb"); got != domain.DefaultServerOverheadMB {
+		t.Errorf("mongodb = %d, want %d", got, domain.DefaultServerOverheadMB)
+	}
+	if got := domain.EngineOverheadMB("unknown"); got != domain.DefaultServerOverheadMB {
+		t.Errorf("unknown = %d, want %d", got, domain.DefaultServerOverheadMB)
 	}
 }
 

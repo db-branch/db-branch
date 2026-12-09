@@ -15,9 +15,18 @@
 
 ## メモリ
 
+- ノードのブランチ用メモリ予算は `min(搭載メモリ × 0.75, 搭載メモリ - ZFS ARC 上限)`。
+- 稼働中のブランチ 1 本あたりの見積もりは **`branch.memory_mb` + エンジンごとの固定分** で、ノード上に稼働中のブランチをエンジンごとに合算して予算と比べる。
+  - 既定の固定分:
+    - **MySQL / MariaDB** (`branch.mysql_overhead_mb` / `branch.mariadb_overhead_mb`): **448 MiB**（`innodb_buffer_pool_size=128M` で負荷時 RSS 556〜571 MiB の実測に基づく）
+    - **PostgreSQL** (`branch.postgres_overhead_mb`): **64 MiB**（`shared_buffers=128MB` で負荷時 PSS 158〜168 MiB の実測＋`work_mem` 余裕。バックエンド間で共有メモリを二重計上する RSS ではなく PSS を基準とする）
+    - **外部ランタイムモジュール**: マニフェストの `memory_overhead_mb` を使用し、未宣言のエンジンは **256 MiB** を使う。
+  - 上の 3 つの既定値は Settings（`core`）で上書きできる（`0` 以上）。
+- 実測空きメモリ（`MemAvailable`）の安全策: ノードが `Metrics` を報告している場合、配置後も OS 用に最低 **256 MiB**（`新ブランチの見積もり + 256 MiB <= MemAvailable`）が残ることを確認し、ベースや外部プロセス・ワークロード急増で実メモリが不足しているときは予算内でも `503 no_capacity` で拒否する。
+- `503 no_capacity` のメッセージには、エンジン別の本数・MiB・合計・必要量・予算（または `MemAvailable` 不足）の内訳を含める。
 - 一時停止（`paused`）のブランチはノードのメモリ予算に数えない。
 - 再開（resume）は、ノードのメモリ予算に空きがなければ `503 no_capacity` で拒否し、ブランチは一時停止のまま残る。他のブランチを一時停止または削除してから再開する。
-- 単一ノードでも、ホストのメモリ（と ZFS ARC の上限）から予算を計算する。
+- 単一ノードでも、ホストのメモリ（と ZFS ARC の上限・`MemAvailable`）から予算を計算する。
 
 ## アップロードと refresh のダンプ
 

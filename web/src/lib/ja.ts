@@ -362,6 +362,9 @@ export const ja: Record<string, string> = {
   or: "または",
   // Settings: the core's items (the server sends English; modules send their own translations)
   "InnoDB buffer pool / shared_buffers of each branch server. Branches started from now on use it.": "各ブランチのサーバーの InnoDB バッファプール / shared_buffers です。これから起動するブランチから使われます。",
+  "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches.": "稼働中の MySQL ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。",
+  "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches.": "稼働中の MariaDB ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。",
+  "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches.": "稼働中の PostgreSQL ブランチ 1 つあたりの shared_buffers 以外の見積もりメモリ (共有メモリの案分とバックエンド) です。配置時に branch.memory_mb へ足されます。",
   "Expiry for branches created without one, e.g. 72h. Empty: no expiry.": "期限を指定せずに作ったブランチの有効期限です（例：72h）。空にすると期限なし。",
   "How long a console login lasts without use.": "操作がないままコンソールのログインが続く時間です。",
   "Unlocks the paid modules below. Every node gets it.": "下の有償モジュールを使えるようにします。全ノードに配られます。",

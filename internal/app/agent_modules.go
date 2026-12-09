@@ -51,6 +51,12 @@ func coreSettings(cfg config.Config) []ext.Setting {
 	return []ext.Setting{
 		{Key: "branch.memory_mb", Label: "Branch memory (MB)", Type: "int", Default: strconv.Itoa(cfg.Branch.MemoryMB),
 			Help: "InnoDB buffer pool / shared_buffers of each branch server. Branches started from now on use it."},
+		{Key: "branch.mysql_overhead_mb", Label: "MySQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMySQLOverheadMB),
+			Help: "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
+		{Key: "branch.mariadb_overhead_mb", Label: "MariaDB overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMariaDBOverheadMB),
+			Help: "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
+		{Key: "branch.postgres_overhead_mb", Label: "PostgreSQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultPostgresOverheadMB),
+			Help: "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches."},
 		{Key: "branch.max_checkpoints", Label: "Checkpoints per branch", Type: "int", Default: strconv.Itoa(domain.DefaultMaxCheckpoints),
 			Help: "The most checkpoints you take yourself that one branch may hold, over all its lines of history. Automatic checkpoints such as before-upgrade-* (or legacy before-restore-*) are not counted: the newest five are kept, older ones are deleted. Each checkpoint keeps the data it protects, so it uses disk space as the branch changes. 0: none."},
 		{Key: "branch.default_ttl", Label: "Default TTL", Type: "duration", Default: "",
@@ -131,8 +137,11 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	}
 	set := &settings.Service{Core: coreSettings(cfg), Modules: func() map[string][]ext.Setting { return moduleSettings },
 		Checks: map[string]func(string) error{
-			"zfs.arc_max":               arc.ctl.Check,
-			"branch.max_checkpoints":    settings.NonNegativeInt,
+			"zfs.arc_max":                 arc.ctl.Check,
+			"branch.mysql_overhead_mb":    settings.NonNegativeInt,
+			"branch.mariadb_overhead_mb":  settings.NonNegativeInt,
+			"branch.postgres_overhead_mb": settings.NonNegativeInt,
+			"branch.max_checkpoints":      settings.NonNegativeInt,
 			"branch.refquota_gb":        settings.NonNegativeInt,
 			"base.refresh_max_gb":       settings.NonNegativeInt,
 			"branch.max_per_user":       settings.NonNegativeInt,
@@ -183,6 +192,17 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			if mem > 0 && lo > 0 && hi >= lo {
 				svc.SetLimits(mem, dbbranch.PortRange{Min: lo, Max: hi})
 			}
+			overheads := map[domain.Engine]int{}
+			for eng, key := range map[domain.Engine]string{
+				domain.MySQL:    "branch.mysql_overhead_mb",
+				domain.MariaDB:  "branch.mariadb_overhead_mb",
+				domain.Postgres: "branch.postgres_overhead_mb",
+			} {
+				if n, err := strconv.Atoi(v[key]); err == nil && n >= 0 {
+					overheads[eng] = n
+				}
+			}
+			svc.SetOverheads(overheads)
 			cfgMu.Lock()
 			portsApplied := lo > 0 && hi >= lo && applied["core:ports"] != v["ports.min"]+"-"+v["ports.max"]
 			if portsApplied {

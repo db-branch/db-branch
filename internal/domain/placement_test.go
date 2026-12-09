@@ -287,3 +287,291 @@ func TestPlacement_外付けエンジンを持つノードだけを候補にし�
 		t.Errorf("all candidates lack module: err = %v, want ErrConflict naming clickhouse", err)
 	}
 }
+
+func branchOn(node string, engine domain.Engine, status domain.BranchStatus) domain.Branch {
+	return domain.Branch{
+		Node:    node,
+		Runtime: domain.RuntimeRef{Engine: engine},
+		Status:  status,
+	}
+}
+
+func repeatBranch(node string, engine domain.Engine, status domain.BranchStatus, n int) []domain.Branch {
+	out := make([]domain.Branch, n)
+	for i := range out {
+		out[i] = branchOn(node, engine, status)
+	}
+	return out
+}
+
+func TestPlacement_エンジンごとの見積もりで配置可否と予算内訳を判定する(t *testing.T) {
+	// 12GB node with 6GB ARC cap -> BranchBudgetMB = 6144 MiB.
+	// MySQL: 128 + 448 = 576 MiB (10 fit = 5760, 11th = 6336 > 6144).
+	// PostgreSQL: 128 + 64 = 192 MiB (32 fit = 6144, 33rd = 6336 > 6144).
+	node12G := domain.Node{Name: "a", LastSeen: now, MemoryMB: 12288, ArcMaxMB: 6144}
+
+	cases := []struct {
+		name      string
+		node      domain.Node
+		branches  []domain.Branch
+		engine    domain.Engine
+		overheads map[domain.Engine]int
+		wantOK    bool
+		wantMsg   []string
+	}{
+		{
+			name:     "MySQLのみ10本なら11本目は不可",
+			node:     node12G,
+			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, 10),
+			engine:   domain.MySQL,
+			wantOK:   false,
+			wantMsg:  []string{"mysql: 10×576 MiB", "5760 MiB used", "576 MiB needed (mysql)", "6144 MiB budget"},
+		},
+		{
+			name:     "MySQLのみ9本なら10本目は可",
+			node:     node12G,
+			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, 9),
+			engine:   domain.MySQL,
+			wantOK:   true,
+		},
+		{
+			name:     "PostgreSQLのみ15本でも16本目が可",
+			node:     node12G,
+			branches: repeatBranch("a", domain.Postgres, domain.BranchReady, 15),
+			engine:   domain.Postgres,
+			wantOK:   true,
+		},
+		{
+			name:     "PostgreSQLのみ32本なら33本目は不可",
+			node:     node12G,
+			branches: repeatBranch("a", domain.Postgres, domain.BranchReady, 32),
+			engine:   domain.Postgres,
+			wantOK:   false,
+			wantMsg:  []string{"postgres: 32×192 MiB", "6144 MiB used", "192 MiB needed (postgres)", "6144 MiB budget"},
+		},
+		{
+			name: "MySQLとPostgreSQLの混在で予算内なら可",
+			node: node12G,
+			// 5*576 (2880) + 16*192 (3072) = 5952 + 192 (pg) = 6144 <= 6144
+			branches: append(
+				repeatBranch("a", domain.MySQL, domain.BranchReady, 5),
+				repeatBranch("a", domain.Postgres, domain.BranchReady, 16)...,
+			),
+			engine: domain.Postgres,
+			wantOK: true,
+		},
+		{
+			name: "MySQLとPostgreSQLの混在で予算超過なら両エンジンの内訳を出して不可",
+			node: node12G,
+			// 5*576 (2880) + 17*192 (3264) = 6144; +192 pg = 6336 > 6144
+			branches: append(
+				repeatBranch("a", domain.MySQL, domain.BranchReady, 5),
+				repeatBranch("a", domain.Postgres, domain.BranchReady, 17)...,
+			),
+			engine:  domain.Postgres,
+			wantOK:  false,
+			wantMsg: []string{"mysql: 5×576 MiB", "postgres: 17×192 MiB", "6144 MiB used", "192 MiB needed (postgres)", "6144 MiB budget"},
+		},
+		{
+			name: "一時停止中のブランチは数えない",
+			node: node12G,
+			branches: append(
+				repeatBranch("a", domain.MySQL, domain.BranchPaused, 20),
+				repeatBranch("a", domain.Postgres, domain.BranchReady, 15)...,
+			),
+			engine: domain.Postgres,
+			wantOK: true,
+		},
+		{
+			name: "ランタイムモジュールはマニフェスト宣言値を使い未宣言は256MBを使う",
+			node: domain.Node{
+				Name: "a", LastSeen: now, MemoryMB: 2048, // budget = 1536
+				RuntimeModules: []string{"rt-declared 0.1.0", "rt-undeclared 0.1.0"},
+			},
+			// declared: 128+512=640 (2 = 1280); undeclared: 128+256=384 -> 1280+384 = 1664 > 1536
+			branches: []domain.Branch{
+				branchOn("a", "declared", domain.BranchReady),
+				branchOn("a", "declared", domain.BranchReady),
+			},
+			engine:  "undeclared",
+			wantOK:  false,
+			wantMsg: []string{"declared: 2×640 MiB", "1280 MiB used", "384 MiB needed (undeclared)", "1536 MiB budget"},
+		},
+		{
+			name: "管理者の上書き設定が0MBのときも正しく反映される",
+			node: domain.Node{Name: "a", LastSeen: now, MemoryMB: 1024}, // budget = 768
+			branches: repeatBranch("a", domain.Postgres, domain.BranchReady, 5),
+			engine:    domain.Postgres,
+			overheads: map[domain.Engine]int{domain.Postgres: 0},
+			wantOK:    true, // 6 * 128 = 768 <= 768
+		},
+	}
+
+	swapDefaultRuntimes(t)
+	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "declared", MemoryOverheadMB: 512}); err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "undeclared"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := domain.Placement{
+				Nodes:      []domain.Node{tc.node},
+				Branches:   tc.branches,
+				Candidates: []string{tc.node.Name},
+				CacheMB:    128,
+				Overheads:  tc.overheads,
+				Engine:     tc.engine,
+				Now:        now,
+				DownAfter:  30 * time.Second,
+			}
+			got, err := p.Choose()
+			if tc.wantOK {
+				if err != nil || got != tc.node.Name {
+					t.Fatalf("Choose() = %q, %v; want %q, nil", got, err, tc.node.Name)
+				}
+				return
+			}
+			if !errors.Is(err, domain.ErrNoCapacity) {
+				t.Fatalf("Choose() err = %v, want ErrNoCapacity", err)
+			}
+			for _, sub := range tc.wantMsg {
+				if !strings.Contains(err.Error(), sub) {
+					t.Errorf("err %q missing %q", err.Error(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestPlacement_実測MemAvailableが不足しているときは見積もり上入っても安全策で拒否する(t *testing.T) {
+	node := domain.Node{
+		Name: "a", LastSeen: now, MemoryMB: 12288, ArcMaxMB: 6144,
+		// Total 12 GiB, used 11.7 GiB -> only ~307 MiB available (< 192 + 256 reserve = 448 MiB).
+		Metrics: &domain.Metrics{
+			Time:     now,
+			MemTotal: 12288 << 20,
+			MemUsed:  (12288 - 300) << 20,
+		},
+	}
+	p := domain.Placement{
+		Nodes:      []domain.Node{node},
+		Branches:   repeatBranch("a", domain.Postgres, domain.BranchReady, 2),
+		Candidates: []string{"a"},
+		CacheMB:    128,
+		Engine:     domain.Postgres,
+		Now:        now,
+		DownAfter:  30 * time.Second,
+	}
+	_, err := p.Choose()
+	if !errors.Is(err, domain.ErrNoCapacity) {
+		t.Fatalf("Choose() = %v, want ErrNoCapacity", err)
+	}
+	for _, sub := range []string{"300 MiB available", "192 MiB needed (postgres)", "256 MiB reserve", "postgres: 2×192 MiB"} {
+		if !strings.Contains(err.Error(), sub) {
+			t.Errorf("err %q missing %q", err.Error(), sub)
+		}
+	}
+
+	// With enough available memory (e.g. 600 MiB >= 192 + 256), placement succeeds.
+	node.Metrics.MemUsed = (12288 - 600) << 20
+	p.Nodes = []domain.Node{node}
+	if got := place(t, p); got != "a" {
+		t.Errorf("Choose() = %q, want a", got)
+	}
+
+	// MemUsed >= MemTotal clamps available memory to 0 rather than underflowing.
+	node.Metrics.MemUsed = node.Metrics.MemTotal + (100 << 20)
+	p.Nodes = []domain.Node{node}
+	_, err = p.Choose()
+	if !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "0 MiB available") {
+		t.Errorf("underflow clamp: err = %v", err)
+	}
+
+	// Fractional MiB available (e.g. 447.6 MiB < 192+256=448) truncates rather than rounding up to "448 < ...".
+	node.Metrics.MemUsed = node.Metrics.MemTotal - (447<<20 + 600<<10)
+	p.Nodes = []domain.Node{node}
+	_, err = p.Choose()
+	if !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "447 MiB available < 192 MiB needed") {
+		t.Errorf("floor truncation: err = %v", err)
+	}
+
+	// Stale Metrics (older than DownAfter) are ignored by the MemAvailable guard.
+	node.Metrics.Time = now.Add(-time.Minute)
+	p.Nodes = []domain.Node{node}
+	if got := place(t, p); got != "a" {
+		t.Errorf("stale metrics should be ignored: got %q", got)
+	}
+
+	// EngineBudget enforces engine overhead even when CacheMB is 0 and Overheads is nil.
+	pZeroCache := domain.Placement{
+		Nodes:        []domain.Node{{Name: "a", LastSeen: now, MemoryMB: 512}}, // budget = 384
+		Candidates:   []string{"a"},
+		EngineBudget: true,
+		Engine:       domain.MySQL, // 0 + 448 > 384
+		Now:          now,
+		DownAfter:    30 * time.Second,
+	}
+	if _, err := pZeroCache.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "448 MiB needed (mysql)") {
+		t.Errorf("EngineBudget with CacheMB=0: err = %v", err)
+	}
+
+	// MemoryMB == 0 ignores Metrics as well.
+	pNoMem := p
+	pNoMem.Nodes = []domain.Node{{Name: "a", LastSeen: now, MemoryMB: 0, Metrics: node.Metrics}}
+	pNoMem.Nodes[0].Metrics.Time = now
+	if got := place(t, pNoMem); got != "a" {
+		t.Errorf("MemoryMB=0 should ignore Metrics: got %q", got)
+	}
+}
+
+func TestPlacement_CheckNodeとCheckExtraとWant拒否理由(t *testing.T) {
+	n := domain.Node{Name: "a", LastSeen: now, MemoryMB: 1024} // budget = 768
+	p := domain.Placement{
+		Nodes:      []domain.Node{n},
+		Branches:   repeatBranch("a", domain.MySQL, domain.BranchReady, 1),
+		Candidates: []string{"b"},
+		CacheMB:    128,
+		Engine:     domain.MySQL,
+		Want:       "a",
+		Now:        now,
+		DownAfter:  30 * time.Second,
+	}
+	// CheckNode: 1*576 + 576 > 768
+	if err := p.CheckNode("a"); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "mysql: 1×576 MiB") {
+		t.Errorf("CheckNode(a) = %v", err)
+	}
+	if err := p.CheckNode("missing"); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "unknown") {
+		t.Errorf("CheckNode(missing) = %v", err)
+	}
+	// CheckExtra: 576 + 384 = 960 > 768
+	if err := p.CheckExtra("a", 384, "3 temporary merge instances"); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "384 MiB needed (3 temporary merge instances)") {
+		t.Errorf("CheckExtra(a) = %v", err)
+	}
+	if err := p.CheckExtra("a", 128, "small"); err != nil {
+		t.Errorf("CheckExtra(small) = %v", err)
+	}
+	if err := p.CheckExtra("missing", 384, "missing"); err != nil {
+		t.Errorf("CheckExtra(missing) = %v", err)
+	}
+	// Want lacks snapshot
+	if _, err := p.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "a: lacks snapshot") {
+		t.Errorf("Want lacks snapshot: err = %v", err)
+	}
+	// Want unknown node
+	p.Want = "ghost"
+	if _, err := p.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "ghost: unknown node") {
+		t.Errorf("Want unknown: err = %v", err)
+	}
+	// Candidate down + unknown candidate
+	p.Want = ""
+	down := n
+	down.LastSeen = now.Add(-time.Hour)
+	p.Nodes = []domain.Node{down}
+	p.Candidates = []string{"a", "ghost"}
+	if _, err := p.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "a: down; ghost: unknown node") {
+		t.Errorf("mixed reasons: err = %v", err)
+	}
+}

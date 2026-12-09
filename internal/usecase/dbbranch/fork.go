@@ -113,14 +113,12 @@ func (s *Service) planFork(ctx context.Context, req ForkBranchRequest) (forkPlan
 	if err != nil {
 		return forkPlan{}, err
 	}
-	branches, err := s.Store.ListBranches(ctx)
+	branches, err := s.placementBranches(ctx)
 	if err != nil {
 		return forkPlan{}, err
 	}
-	p := domain.Placement{
-		Nodes: nodes, Branches: branches, Candidates: []string{targetNode}, Want: targetNode,
-		BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter,
-	}
+	p := s.newPlacement(parent.Runtime.Engine)
+	p.Nodes, p.Branches, p.Candidates, p.Want = nodes, branches, []string{targetNode}, targetNode
 	if _, err := p.Choose(); err != nil {
 		return forkPlan{}, err
 	}

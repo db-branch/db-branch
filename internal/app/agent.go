@@ -457,6 +457,16 @@ func RunAgent(ctx context.Context, cfg config.Config, opts AgentOptions) error {
 	history.Add(sampler.Sample())
 	go every(runCtx, 10*time.Second, func() { history.Add(sampler.Sample()) })
 	srv.Metrics = history.List
+	if cl == nil {
+		if svc, err := a.Branches(); err == nil {
+			svc.HostMetrics = func() *domain.Metrics {
+				if h := history.List(); len(h) > 0 {
+					return &h[len(h)-1]
+				}
+				return nil
+			}
+		}
+	}
 	if pool != "" { // a node with its own ZFS pool (shared storage reports none)
 		srv.Storage = func(ctx context.Context) (domain.StorageReport, error) {
 			z := zfs.New(execx.Runner{})

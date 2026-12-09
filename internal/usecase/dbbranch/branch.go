@@ -41,13 +41,14 @@ func (s *Service) PlaceBranch(ctx context.Context, req CreateBranchRequest) (str
 	if err != nil {
 		return "", err
 	}
-	p := domain.Placement{Want: req.Node, Engine: base.Runtime.Engine, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
+	p := s.newPlacement(base.Runtime.Engine)
+	p.Want = req.Node
 	if p.Nodes, err = s.nodes(ctx); err != nil {
 		return "", err
 	}
 	p.Candidates = s.holders(base, snap.Name, p.Nodes)
 	p.Distro = s.originDistro(base, snap, p.Nodes)
-	if p.Branches, err = s.Store.ListBranches(ctx); err != nil {
+	if p.Branches, err = s.placementBranches(ctx); err != nil {
 		return "", err
 	}
 	node, err := p.Choose()
@@ -71,6 +72,9 @@ func (s *Service) nodes(ctx context.Context) ([]domain.Node, error) {
 		n := domain.Node{Name: s.Node, LastSeen: s.Clock(), System: domain.NodeSystem{Distro: s.Distro}}
 		if s.HostMemory != nil {
 			n.MemoryMB, n.ArcMaxMB = s.HostMemory()
+		}
+		if s.HostMetrics != nil {
+			n.Metrics = s.HostMetrics()
 		}
 		for eng := range s.Servers {
 			if !domain.IsBuiltinEngine(eng) {

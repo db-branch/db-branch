@@ -32,6 +32,10 @@ type EngineSpec struct {
 	CollationBound bool
 	// RunAsUser is the OS user the engine runs as; empty: the default one.
 	RunAsUser string
+	// MemoryOverheadMB is the estimated non-cache memory (in MiB) one
+	// running branch server uses beyond branch.memory_mb. Zero means use
+	// DefaultServerOverheadMB.
+	MemoryOverheadMB int
 	// ZFSProps are recommended ZFS properties for datasets holding the engine's data.
 	ZFSProps map[string]string
 	// Protocols are the TCP ports an instance needs; when set, exactly one is primary.
@@ -57,6 +61,30 @@ func (s EngineSpec) Clone() EngineSpec {
 	}
 	s.Protocols = append([]ProtocolPort(nil), s.Protocols...)
 	return s
+}
+
+const (
+	// DefaultServerOverheadMB is the fallback non-cache memory overhead in MiB
+	// for an engine that does not declare one.
+	DefaultServerOverheadMB = 256
+	// DefaultMySQLOverheadMB is MySQL's non-buffer-pool RSS overhead under
+	// typical load (4 threads, measured 425-443 MiB beyond innodb_buffer_pool_size).
+	DefaultMySQLOverheadMB = 448
+	// DefaultMariaDBOverheadMB matches MySQL's multi-threaded InnoDB overhead.
+	DefaultMariaDBOverheadMB = 448
+	// DefaultPostgresOverheadMB is PostgreSQL's non-shared-buffers PSS overhead
+	// under load (measured 35-40 MiB beyond shared_buffers, plus work_mem headroom).
+	DefaultPostgresOverheadMB = 64
+	maxMemoryOverheadMB       = 1 << 20
+)
+
+// EngineOverheadMB returns the placement overhead in MiB for engine e: the
+// value declared on its EngineSpec when > 0, else DefaultServerOverheadMB.
+func EngineOverheadMB(e Engine) int {
+	if spec, ok := DefaultRuntimes.Spec(e); ok && spec.MemoryOverheadMB > 0 {
+		return spec.MemoryOverheadMB
+	}
+	return DefaultServerOverheadMB
 }
 
 var enginePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
@@ -88,6 +116,9 @@ func (s EngineSpec) validate() (*regexp.Regexp, error) {
 	}
 	if s.RunAsUser == "root" {
 		return nil, bad("must not run as root")
+	}
+	if s.MemoryOverheadMB < 0 || s.MemoryOverheadMB > maxMemoryOverheadMB {
+		return nil, bad("memory_overhead_mb %d out of range [0, %d]", s.MemoryOverheadMB, maxMemoryOverheadMB)
 	}
 	for k, v := range s.ZFSProps {
 		if !allowedZFSProps[k] {

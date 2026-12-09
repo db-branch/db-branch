@@ -112,6 +112,7 @@ const DETAIL_IN_JA = new Set([
   "seat_limit",
   "conflict",
   "invalid_request",
+  "no_capacity",
   "runtime_incompatible",
   "runtime_unavailable",
   "signature_invalid",

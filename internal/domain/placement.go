@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +19,17 @@ type Placement struct {
 	Nodes      []Node
 	Branches   []Branch
 	Candidates []string
-	// BranchMB is what one branch server is expected to use.
+	// EngineBudget enables per-engine memory accounting (CacheMB + engine
+	// overhead) even when CacheMB is 0 and Overheads is empty.
+	EngineBudget bool
+	// CacheMB is each branch's engine cache (branch.memory_mb). When set (or
+	// when Overheads/EngineBudget is set), each running branch is estimated as
+	// CacheMB plus its engine's overhead rather than a flat BranchMB.
+	CacheMB int
+	// Overheads overrides EngineOverheadMB per engine (from cluster settings).
+	Overheads map[Engine]int
+	// BranchMB is the legacy flat estimate used when CacheMB and Overheads are
+	// unset (kept for existing tests and callers).
 	BranchMB  int
 	Now       time.Time
 	DownAfter time.Duration
@@ -86,14 +97,146 @@ func ErrDistroMismatch(node, have, want string) error {
 // left to the OS and the ZFS ARC.
 const MemoryShare = 0.75
 
-func (p Placement) fits(n Node, count int) bool {
+// MinAvailReserveMB is the minimum host MemAvailable (in MiB) kept free for
+// the OS and bursts after placing a new branch when Metrics are reported.
+const MinAvailReserveMB = 256
+
+// EngineUsage summarizes estimated memory used by running branches of one engine on a node.
+type EngineUsage struct {
+	Engine      Engine
+	Count       int
+	PerBranchMB int
+	TotalMB     int
+}
+
+// NodeMemoryUsage summarizes estimated branch memory and reported available memory on a node.
+type NodeMemoryUsage struct {
+	TotalMB    int
+	BudgetMB   float64
+	ByEngine   []EngineUsage
+	HasMetrics bool
+	AvailMB    float64
+}
+
+func (p Placement) branchCost(e Engine) int {
+	if p.EngineBudget || p.CacheMB > 0 || len(p.Overheads) > 0 {
+		if oh, ok := p.Overheads[e]; ok {
+			return max(p.CacheMB, 0) + max(oh, 0)
+		}
+		return max(p.CacheMB, 0) + EngineOverheadMB(e)
+	}
+	return max(p.BranchMB, 0)
+}
+
+func availableMB(m *Metrics) float64 {
+	if m == nil || m.MemTotal == 0 {
+		return 0
+	}
+	if m.MemUsed >= m.MemTotal {
+		return 0
+	}
+	return float64(m.MemTotal-m.MemUsed) / (1 << 20)
+}
+
+// NodeUsage computes the per-engine estimated memory usage of running branches on n.
+func (p Placement) NodeUsage(n Node) NodeMemoryUsage {
+	counts := map[Engine]int{}
+	for _, b := range p.Branches {
+		if b.Status != BranchPaused && b.Node == n.Name {
+			counts[b.Runtime.Engine]++
+		}
+	}
+	engines := make([]Engine, 0, len(counts))
+	for e := range counts {
+		engines = append(engines, e)
+	}
+	sort.Slice(engines, func(i, j int) bool { return engines[i] < engines[j] })
+	byEngine := make([]EngineUsage, 0, len(engines))
+	total := 0
+	for _, e := range engines {
+		per := p.branchCost(e)
+		sub := counts[e] * per
+		total += sub
+		byEngine = append(byEngine, EngineUsage{
+			Engine:      e,
+			Count:       counts[e],
+			PerBranchMB: per,
+			TotalMB:     sub,
+		})
+	}
+	u := NodeMemoryUsage{
+		TotalMB:  total,
+		BudgetMB: n.BranchBudgetMB(),
+		ByEngine: byEngine,
+	}
+	if n.Metrics != nil && n.Metrics.MemTotal > 0 {
+		stale := !n.Metrics.Time.IsZero() && p.DownAfter > 0 && !p.Now.IsZero() && p.Now.Sub(n.Metrics.Time) > p.DownAfter
+		if !stale {
+			u.HasMetrics = true
+			u.AvailMB = availableMB(n.Metrics)
+		}
+	}
+	return u
+}
+
+func engineLabel(e Engine) string {
+	if e == "" {
+		return "other"
+	}
+	return string(e)
+}
+
+func formatEngineBreakdown(byEngine []EngineUsage) string {
+	if len(byEngine) == 0 {
+		return ""
+	}
+	parts := make([]string, len(byEngine))
+	for i, u := range byEngine {
+		parts[i] = fmt.Sprintf("%s: %d×%d MiB", engineLabel(u.Engine), u.Count, u.PerBranchMB)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (p Placement) memoryRejectReason(n Node, neededLabel string, neededMB int) string {
+	if n.MemoryMB == 0 || neededMB <= 0 {
+		return ""
+	}
+	u := p.NodeUsage(n)
+	budgetMB := int(math.Floor(u.BudgetMB))
+	breakdown := formatEngineBreakdown(u.ByEngine)
+	usedPart := fmt.Sprintf("%d MiB used", u.TotalMB)
+	if breakdown != "" {
+		usedPart += " (" + breakdown + ")"
+	}
+	if u.TotalMB+neededMB > budgetMB {
+		return fmt.Sprintf("%s: %s + %d MiB needed (%s) > %d MiB budget", n.Name, usedPart, neededMB, neededLabel, budgetMB)
+	}
+	if u.HasMetrics {
+		availMB := int(math.Floor(u.AvailMB))
+		if availMB < neededMB+MinAvailReserveMB {
+			estDetail := fmt.Sprintf("%d MiB used", u.TotalMB)
+			if breakdown != "" {
+				estDetail += " [" + breakdown + "]"
+			}
+			return fmt.Sprintf("%s: %d MiB available < %d MiB needed (%s) + %d MiB reserve (estimate: %s / %d MiB budget)",
+				n.Name, availMB, neededMB, neededLabel, MinAvailReserveMB, estDetail, budgetMB)
+		}
+	}
+	return ""
+}
+
+func (p Placement) nodeRejectReason(n Node, hasSnapshot bool) string {
+	if !hasSnapshot {
+		return fmt.Sprintf("%s: lacks snapshot", n.Name)
+	}
 	if n.Down(p.Now, p.DownAfter) {
-		return false
+		return fmt.Sprintf("%s: down", n.Name)
 	}
-	if n.MemoryMB == 0 || p.BranchMB <= 0 {
-		return true
-	}
-	return float64((count+1)*p.BranchMB) <= n.BranchBudgetMB()
+	return p.memoryRejectReason(n, engineLabel(p.Engine), p.branchCost(p.Engine))
+}
+
+func (p Placement) fits(n Node) bool {
+	return p.nodeRejectReason(n, true) == ""
 }
 
 // BranchBudgetMB is the memory branch servers may use on the node: its
@@ -120,15 +263,39 @@ func (p Placement) running() map[string]int {
 	return count
 }
 
+// CheckNode checks whether the named node is up and has memory left for one
+// more running branch of p.Engine, returning ErrNoCapacity with a breakdown if not.
+func (p Placement) CheckNode(name string) error {
+	for _, n := range p.Nodes {
+		if n.Name == name {
+			if reason := p.nodeRejectReason(n, true); reason != "" {
+				return fmt.Errorf("%w: %s", ErrNoCapacity, reason)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: node %s is unknown", ErrNoCapacity, name)
+}
+
+// CheckExtra checks whether the named node has memory budget and available
+// memory for extraMB (used by multi-instance operations like branch merge).
+// Unknown nodes or nodes without MemoryMB reported are permitted.
+func (p Placement) CheckExtra(name string, extraMB int, label string) error {
+	for _, n := range p.Nodes {
+		if n.Name == name {
+			if reason := p.memoryRejectReason(n, label, extraMB); reason != "" {
+				return fmt.Errorf("%w: %s", ErrNoCapacity, reason)
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // NodeFits reports whether the named node is up and has memory left for one
 // more running branch (a paused branch resuming on it, for example).
 func (p Placement) NodeFits(name string) bool {
-	for _, n := range p.Nodes {
-		if n.Name == name {
-			return p.fits(n, p.running()[name])
-		}
-	}
-	return false
+	return p.CheckNode(name) == nil
 }
 
 // Choose returns the chosen node's name.
@@ -138,9 +305,11 @@ func (p Placement) Choose() (string, error) {
 	for _, n := range p.Nodes {
 		nodes[n.Name] = n
 	}
+	cands := map[string]bool{}
 	var ok []string
 	for _, c := range p.Candidates {
-		if n, found := nodes[c]; found && p.fits(n, count[c]) && (p.Want == "" || p.Want == c) {
+		cands[c] = true
+		if n, found := nodes[c]; found && p.fits(n) && (p.Want == "" || p.Want == c) {
 			ok = append(ok, c)
 		}
 	}
@@ -179,10 +348,28 @@ func (p Placement) Choose() (string, error) {
 		ok = have
 	}
 	if len(ok) == 0 {
+		holders := strings.Join(p.Candidates, ", ")
 		if p.Want != "" {
-			return "", fmt.Errorf("%w: node %s is down, full or lacks the snapshot (holders: %s)", ErrNoCapacity, p.Want, strings.Join(p.Candidates, ", "))
+			var reason string
+			if n, found := nodes[p.Want]; found {
+				reason = p.nodeRejectReason(n, cands[p.Want])
+			} else {
+				reason = p.Want + ": unknown node"
+			}
+			return "", fmt.Errorf("%w: node %s is down, full or lacks the snapshot (holders: %s): %s", ErrNoCapacity, p.Want, holders, reason)
 		}
-		return "", fmt.Errorf("%w: every node holding the snapshot (%s) is down or full", ErrNoCapacity, strings.Join(p.Candidates, ", "))
+		var reasons []string
+		for _, c := range p.Candidates {
+			if n, found := nodes[c]; found {
+				reasons = append(reasons, p.nodeRejectReason(n, true))
+			} else {
+				reasons = append(reasons, c+": unknown node")
+			}
+		}
+		if len(reasons) == 0 {
+			return "", fmt.Errorf("%w: every node holding the snapshot (%s) is down or full", ErrNoCapacity, holders)
+		}
+		return "", fmt.Errorf("%w: every node holding the snapshot (%s) is down or full: %s", ErrNoCapacity, holders, strings.Join(reasons, "; "))
 	}
 	sort.Slice(ok, func(i, j int) bool {
 		if count[ok[i]] != count[ok[j]] {
