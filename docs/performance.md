@@ -123,22 +123,25 @@ Sysbench データのランダム文字列では `compression=lz4` の圧縮比�
 
 ## 7. ノードサイジングの目安（既定のバッファ 128 MB）
 
-配置スケジューラ（`internal/domain/placement.go`）は、ノードのメモリ予算 `min(RAM * 0.75, RAM - ARC_max)` と、稼働中のブランチの見積もりの合計を比べます。1 本あたりの見積もりは `branch.memory_mb`（既定 128 MB）にエンジンごとの固定分を足したもので、既定は次のとおりです（Settings で変更可。詳細は [resource-limits.md](resource-limits.md)）。
+配置スケジューラ（`internal/domain/placement.go`）は、ノードのメモリ予算 `min(RAM * 0.75, RAM - ARC_max)` と、稼働中のブランチの見積もりの合計を比べます。1 本あたりの見積もりは `branch.memory_mb`（既定 128 MB）にエンジン・構成ごとの固定分を足したもので、既定（`branch.mysql_profile=light`、`branch.mysql_performance_schema=false`）は次のとおりです（Settings で変更可。詳細は [resource-limits.md](resource-limits.md)）。
 
 | エンジン | 固定分 | 1 本あたりの見積もり | 根拠（負荷時の実測） |
 |---|---|---|---|
-| MySQL / MariaDB | 448 MB | **576 MB** | RSS 556〜571 MB |
+| MySQL (`light`, 既定) | 160 MB | **288 MB** | RSS 256〜269 MB（8.0 / 8.4 / 9.6、PSS 236〜246 MB） |
+| MariaDB (`light`, 既定) | 96 MB | **224 MB** | RSS 205〜211 MB（10.11 / 11.4、PSS 191〜197 MB） |
 | PostgreSQL | 64 MB | **192 MB** | PSS 158〜168 MB（9 プロセスの共有メモリを二重に数える RSS ではなく PSS） |
+
+`sys` スキーマでの調査などで `performance_schema` が必要な場合は `branch.mysql_performance_schema=true` を設定します（固定分が自動で加算され、MySQL は +160 MB で合計 448 MB になります）。従来のエンジン既定設定（`innodb_log_buffer_size=64M`、`table_open_cache=4000` 等を含む）に戻す場合は `branch.mysql_profile=standard` と `branch.mysql_performance_schema=true` を設定してください（固定分 448 MB、合計 576 MB）。
 
 あわせて、ノードが報告する `MemAvailable` から見積もりと 256 MB の余裕を引けないときも配置を断ります。
 
-| ノード RAM | 推奨 ARC 上限 (`zfs.arc_max`) | 予算 | MySQL の上限 | PostgreSQL の上限 | 想定用途 |
+| ノード RAM | 推奨 ARC 上限 (`zfs.arc_max`) | 予算 | MySQL 上限 (`light` 既定 / `standard`) | PostgreSQL の上限 | 想定用途 |
 |---|---|---|---|---|---|
-| **4 GB** | 50% (2 GB) | 2 GB | 3 本 | 10 本 | 小規模評価・単一ユーザー検証 |
-| **8 GB** | 50% (4 GB) | 4 GB | 7 本 | 21 本 | 小チーム向け開発ノード |
-| **12 GB** | 50% (6 GB) | 6 GB | 10 本 | 約 30 本（検証クラスタで 31 本を確認） | CI / AI エージェントサンドボックス標準構成 |
-| **16 GB+** | 50% (8 GB) | 8 GB | 14 本 | 42 本 | 複数サービス統合・大規模データ（10–20 GB 級）共有 |
+| **4 GB** | 50% (2 GB) | 2 GB | **7 本** / 3 本 | 10 本 | 小規模評価・単一ユーザー検証 |
+| **8 GB** | 50% (4 GB) | 4 GB | **14 本** / 7 本 | 21 本 | 小チーム向け開発ノード |
+| **12 GB** | 50% (6 GB) | 6 GB | **21 本**（実機 `5,980 MiB` 予算で 20 本） / 10 本 | 約 30 本（検証クラスタで 31 本を確認） | CI / AI エージェントサンドボックス標準構成 |
+| **16 GB+** | 50% (8 GB) | 8 GB | **28 本** / 14 本 | 42 本 | 複数サービス統合・大規模データ（10–20 GB 級）共有 |
 
-MySQL と PostgreSQL を混在させた場合は、エンジンごとの見積もりを合算します。
+MySQL・MariaDB・PostgreSQL を混在させた場合は、エンジンごとの見積もりを合算します。
 
-- 使わないブランチを `db-branch branch pause` で停止しておくとプロセスのメモリ（MySQL で約 410〜570 MB）が解放され、ストレージ差分だけを保持したまま稼働密度を高められます。
+- 使わないブランチを `db-branch branch pause` で停止しておくとプロセスのメモリ（MySQL `light` で約 130〜260 MB）が解放され、ストレージ差分だけを保持したまま稼働密度を高められます。

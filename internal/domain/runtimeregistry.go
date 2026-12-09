@@ -67,16 +67,86 @@ const (
 	// DefaultServerOverheadMB is the fallback non-cache memory overhead in MiB
 	// for an engine that does not declare one.
 	DefaultServerOverheadMB = 256
-	// DefaultMySQLOverheadMB is MySQL's non-buffer-pool RSS overhead under
-	// typical load (4 threads, measured 425-443 MiB beyond innodb_buffer_pool_size).
-	DefaultMySQLOverheadMB = 448
-	// DefaultMariaDBOverheadMB matches MySQL's multi-threaded InnoDB overhead.
-	DefaultMariaDBOverheadMB = 448
+	// DefaultMySQLOverheadMB is MySQL's non-buffer-pool RSS overhead under the
+	// default "light" profile with performance_schema=OFF (measured 128-141 MiB
+	// single-branch and 162 MiB/branch under 4-branch 20 GB RW load).
+	DefaultMySQLOverheadMB = 160
+	// DefaultMariaDBOverheadMB is MariaDB's non-buffer-pool RSS overhead under
+	// the default "light" profile with performance_schema=OFF (measured 77-83 MiB).
+	DefaultMariaDBOverheadMB = 96
+	// DefaultMySQLPerfSchemaOverheadMB is the additional non-buffer-pool memory
+	// used when performance_schema=ON under the "light" profile on MySQL
+	// (measured +141-150 MiB, total overhead 269-291 MiB).
+	DefaultMySQLPerfSchemaOverheadMB = 160
+	// DefaultMariaDBPerfSchemaOverheadMB is the additional non-buffer-pool memory
+	// used when performance_schema=ON under the "light" profile on MariaDB
+	// (measured +104-105 MiB, total overhead 182-187 MiB).
+	DefaultMariaDBPerfSchemaOverheadMB = 112
+	// DefaultMySQLStandardOverheadMB is MySQL's non-buffer-pool RSS overhead under
+	// the "standard" profile with performance_schema=ON (4 threads, measured 425-443 MiB beyond innodb_buffer_pool_size).
+	DefaultMySQLStandardOverheadMB = 448
+	// DefaultMySQLStandardNoPSOverheadMB is MySQL's non-buffer-pool RSS overhead
+	// under "standard" when performance_schema=OFF (measured 175 MiB on 8.4).
+	DefaultMySQLStandardNoPSOverheadMB = 192
+	// DefaultMariaDBStandardOverheadMB matches MySQL's "standard" profile overhead with performance_schema=ON.
+	DefaultMariaDBStandardOverheadMB = 448
+	// DefaultMariaDBStandardNoPSOverheadMB is MariaDB's non-buffer-pool overhead
+	// under "standard" when performance_schema=OFF (measured 111 MiB on 11.4).
+	DefaultMariaDBStandardNoPSOverheadMB = 128
 	// DefaultPostgresOverheadMB is PostgreSQL's non-shared-buffers PSS overhead
 	// under load (measured 35-40 MiB beyond shared_buffers, plus work_mem headroom).
 	DefaultPostgresOverheadMB = 64
 	maxMemoryOverheadMB       = 1 << 20
 )
+
+// MySQL / MariaDB server configuration profiles (setting branch.mysql_profile).
+const (
+	MySQLProfileLight    = "light"
+	MySQLProfileStandard = "standard"
+	DefaultMySQLProfile  = MySQLProfileLight
+)
+
+// ValidateMySQLProfile reports whether v is a supported branch.mysql_profile value.
+func ValidateMySQLProfile(v string) error {
+	switch v {
+	case MySQLProfileLight, MySQLProfileStandard:
+		return nil
+	default:
+		return fmt.Errorf("must be %q or %q", MySQLProfileLight, MySQLProfileStandard)
+	}
+}
+
+// DefaultMySQLOverheadForProfile returns the default non-cache overhead in MiB
+// for engine e under profile ("light" or "standard"; empty defaults to "light")
+// and whether performance_schema is enabled.
+func DefaultMySQLOverheadForProfile(e Engine, profile string, perfSchema bool) int {
+	switch e {
+	case MySQL:
+		if profile == MySQLProfileStandard {
+			if perfSchema {
+				return DefaultMySQLStandardOverheadMB
+			}
+			return DefaultMySQLStandardNoPSOverheadMB
+		}
+		if perfSchema {
+			return DefaultMySQLOverheadMB + DefaultMySQLPerfSchemaOverheadMB
+		}
+		return DefaultMySQLOverheadMB
+	case MariaDB:
+		if profile == MySQLProfileStandard {
+			if perfSchema {
+				return DefaultMariaDBStandardOverheadMB
+			}
+			return DefaultMariaDBStandardNoPSOverheadMB
+		}
+		if perfSchema {
+			return DefaultMariaDBOverheadMB + DefaultMariaDBPerfSchemaOverheadMB
+		}
+		return DefaultMariaDBOverheadMB
+	default:
+		return EngineOverheadMB(e)
+	}
+}
 
 // EngineOverheadMB returns the placement overhead in MiB for engine e: the
 // value declared on its EngineSpec when > 0, else DefaultServerOverheadMB.

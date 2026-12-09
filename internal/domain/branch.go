@@ -461,6 +461,11 @@ type Server struct {
 	Port    int
 	// MemoryMB sizes the engine's own cache (InnoDB buffer pool / shared_buffers).
 	MemoryMB int
+	// MySQLProfile selects the mysqld/mariadbd configuration profile ("light" or
+	// "standard"; empty defaults to "light"). Ignored by other engines.
+	MySQLProfile string
+	// PerformanceSchema enables MySQL / MariaDB performance_schema (ignored elsewhere).
+	PerformanceSchema bool
 	// Extra are further lines for the server's configuration file, from a
 	// module (ext.ServerOptioner). MySQL: the [mysqld] section of my.cnf.
 	// PostgreSQL ignores them for now.

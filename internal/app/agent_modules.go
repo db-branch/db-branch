@@ -51,10 +51,14 @@ func coreSettings(cfg config.Config) []ext.Setting {
 	return []ext.Setting{
 		{Key: "branch.memory_mb", Label: "Branch memory (MB)", Type: "int", Default: strconv.Itoa(cfg.Branch.MemoryMB),
 			Help: "InnoDB buffer pool / shared_buffers of each branch server. Branches started from now on use it."},
-		{Key: "branch.mysql_overhead_mb", Label: "MySQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMySQLOverheadMB),
-			Help: "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
-		{Key: "branch.mariadb_overhead_mb", Label: "MariaDB overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMariaDBOverheadMB),
-			Help: "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
+		{Key: "branch.mysql_profile", Label: "MySQL profile", Type: "string", Default: domain.DefaultMySQLProfile,
+			Help: "Memory profile for MySQL and MariaDB servers started from now on: light (16 MB log buffer, smaller table/thread caches; default) or standard (engine defaults)."},
+		{Key: "branch.mysql_performance_schema", Label: "MySQL performance_schema", Type: "bool", Default: "false",
+			Help: "Turns MySQL and MariaDB performance_schema on or off for branches started from now on (overrides branch.mysql_profile). Turning it on adds about 200 MB per branch; use it for sys schema diagnostics."},
+		{Key: "branch.mysql_overhead_mb", Label: "MySQL overhead (MB)", Type: "int", Default: "",
+			Help: "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile."},
+		{Key: "branch.mariadb_overhead_mb", Label: "MariaDB overhead (MB)", Type: "int", Default: "",
+			Help: "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile."},
 		{Key: "branch.postgres_overhead_mb", Label: "PostgreSQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultPostgresOverheadMB),
 			Help: "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches."},
 		{Key: "branch.max_checkpoints", Label: "Checkpoints per branch", Type: "int", Default: strconv.Itoa(domain.DefaultMaxCheckpoints),
@@ -165,6 +169,7 @@ func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.S
 		Modules: func() map[string][]ext.Setting { return moduleSettings },
 		Checks: map[string]func(string) error{
 			"zfs.arc_max":                 arc.ctl.Check,
+			"branch.mysql_profile":        domain.ValidateMySQLProfile,
 			"branch.mysql_overhead_mb":    settings.NonNegativeInt,
 			"branch.mariadb_overhead_mb":  settings.NonNegativeInt,
 			"branch.postgres_overhead_mb": settings.NonNegativeInt,
@@ -260,7 +265,14 @@ func (a *settingsApplier) applyCoreSettings(v map[string]string) {
 	if mem > 0 && lo > 0 && hi >= lo {
 		a.svc.SetLimits(mem, dbbranch.PortRange{Min: lo, Max: hi})
 	}
-	a.applyEngineOverheads(v)
+	profile := v["branch.mysql_profile"]
+	if domain.ValidateMySQLProfile(profile) != nil {
+		profile = domain.DefaultMySQLProfile
+	}
+	perfSchema, _ := strconv.ParseBool(v["branch.mysql_performance_schema"])
+	a.svc.SetMySQLProfile(profile)
+	a.svc.SetMySQLPerformanceSchema(perfSchema)
+	a.applyEngineOverheads(v, profile, perfSchema)
 	a.reserveBranchPorts(lo, hi, v["ports.min"]+"-"+v["ports.max"])
 	a.applyCoreAtomics(v)
 	a.applyBackupDir(v["backup.dir"])
@@ -269,15 +281,21 @@ func (a *settingsApplier) applyCoreSettings(v map[string]string) {
 	a.arc.sync(v["zfs.arc_max"], a.log)
 }
 
-func (a *settingsApplier) applyEngineOverheads(v map[string]string) {
+func (a *settingsApplier) applyEngineOverheads(v map[string]string, profile string, perfSchema bool) {
 	overheads := map[domain.Engine]int{}
 	for eng, key := range map[domain.Engine]string{
 		domain.MySQL:    "branch.mysql_overhead_mb",
 		domain.MariaDB:  "branch.mariadb_overhead_mb",
 		domain.Postgres: "branch.postgres_overhead_mb",
 	} {
-		if n, err := strconv.Atoi(v[key]); err == nil && n >= 0 {
-			overheads[eng] = n
+		if raw := v[key]; raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+				overheads[eng] = n
+			}
+			continue
+		}
+		if eng == domain.MySQL || eng == domain.MariaDB {
+			overheads[eng] = domain.DefaultMySQLOverheadForProfile(eng, profile, perfSchema)
 		}
 	}
 	a.svc.SetOverheads(overheads)

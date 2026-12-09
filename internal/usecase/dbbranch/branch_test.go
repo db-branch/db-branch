@@ -459,3 +459,61 @@ func TestCreateBranch_initSQL失敗時およびRecoverのProvisioning時に起�
 		t.Errorf("ResumeBranch left server running after PutBranch failure: %q", epPut.j.entries)
 	}
 }
+
+func TestMySQLProfile_作成と起動とフォークと復元とアップグレードに引き継ぐ(t *testing.T) {
+	z := newUEnv(t)
+	last := z.server.started[len(z.server.started)-1]
+	if last.MySQLProfile != domain.MySQLProfileLight || last.PerformanceSchema {
+		t.Fatalf("default CreateBranch = (%q, PS=%v), want (%q, false)", last.MySQLProfile, last.PerformanceSchema, domain.MySQLProfileLight)
+	}
+
+	// Switch to standard and performance_schema=true -> Pause/Resume uses both.
+	z.svc.SetMySQLProfile(domain.MySQLProfileStandard)
+	z.svc.SetMySQLPerformanceSchema(true)
+	if _, err := z.svc.PauseBranch(ctx, name("x"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := z.svc.ResumeBranch(ctx, name("x"), nil); err != nil {
+		t.Fatal(err)
+	}
+	last = z.server.started[len(z.server.started)-1]
+	if last.MySQLProfile != domain.MySQLProfileStandard || !last.PerformanceSchema {
+		t.Fatalf("ResumeBranch = (%q, PS=%v), want (%q, true)", last.MySQLProfile, last.PerformanceSchema, domain.MySQLProfileStandard)
+	}
+
+	if _, err := z.svc.CreateCheckpoint(ctx, name("x"), "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	// Switch back to light with PS=true -> RestoreCheckpoint uses (light, true),
+	// then PS=false -> ForkBranch uses (light, false).
+	z.svc.SetMySQLProfile(domain.MySQLProfileLight)
+	if _, err := z.svc.RestoreCheckpoint(ctx, name("x"), "cp1", nil); err != nil {
+		t.Fatal(err)
+	}
+	last = z.server.started[len(z.server.started)-1]
+	if last.MySQLProfile != domain.MySQLProfileLight || !last.PerformanceSchema {
+		t.Fatalf("RestoreCheckpoint = (%q, PS=%v), want (%q, true)", last.MySQLProfile, last.PerformanceSchema, domain.MySQLProfileLight)
+	}
+	z.svc.SetMySQLPerformanceSchema(false)
+	if _, err := z.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("child")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	last = z.server.started[len(z.server.started)-1]
+	if last.MySQLProfile != domain.MySQLProfileLight || last.PerformanceSchema {
+		t.Fatalf("ForkBranch = (%q, PS=%v), want (%q, false)", last.MySQLProfile, last.PerformanceSchema, domain.MySQLProfileLight)
+	}
+
+	// Switch to standard and PS=true for UpgradeBranch -> StartUpgraded receives both.
+	z.svc.SetMySQLProfile(domain.MySQLProfileStandard)
+	z.svc.SetMySQLPerformanceSchema(true)
+	if _, err := z.svc.UpgradeBranch(ctx, dbbranch.UpgradeRequest{Name: name("x"), To: mysql84}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(z.server.upgraded) == 0 {
+		t.Fatal("UpgradeBranch did not record StartUpgraded")
+	}
+	up := z.server.upgraded[len(z.server.upgraded)-1]
+	if up.MySQLProfile != domain.MySQLProfileStandard || !up.PerformanceSchema {
+		t.Fatalf("UpgradeBranch = (%q, PS=%v), want (%q, true)", up.MySQLProfile, up.PerformanceSchema, domain.MySQLProfileStandard)
+	}
+}

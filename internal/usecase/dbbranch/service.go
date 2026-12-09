@@ -149,9 +149,11 @@ type Service struct {
 	refreshMu sync.Mutex
 	running   map[domain.Name]bool
 
-	// limits guards MemoryMB, Ports and overheadsMap, which settings change at runtime.
-	limits       sync.RWMutex
-	overheadsMap map[domain.Engine]int
+	// limits guards MemoryMB, Ports, overheadsMap, mysqlProfileName and mysqlPerfSchemaOn, which settings change at runtime.
+	limits            sync.RWMutex
+	overheadsMap      map[domain.Engine]int
+	mysqlProfileName  string
+	mysqlPerfSchemaOn bool
 	// replicating keeps one Replicate at a time.
 	replicating sync.Mutex
 	// mu serializes check-and-reserve steps (names, ports, status changes).
@@ -184,6 +186,41 @@ func (s *Service) portRange() PortRange {
 	s.limits.RLock()
 	defer s.limits.RUnlock()
 	return s.Ports
+}
+
+// SetMySQLProfile sets the mysqld/mariadbd configuration profile ("light" or
+// "standard"; empty resets to the default "light"). New and restarted servers
+// use it.
+func (s *Service) SetMySQLProfile(profile string) {
+	s.limits.Lock()
+	defer s.limits.Unlock()
+	if profile == "" {
+		profile = domain.DefaultMySQLProfile
+	}
+	s.mysqlProfileName = profile
+}
+
+func (s *Service) mysqlProfile() string {
+	s.limits.RLock()
+	defer s.limits.RUnlock()
+	if s.mysqlProfileName == "" {
+		return domain.DefaultMySQLProfile
+	}
+	return s.mysqlProfileName
+}
+
+// SetMySQLPerformanceSchema enables or disables performance_schema for MySQL
+// and MariaDB servers started from now on.
+func (s *Service) SetMySQLPerformanceSchema(on bool) {
+	s.limits.Lock()
+	defer s.limits.Unlock()
+	s.mysqlPerfSchemaOn = on
+}
+
+func (s *Service) mysqlPerfSchema() bool {
+	s.limits.RLock()
+	defer s.limits.RUnlock()
+	return s.mysqlPerfSchemaOn
 }
 
 // SetOverheads overrides the per-engine memory overhead (in MiB) used for
@@ -267,7 +304,10 @@ func (s *Service) spec(ctx context.Context, id, dataset string, rt domain.Runtim
 	if err != nil {
 		return domain.Server{}, err
 	}
-	return domain.Server{ID: id, Runtime: rt, DataDir: info.Mountpoint, Port: port, MemoryMB: s.memory()}, nil
+	return domain.Server{
+		ID: id, Runtime: rt, DataDir: info.Mountpoint, Port: port,
+		MemoryMB: s.memory(), MySQLProfile: s.mysqlProfile(), PerformanceSchema: s.mysqlPerfSchema(),
+	}, nil
 }
 
 // branchSpec is spec for a branch's own server, with the extra configuration

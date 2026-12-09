@@ -247,6 +247,95 @@ func TestInitialize_設定ファイルを書いてデータディレクトリを
 	}
 }
 
+func TestConfig_MySQLプロファイルlightとstandardを切り替える(t *testing.T) {
+	lightOpts := []string{
+		"performance_schema=OFF",
+		"innodb_log_buffer_size=16M",
+		"key_buffer_size=1M",
+		"table_open_cache=400",
+		"table_definition_cache=400",
+		"thread_cache_size=8",
+	}
+
+	t.Run("既定(空)とlightは省メモリ設定を出力しバッファプールはMemoryMBに従う", func(t *testing.T) {
+		for _, prof := range []string{"", domain.MySQLProfileLight} {
+			f := newFixture(t)
+			f.spec.MySQLProfile = prof
+			f.spec.MemoryMB = 256
+			if err := f.srv.PrepareClone(ctx, f.spec); err != nil {
+				t.Fatal(err)
+			}
+			cnf := read(t, filepath.Join(f.state, f.spec.ID, "my.cnf"))
+			if !strings.Contains(cnf, "innodb_buffer_pool_size=256M\n") {
+				t.Errorf("profile=%q: expected innodb_buffer_pool_size=256M:\n%s", prof, cnf)
+			}
+			for _, want := range lightOpts {
+				if !strings.Contains(cnf, want+"\n") {
+					t.Errorf("profile=%q: my.cnf lacks %q:\n%s", prof, want, cnf)
+				}
+			}
+			for _, forbid := range []string{"aria_pagecache_buffer_size=", "innodb_buffer_pool_chunk_size="} {
+				if strings.Contains(cnf, forbid) {
+					t.Errorf("profile=%q: my.cnf must not contain %q for MySQL with 256M:\n%s", prof, forbid, cnf)
+				}
+			}
+		}
+	})
+
+	t.Run("lightでMemoryMBが128未満かつ5.7以上ならchunk_sizeも合わせる", func(t *testing.T) {
+		for _, ver := range []string{"5.6.51", "5.7.44", "8.4.13"} {
+			f := newFixture(t)
+			f.spec.Runtime.Version = ver
+			f.spec.MemoryMB = 64
+			f.spec.MySQLProfile = domain.MySQLProfileLight
+			if err := f.srv.PrepareClone(ctx, f.spec); err != nil {
+				t.Fatal(err)
+			}
+			cnf := read(t, filepath.Join(f.state, f.spec.ID, "my.cnf"))
+			hasChunk := strings.Contains(cnf, "innodb_buffer_pool_chunk_size=64M\n")
+			wantChunk := ver != "5.6.51"
+			if hasChunk != wantChunk {
+				t.Errorf("ver=%s: has innodb_buffer_pool_chunk_size=64M = %v, want %v\n%s", ver, hasChunk, wantChunk, cnf)
+			}
+		}
+	})
+
+	t.Run("standardは従来どおり省メモリ設定を付けない", func(t *testing.T) {
+		f := newFixture(t)
+		f.spec.MySQLProfile = domain.MySQLProfileStandard
+		if err := f.srv.PrepareClone(ctx, f.spec); err != nil {
+			t.Fatal(err)
+		}
+		cnf := read(t, filepath.Join(f.state, f.spec.ID, "my.cnf"))
+		if !strings.Contains(cnf, "innodb_buffer_pool_size=128M\n") {
+			t.Errorf("standard missing innodb_buffer_pool_size=128M:\n%s", cnf)
+		}
+		if !strings.Contains(cnf, "performance_schema=OFF\n") {
+			t.Errorf("standard with PerformanceSchema=false must disable performance_schema:\n%s", cnf)
+		}
+		for _, forbid := range lightOpts[1:] {
+			if strings.Contains(cnf, forbid) {
+				t.Errorf("standard my.cnf must not contain %q:\n%s", forbid, cnf)
+			}
+		}
+	})
+
+	t.Run("PerformanceSchemaはlightとstandardの両方でprofileより優先する", func(t *testing.T) {
+		for _, prof := range []string{domain.MySQLProfileLight, domain.MySQLProfileStandard} {
+			f := newFixture(t)
+			f.spec.MySQLProfile = prof
+			f.spec.PerformanceSchema = true
+			if err := f.srv.PrepareClone(ctx, f.spec); err != nil {
+				t.Fatal(err)
+			}
+			cnf := read(t, filepath.Join(f.state, f.spec.ID, "my.cnf"))
+			if !strings.Contains(cnf, "performance_schema=ON\n") || strings.Contains(cnf, "performance_schema=OFF") {
+				t.Errorf("profile=%q PerformanceSchema=true: unexpected my.cnf:\n%s", prof, cnf)
+			}
+		}
+	})
+}
+
 func TestPrepareClone_サーバーUUIDとPIDファイルを消す(t *testing.T) {
 	f := newFixture(t)
 	for _, name := range []string{"auto.cnf", "host.pid", "ibdata1"} {

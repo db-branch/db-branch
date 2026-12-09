@@ -92,6 +92,30 @@ func TestMariaDB_初期化と設定と権限とExecAsとクローンリセット
 			t.Errorf("my.cnf must not contain %q for MariaDB:\n%s", forbid, cnf)
 		}
 	}
+	for _, want := range []string{
+		"performance_schema=OFF",
+		"innodb_log_buffer_size=16M",
+		"key_buffer_size=1M",
+		"table_open_cache=400",
+		"table_definition_cache=400",
+		"thread_cache_size=8",
+		"aria_pagecache_buffer_size=8M",
+	} {
+		if !strings.Contains(cnf, want+"\n") {
+			t.Errorf("MariaDB light my.cnf lacks %q:\n%s", want, cnf)
+		}
+	}
+
+	// PerformanceSchema=true turns performance_schema=ON for MariaDB too.
+	fPS := mariaFixture(t, "11.4.14")
+	fPS.spec.PerformanceSchema = true
+	if err := fPS.srv.PrepareClone(ctx, fPS.spec); err != nil {
+		t.Fatal(err)
+	}
+	cnfPS := read(t, filepath.Join(fPS.state, fPS.spec.ID, "my.cnf"))
+	if !strings.Contains(cnfPS, "performance_schema=ON\n") || strings.Contains(cnfPS, "performance_schema=OFF") {
+		t.Errorf("MariaDB PerformanceSchema=true unexpected my.cnf:\n%s", cnfPS)
+	}
 
 	// env runs mariadbd.
 	env := read(t, filepath.Join(f.state, f.spec.ID, "env"))
