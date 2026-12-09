@@ -107,6 +107,39 @@ var allowedZFSProps = map[string]bool{
 
 var zfsPropValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
 
+func (s EngineSpec) validateZFSProps(bad func(string, ...any) error) error {
+	for k, v := range s.ZFSProps {
+		if !allowedZFSProps[k] {
+			return bad("ZFS property %q is not allowed", k)
+		}
+		if !zfsPropValuePattern.MatchString(v) {
+			return bad("ZFS property %q has invalid value %q", k, v)
+		}
+	}
+	return nil
+}
+
+func (s EngineSpec) validateProtocols(bad func(string, ...any) error) error {
+	if len(s.Protocols) == 0 {
+		return nil
+	}
+	primaries := 0
+	seen := map[string]bool{}
+	for _, p := range s.Protocols {
+		if p.Name == "" || seen[p.Name] {
+			return bad("protocol names must be set and unique")
+		}
+		seen[p.Name] = true
+		if p.Primary {
+			primaries++
+		}
+	}
+	if primaries != 1 {
+		return bad("exactly one protocol must be primary, got %d", primaries)
+	}
+	return nil
+}
+
 func (s EngineSpec) validate() (*regexp.Regexp, error) {
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("%w: engine %q: %s", ErrInvalidEngineSpec, s.Engine, fmt.Sprintf(format, a...))
@@ -120,29 +153,11 @@ func (s EngineSpec) validate() (*regexp.Regexp, error) {
 	if s.MemoryOverheadMB < 0 || s.MemoryOverheadMB > maxMemoryOverheadMB {
 		return nil, bad("memory_overhead_mb %d out of range [0, %d]", s.MemoryOverheadMB, maxMemoryOverheadMB)
 	}
-	for k, v := range s.ZFSProps {
-		if !allowedZFSProps[k] {
-			return nil, bad("ZFS property %q is not allowed", k)
-		}
-		if !zfsPropValuePattern.MatchString(v) {
-			return nil, bad("ZFS property %q has invalid value %q", k, v)
-		}
+	if err := s.validateZFSProps(bad); err != nil {
+		return nil, err
 	}
-	if len(s.Protocols) > 0 {
-		primaries := 0
-		seen := map[string]bool{}
-		for _, p := range s.Protocols {
-			if p.Name == "" || seen[p.Name] {
-				return nil, bad("protocol names must be set and unique")
-			}
-			seen[p.Name] = true
-			if p.Primary {
-				primaries++
-			}
-		}
-		if primaries != 1 {
-			return nil, bad("exactly one protocol must be primary, got %d", primaries)
-		}
+	if err := s.validateProtocols(bad); err != nil {
+		return nil, err
 	}
 	re := versionPattern
 	if s.VersionPattern != "" {

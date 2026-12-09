@@ -35,6 +35,31 @@ type Options struct {
 
 const launcherMark = "# db-branch: launcher for a binary without an RPATH"
 
+type maxReq struct {
+	parts  []int
+	ver    string
+	binary string
+	lib    string
+}
+
+type dirChecker struct {
+	ref            domain.RuntimeRef
+	runtimeDir     string
+	realRoot       string
+	host           Host
+	opts           Options
+	wantMachine    elf.Machine
+	extraDirs      []string
+	symCtx         *extSymChecker
+	hostParts      map[string][]int
+	seenFiles      map[string]bool
+	maxExceeded    map[string]maxReq
+	nonNumSeen     map[string]domain.CompatIssue
+	missingSeen    map[string]domain.CompatIssue
+	missingSymSeen map[string]domain.CompatIssue
+	archIssues     []domain.CompatIssue
+}
+
 // CheckDir inspects ELF executables and shared objects under runtimeDir for
 // compatibility with host. It returns *domain.RuntimeIncompatibleError when
 // any required GLIBC/GLIBCXX/CXXABI version or DT_NEEDED library is missing.
@@ -44,20 +69,6 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 		return fmt.Errorf("resolve runtime dir %s: %w", runtimeDir, err)
 	}
 	wantMachine := hostMachine(host.Arch)
-	extraDirs := resolveExtraDirs(runtimeDir, realRoot, opts.ExtraLibDirs)
-
-	type maxReq struct {
-		parts  []int
-		ver    string
-		binary string
-		lib    string
-	}
-	maxExceeded := map[string]maxReq{}
-	nonNumSeen := map[string]domain.CompatIssue{}
-	missingSeen := map[string]domain.CompatIssue{}
-	missingSymSeen := map[string]domain.CompatIssue{}
-	var archIssues []domain.CompatIssue
-
 	var symCtx *extSymChecker
 	if opts.ServerBinary != "" {
 		var serr error
@@ -66,168 +77,26 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 			return fmt.Errorf("inspect %s server binary %s: %w", ref, opts.ServerBinary, serr)
 		}
 	}
-
-	hostParts := map[string][]int{}
-	for _, fam := range []string{"GLIBC", "GLIBCXX", "CXXABI"} {
-		if hv := host.MaxVersions[fam]; hv != "" {
-			if p, ok := parseVersionNumbers(hv); ok {
-				hostParts[fam] = p
-			}
-		}
+	c := &dirChecker{
+		ref:            ref,
+		runtimeDir:     runtimeDir,
+		realRoot:       realRoot,
+		host:           host,
+		opts:           opts,
+		wantMachine:    wantMachine,
+		extraDirs:      resolveExtraDirs(runtimeDir, realRoot, opts.ExtraLibDirs),
+		symCtx:         symCtx,
+		hostParts:      parseHostVersionParts(host),
+		seenFiles:      map[string]bool{},
+		maxExceeded:    map[string]maxReq{},
+		nonNumSeen:     map[string]domain.CompatIssue{},
+		missingSeen:    map[string]domain.CompatIssue{},
+		missingSymSeen: map[string]domain.CompatIssue{},
 	}
-
-	seenFiles := map[string]bool{}
-	walkErr := filepath.WalkDir(realRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if name == "debug" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		isSkipped := func(base string) bool {
-			return strings.HasSuffix(base, "-debug") || slices.Contains(opts.SkipNames, base)
-		}
-		if isSkipped(name) {
-			return nil
-		}
-		realPath, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return nil
-		}
-		if isSkipped(filepath.Base(realPath)) {
-			return nil
-		}
-		relToRoot, err := filepath.Rel(realRoot, realPath)
-		if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
-			// Skip symlinks pointing outside the runtime (e.g. FixLibaio links into /usr/lib).
-			return nil
-		}
-		if seenFiles[realPath] {
-			return nil
-		}
-		seenFiles[realPath] = true
-
-		f, err := elf.Open(realPath)
-		if err != nil {
-			return nil // non-ELF file (launcher script, SQL, archive, etc.)
-		}
-		defer f.Close()
-
-		if f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN {
-			return nil
-		}
-		relDisplay := filepath.ToSlash(relToRoot)
-
-		if wantMachine != 0 && f.Machine != wantMachine {
-			archIssues = append(archIssues, domain.CompatIssue{
-				Kind:     domain.CompatWrongArch,
-				Binary:   relDisplay,
-				Required: f.Machine.String(),
-				Host:     host.Arch,
-			})
-			return nil
-		}
-
-		if f.SectionByType(elf.SHT_DYNSYM) != nil && f.SectionByType(elf.SHT_GNU_VERSYM) != nil {
-			if needs, err := f.DynamicVersionNeeds(); err == nil {
-				for _, need := range needs {
-					for _, dep := range need.Needs {
-						fam, ver, parts, isNum := parseSymbolVersion(dep.Dep)
-						if fam == "" {
-							continue
-						}
-						if isNum {
-							hp, haveHost := hostParts[fam]
-							if !haveHost || compareVersionParts(parts, hp) > 0 {
-								cur, ok := maxExceeded[fam]
-								if !ok || compareVersionParts(parts, cur.parts) > 0 {
-									maxExceeded[fam] = maxReq{parts: parts, ver: ver, binary: relDisplay, lib: need.Name}
-								}
-							}
-							continue
-						}
-						if len(host.DefinedVers) > 0 && !host.DefinedVers[dep.Dep] {
-							if _, ok := nonNumSeen[dep.Dep]; !ok {
-								nonNumSeen[dep.Dep] = domain.CompatIssue{
-									Kind:     familyKind(fam),
-									Binary:   relDisplay,
-									Library:  need.Name,
-									Required: dep.Dep,
-									Host:     host.MaxVersions[fam],
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		needed, err := f.ImportedLibraries()
-		if err != nil {
-			return nil
-		}
-		searchDirs := objectSearchDirs(f, path, realPath, runtimeDir, extraDirs)
-		allNeededFound := true
-		for _, lib := range needed {
-			if _, already := missingSeen[lib]; already {
-				allNeededFound = false
-				continue
-			}
-			if !resolveLibrary(lib, searchDirs, host, wantMachine) {
-				allNeededFound = false
-				missingSeen[lib] = domain.CompatIssue{
-					Kind:    domain.CompatMissingLib,
-					Binary:  relDisplay,
-					Library: lib,
-					Hint:    missingLibraryHint(lib),
-				}
-			}
-		}
-		if symCtx != nil && allNeededFound && f.Type == elf.ET_DYN {
-			for _, symName := range symCtx.missingSymbols(f, needed, searchDirs) {
-				if _, ok := missingSymSeen[symName]; !ok {
-					missingSymSeen[symName] = domain.CompatIssue{
-						Kind:     domain.CompatMissingSymbol,
-						Binary:   relDisplay,
-						Library:  filepath.Base(opts.ServerBinary),
-						Required: symName,
-						Hint:     fmt.Sprintf("This extension build links a symbol not present in %s; upgrade to a newer minor release.", ref),
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if walkErr != nil {
+	if walkErr := filepath.WalkDir(realRoot, c.walkEntry); walkErr != nil {
 		return fmt.Errorf("inspect %s: %w", ref, walkErr)
 	}
-
-	var issues []domain.CompatIssue
-	issues = append(issues, archIssues...)
-	for _, fam := range []string{"GLIBC", "GLIBCXX", "CXXABI"} {
-		if req, ok := maxExceeded[fam]; ok {
-			issues = append(issues, domain.CompatIssue{
-				Kind:     familyKind(fam),
-				Binary:   req.binary,
-				Library:  req.lib,
-				Required: req.ver,
-				Host:     host.MaxVersions[fam],
-			})
-		}
-	}
-	for _, k := range sortedKeys(nonNumSeen) {
-		issues = append(issues, nonNumSeen[k])
-	}
-	for _, k := range sortedKeys(missingSeen) {
-		issues = append(issues, missingSeen[k])
-	}
-	for _, k := range sortedKeys(missingSymSeen) {
-		issues = append(issues, missingSymSeen[k])
-	}
+	issues := c.collectIssues()
 	if len(issues) > 0 {
 		return &domain.RuntimeIncompatibleError{
 			Runtime:    ref,
@@ -238,6 +107,192 @@ func CheckDir(ref domain.RuntimeRef, runtimeDir string, host Host, opts Options)
 		}
 	}
 	return nil
+}
+
+func parseHostVersionParts(host Host) map[string][]int {
+	hostParts := map[string][]int{}
+	for _, fam := range []string{"GLIBC", "GLIBCXX", "CXXABI"} {
+		if hv := host.MaxVersions[fam]; hv != "" {
+			if p, ok := parseVersionNumbers(hv); ok {
+				hostParts[fam] = p
+			}
+		}
+	}
+	return hostParts
+}
+
+func (c *dirChecker) isSkippedName(base string) bool {
+	return strings.HasSuffix(base, "-debug") || slices.Contains(c.opts.SkipNames, base)
+}
+
+func (c *dirChecker) walkEntry(path string, d os.DirEntry, err error) error {
+	if err != nil {
+		return err
+	}
+	if d.IsDir() {
+		if d.Name() == "debug" {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+	if c.isSkippedName(d.Name()) {
+		return nil
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil || c.isSkippedName(filepath.Base(realPath)) {
+		return nil
+	}
+	relToRoot, err := filepath.Rel(c.realRoot, realPath)
+	if err != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
+		// Skip symlinks pointing outside the runtime (e.g. FixLibaio links into /usr/lib).
+		return nil
+	}
+	if c.seenFiles[realPath] {
+		return nil
+	}
+	c.seenFiles[realPath] = true
+	c.inspectELFFile(path, realPath, filepath.ToSlash(relToRoot))
+	return nil
+}
+
+func (c *dirChecker) inspectELFFile(path, realPath, relDisplay string) {
+	f, err := elf.Open(realPath)
+	if err != nil {
+		return // non-ELF file (launcher script, SQL, archive, etc.)
+	}
+	defer f.Close()
+
+	if f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN {
+		return
+	}
+	if c.wantMachine != 0 && f.Machine != c.wantMachine {
+		c.archIssues = append(c.archIssues, domain.CompatIssue{
+			Kind:     domain.CompatWrongArch,
+			Binary:   relDisplay,
+			Required: f.Machine.String(),
+			Host:     c.host.Arch,
+		})
+		return
+	}
+	c.checkVersionNeeds(f, relDisplay)
+
+	needed, err := f.ImportedLibraries()
+	if err != nil {
+		return
+	}
+	searchDirs := objectSearchDirs(f, path, realPath, c.runtimeDir, c.extraDirs)
+	allNeededFound := c.checkNeededLibraries(needed, searchDirs, relDisplay)
+	if c.symCtx != nil && allNeededFound && f.Type == elf.ET_DYN {
+		c.checkMissingSymbols(f, needed, searchDirs, relDisplay)
+	}
+}
+
+func (c *dirChecker) checkVersionNeeds(f *elf.File, relDisplay string) {
+	if f.SectionByType(elf.SHT_DYNSYM) == nil || f.SectionByType(elf.SHT_GNU_VERSYM) == nil {
+		return
+	}
+	needs, err := f.DynamicVersionNeeds()
+	if err != nil {
+		return
+	}
+	for _, need := range needs {
+		c.recordVersionNeed(need, relDisplay)
+	}
+}
+
+func (c *dirChecker) recordVersionNeed(need elf.DynamicVersionNeed, relDisplay string) {
+	for _, dep := range need.Needs {
+		fam, ver, parts, isNum := parseSymbolVersion(dep.Dep)
+		if fam == "" {
+			continue
+		}
+		if isNum {
+			c.recordNumericVersion(fam, ver, parts, relDisplay, need.Name)
+			continue
+		}
+		if len(c.host.DefinedVers) > 0 && !c.host.DefinedVers[dep.Dep] {
+			if _, ok := c.nonNumSeen[dep.Dep]; !ok {
+				c.nonNumSeen[dep.Dep] = domain.CompatIssue{
+					Kind:     familyKind(fam),
+					Binary:   relDisplay,
+					Library:  need.Name,
+					Required: dep.Dep,
+					Host:     c.host.MaxVersions[fam],
+				}
+			}
+		}
+	}
+}
+
+func (c *dirChecker) recordNumericVersion(fam, ver string, parts []int, relDisplay, libName string) {
+	hp, haveHost := c.hostParts[fam]
+	if haveHost && compareVersionParts(parts, hp) <= 0 {
+		return
+	}
+	cur, ok := c.maxExceeded[fam]
+	if !ok || compareVersionParts(parts, cur.parts) > 0 {
+		c.maxExceeded[fam] = maxReq{parts: parts, ver: ver, binary: relDisplay, lib: libName}
+	}
+}
+
+func (c *dirChecker) checkNeededLibraries(needed, searchDirs []string, relDisplay string) bool {
+	allNeededFound := true
+	for _, lib := range needed {
+		if _, already := c.missingSeen[lib]; already {
+			allNeededFound = false
+			continue
+		}
+		if !resolveLibrary(lib, searchDirs, c.host, c.wantMachine) {
+			allNeededFound = false
+			c.missingSeen[lib] = domain.CompatIssue{
+				Kind:    domain.CompatMissingLib,
+				Binary:  relDisplay,
+				Library: lib,
+				Hint:    missingLibraryHint(lib),
+			}
+		}
+	}
+	return allNeededFound
+}
+
+func (c *dirChecker) checkMissingSymbols(f *elf.File, needed, searchDirs []string, relDisplay string) {
+	for _, symName := range c.symCtx.missingSymbols(f, needed, searchDirs) {
+		if _, ok := c.missingSymSeen[symName]; !ok {
+			c.missingSymSeen[symName] = domain.CompatIssue{
+				Kind:     domain.CompatMissingSymbol,
+				Binary:   relDisplay,
+				Library:  filepath.Base(c.opts.ServerBinary),
+				Required: symName,
+				Hint:     fmt.Sprintf("This extension build links a symbol not present in %s; upgrade to a newer minor release.", c.ref),
+			}
+		}
+	}
+}
+
+func (c *dirChecker) collectIssues() []domain.CompatIssue {
+	var issues []domain.CompatIssue
+	issues = append(issues, c.archIssues...)
+	for _, fam := range []string{"GLIBC", "GLIBCXX", "CXXABI"} {
+		if req, ok := c.maxExceeded[fam]; ok {
+			issues = append(issues, domain.CompatIssue{
+				Kind:     familyKind(fam),
+				Binary:   req.binary,
+				Library:  req.lib,
+				Required: req.ver,
+				Host:     c.host.MaxVersions[fam],
+			})
+		}
+	}
+	for _, k := range sortedKeys(c.nonNumSeen) {
+		issues = append(issues, c.nonNumSeen[k])
+	}
+	for _, k := range sortedKeys(c.missingSeen) {
+		issues = append(issues, c.missingSeen[k])
+	}
+	for _, k := range sortedKeys(c.missingSymSeen) {
+		issues = append(issues, c.missingSymSeen[k])
+	}
+	return issues
 }
 
 func sortedKeys[V any](m map[string]V) []string {

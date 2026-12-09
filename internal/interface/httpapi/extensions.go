@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
@@ -171,17 +170,30 @@ func (s *Server) installExtension(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) installExtensionEverywhere(w http.ResponseWriter, r *http.Request, ref domain.RuntimeRef, extName string, st ClusterStatus, re RuntimesExtensions) {
-	platforms := clusterPlatforms(st)
-	if len(platforms) == 0 {
-		platforms = []string{""}
+	extVersion, err := s.prepareExtensionClusterArtifacts(r.Context(), ref, extName, st, re)
+	if err != nil {
+		fail(w, err)
+		return
 	}
+	peers := onlinePeers(st, s.Node)
+	principal := principalOf(r)
+	extPathBase := "/v1/runtimes/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/extensions"
+	body, _ := json.Marshal(map[string]string{"extension": extName})
+
+	s.acceptedResult(w, r, "runtime.extension.install", operation.Target{Resource: "runtime_extension", Name: ref.String() + "/" + extName},
+		func(ctx context.Context, report func(string)) (any, error) {
+			return s.execExtensionInstallEverywhere(ctx, ref, extName, extVersion, extPathBase, body, peers, principal, re, report)
+		})
+}
+
+func (s *Server) prepareExtensionClusterArtifacts(ctx context.Context, ref domain.RuntimeRef, extName string, st ClusterStatus, re RuntimesExtensions) (string, error) {
+	platforms := clusterPlatformsOrDefault(st)
 	resolved := map[string][]domain.Artifact{}
 	var extVersion string
 	for _, p := range platforms {
-		arts, ver, err := re.ResolveExtension(r.Context(), ref, extName, p)
+		arts, ver, err := re.ResolveExtension(ctx, ref, extName, p)
 		if err != nil {
-			fail(w, err)
-			return
+			return "", err
 		}
 		if extVersion == "" && ver != "" {
 			extVersion = ver
@@ -191,119 +203,81 @@ func (s *Server) installExtensionEverywhere(w http.ResponseWriter, r *http.Reque
 			resolved[key] = arts
 		}
 	}
-	ces, hasClusterExt := s.Cluster.(ClusterExtensionStore)
-	if hasClusterExt {
+	if ces, ok := s.Cluster.(ClusterExtensionStore); ok {
 		for key, arts := range resolved {
-			if err := ces.PutRuntimeExtensionArtifacts(r.Context(), ref, extName, key, arts); err != nil {
-				_ = ces.DeleteRuntimeExtensionArtifacts(r.Context(), ref, extName)
-				fail(w, err)
-				return
+			if err := ces.PutRuntimeExtensionArtifacts(ctx, ref, extName, key, arts); err != nil {
+				_ = ces.DeleteRuntimeExtensionArtifacts(ctx, ref, extName)
+				return "", err
 			}
 		}
 	}
-	var peers []string
-	for _, n := range st.Nodes {
-		if n.Name != s.Node && !n.Down {
-			peers = append(peers, n.Name)
-		}
+	return extVersion, nil
+}
+
+func (s *Server) execExtensionInstallEverywhere(ctx context.Context, ref domain.RuntimeRef, extName, extVersion, extPathBase string, body []byte, peers []string, principal ext.Principal, re RuntimesExtensions, report func(string)) (any, error) {
+	report("downloading")
+	localInst, localErr := re.InstallExtension(ctx, ref, extName)
+	localInstalled := localErr == nil
+	if errors.Is(localErr, domain.ErrExtensionInstalled) {
+		localErr = nil
 	}
-	principal := principalOf(r)
-	extPathBase := "/v1/runtimes/" + url.PathEscape(string(ref.Engine)) + "/" + url.PathEscape(ref.Version) + "/extensions"
-	body, _ := json.Marshal(map[string]string{"extension": extName})
+	if localInstalled {
+		s.runtimesChanged()
+	}
 
-	s.acceptedResult(w, r, "runtime.extension.install", operation.Target{Resource: "runtime_extension", Name: ref.String() + "/" + extName},
-		func(ctx context.Context, report func(string)) (any, error) {
-			report("downloading")
-			localInst, localErr := re.InstallExtension(ctx, ref, extName)
-			localInstalled := localErr == nil
-			if errors.Is(localErr, domain.ErrExtensionInstalled) {
-				localErr = nil
-			}
-			if localInstalled {
-				s.runtimesChanged()
-			}
+	peerResults := runPeerInstalls(peers, func(name string) extPeerResult {
+		installed, peerRes, failure := s.installPeerOp(ctx, principal, name, extPathBase+"?node="+url.QueryEscape(name), body)
+		return extPeerResult{node: name, installed: installed, res: peerRes, failure: failure}
+	})
+	failures := collectNodeInstallFailures(ref, s.Node, localErr, peerResults)
+	if len(failures) == 0 {
+		return s.finishExtensionInstallEverywhere(ctx, ref, extName, extVersion, extPathBase, principal, re, localInst, localInstalled, peerResults)
+	}
+	s.rollbackExtensionInstall(ctx, ref, extName, extPathBase, principal, re, localInstalled, peerResults)
+	res, err := combineInstallFailures(ref, failures, localErr)
+	res.Extension = extName
+	return res, err
+}
 
-			peerResults := make([]extPeerResult, len(peers))
-			if len(peers) > 0 {
-				var wg sync.WaitGroup
-				for i, peer := range peers {
-					wg.Add(1)
-					go func(idx int, name string) {
-						defer wg.Done()
-						installed, peerRes, failure := s.installPeerOp(ctx, principal, name, extPathBase+"?node="+url.QueryEscape(name), body)
-						peerResults[idx] = extPeerResult{node: name, installed: installed, res: peerRes, failure: failure}
-					}(i, peer)
-				}
-				wg.Wait()
-			}
-
-			var failures []domain.NodeInstallFailure
-			if localErr != nil {
-				localRes := domain.NewRuntimeInstallResult(ref, s.Node, localErr)
-				if len(localRes.Nodes) > 0 {
-					failures = append(failures, localRes.Nodes...)
-				} else {
-					failures = append(failures, domain.NodeInstallFailure{
-						Node:       s.Node,
-						Code:       localRes.Code,
-						Error:      localErr.Error(),
-						Issues:     localRes.Issues,
-						Suggestion: localRes.Suggestion,
-					})
-				}
-			}
-			for _, pr := range peerResults {
-				if pr.failure != nil {
-					failures = append(failures, *pr.failure)
-				}
-			}
-
-			rollbackInstalled := func() {
-				if hasClusterExt {
-					_ = ces.DeleteRuntimeExtensionArtifacts(ctx, ref, extName)
-				}
-				if localInstalled {
-					_ = re.RemoveExtension(ctx, ref, extName)
-					s.runtimesChanged()
-				}
-				for _, pr := range peerResults {
-					if pr.installed {
-						s.removePeerPath(ctx, principal, pr.node, extPathBase+"/"+url.PathEscape(extName)+"?node="+url.QueryEscape(pr.node))
-					}
-				}
-			}
-
-			if len(failures) == 0 {
-				spec, _ := domain.LookupPGExtension(extName)
-				meta := domain.InstalledExtension{
-					Name:        extName,
-					Version:     firstNonEmpty(localInst.Version, extVersion),
-					SQLNames:    append([]string(nil), spec.SQLNames...),
-					PreloadLibs: append([]string(nil), spec.PreloadLibs...),
-				}
-				if hasClusterExt {
-					if err := ces.AddRuntimeExtension(ctx, ref, meta); err != nil {
-						rollbackInstalled()
-						res := domain.NewRuntimeInstallResult(ref, s.Node, err)
-						res.Extension = extName
-						return res, err
-					}
-				}
-				preloads, restart := collectClusterRestartNotices(s.Node, localInst, peerResults)
-				return domain.RuntimeInstallResult{
-					Runtime:         ref,
-					Extension:       extName,
-					Status:          "installed",
-					Preload:         preloads,
-					RestartRequired: restart,
-				}, nil
-			}
-
-			rollbackInstalled()
-			res, err := combineInstallFailures(ref, failures, localErr)
+func (s *Server) finishExtensionInstallEverywhere(ctx context.Context, ref domain.RuntimeRef, extName, extVersion, extPathBase string, principal ext.Principal, re RuntimesExtensions, localInst domain.InstalledExtension, localInstalled bool, peerResults []extPeerResult) (any, error) {
+	spec, _ := domain.LookupPGExtension(extName)
+	meta := domain.InstalledExtension{
+		Name:        extName,
+		Version:     firstNonEmpty(localInst.Version, extVersion),
+		SQLNames:    append([]string(nil), spec.SQLNames...),
+		PreloadLibs: append([]string(nil), spec.PreloadLibs...),
+	}
+	if ces, ok := s.Cluster.(ClusterExtensionStore); ok {
+		if err := ces.AddRuntimeExtension(ctx, ref, meta); err != nil {
+			s.rollbackExtensionInstall(ctx, ref, extName, extPathBase, principal, re, localInstalled, peerResults)
+			res := domain.NewRuntimeInstallResult(ref, s.Node, err)
 			res.Extension = extName
 			return res, err
-		})
+		}
+	}
+	preloads, restart := collectClusterRestartNotices(s.Node, localInst, peerResults)
+	return domain.RuntimeInstallResult{
+		Runtime:         ref,
+		Extension:       extName,
+		Status:          "installed",
+		Preload:         preloads,
+		RestartRequired: restart,
+	}, nil
+}
+
+func (s *Server) rollbackExtensionInstall(ctx context.Context, ref domain.RuntimeRef, extName, extPathBase string, principal ext.Principal, re RuntimesExtensions, localInstalled bool, peerResults []extPeerResult) {
+	if ces, ok := s.Cluster.(ClusterExtensionStore); ok {
+		_ = ces.DeleteRuntimeExtensionArtifacts(ctx, ref, extName)
+	}
+	if localInstalled {
+		_ = re.RemoveExtension(ctx, ref, extName)
+		s.runtimesChanged()
+	}
+	for _, pr := range peerResults {
+		if pr.installed {
+			s.removePeerPath(ctx, principal, pr.node, extPathBase+"/"+url.PathEscape(extName)+"?node="+url.QueryEscape(pr.node))
+		}
+	}
 }
 
 type extPeerResult struct {

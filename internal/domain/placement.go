@@ -298,6 +298,62 @@ func (p Placement) NodeFits(name string) bool {
 	return p.CheckNode(name) == nil
 }
 
+func filterPlacementNodes(ok []string, nodes map[string]Node, keep func(Node) bool) []string {
+	var out []string
+	for _, c := range ok {
+		if keep(nodes[c]) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (p Placement) noCapacityError(nodes map[string]Node, cands map[string]bool) error {
+	holders := strings.Join(p.Candidates, ", ")
+	if p.Want != "" {
+		reason := p.Want + ": unknown node"
+		if n, found := nodes[p.Want]; found {
+			reason = p.nodeRejectReason(n, cands[p.Want])
+		}
+		return fmt.Errorf("%w: node %s is down, full or lacks the snapshot (holders: %s): %s", ErrNoCapacity, p.Want, holders, reason)
+	}
+	var reasons []string
+	for _, c := range p.Candidates {
+		if n, found := nodes[c]; found {
+			reasons = append(reasons, p.nodeRejectReason(n, true))
+		} else {
+			reasons = append(reasons, c+": unknown node")
+		}
+	}
+	if len(reasons) == 0 {
+		return fmt.Errorf("%w: every node holding the snapshot (%s) is down or full", ErrNoCapacity, holders)
+	}
+	return fmt.Errorf("%w: every node holding the snapshot (%s) is down or full: %s", ErrNoCapacity, holders, strings.Join(reasons, "; "))
+}
+
+func (p Placement) filterCompatNodes(ok []string, nodes map[string]Node) ([]string, error) {
+	sound := filterPlacementNodes(ok, nodes, func(n Node) bool { return n.IDProblem == "" })
+	if len(sound) == 0 && len(ok) > 0 {
+		return nil, ErrNodeIDMismatch(ok[0], nodes[ok[0]].IDProblem)
+	}
+	ok = sound
+	if p.Distro != "" {
+		same := filterPlacementNodes(ok, nodes, func(n Node) bool { return SameDistro(p.Distro, n.System.Distro) })
+		if len(same) == 0 && len(ok) > 0 {
+			return nil, ErrDistroMismatch(ok[0], nodes[ok[0]].System.Distro, p.Distro)
+		}
+		ok = same
+	}
+	if p.Engine != "" && !IsBuiltinEngine(p.Engine) {
+		have := filterPlacementNodes(ok, nodes, func(n Node) bool { return n.HasRuntimeModule(p.Engine) })
+		if len(have) == 0 && len(ok) > 0 {
+			return nil, ErrEngineNotLoaded(ok[0], p.Engine)
+		}
+		ok = have
+	}
+	return ok, nil
+}
+
 // Choose returns the chosen node's name.
 func (p Placement) Choose() (string, error) {
 	count := p.running()
@@ -313,63 +369,12 @@ func (p Placement) Choose() (string, error) {
 			ok = append(ok, c)
 		}
 	}
-	var sound []string
-	for _, c := range ok {
-		if nodes[c].IDProblem == "" {
-			sound = append(sound, c)
-		}
-	}
-	if len(sound) == 0 && len(ok) > 0 {
-		return "", ErrNodeIDMismatch(ok[0], nodes[ok[0]].IDProblem)
-	}
-	ok = sound
-	if p.Distro != "" {
-		var same []string
-		for _, c := range ok {
-			if SameDistro(p.Distro, nodes[c].System.Distro) {
-				same = append(same, c)
-			}
-		}
-		if len(same) == 0 && len(ok) > 0 {
-			return "", ErrDistroMismatch(ok[0], nodes[ok[0]].System.Distro, p.Distro)
-		}
-		ok = same
-	}
-	if p.Engine != "" && !IsBuiltinEngine(p.Engine) {
-		var have []string
-		for _, c := range ok {
-			if nodes[c].HasRuntimeModule(p.Engine) {
-				have = append(have, c)
-			}
-		}
-		if len(have) == 0 && len(ok) > 0 {
-			return "", ErrEngineNotLoaded(ok[0], p.Engine)
-		}
-		ok = have
+	ok, err := p.filterCompatNodes(ok, nodes)
+	if err != nil {
+		return "", err
 	}
 	if len(ok) == 0 {
-		holders := strings.Join(p.Candidates, ", ")
-		if p.Want != "" {
-			var reason string
-			if n, found := nodes[p.Want]; found {
-				reason = p.nodeRejectReason(n, cands[p.Want])
-			} else {
-				reason = p.Want + ": unknown node"
-			}
-			return "", fmt.Errorf("%w: node %s is down, full or lacks the snapshot (holders: %s): %s", ErrNoCapacity, p.Want, holders, reason)
-		}
-		var reasons []string
-		for _, c := range p.Candidates {
-			if n, found := nodes[c]; found {
-				reasons = append(reasons, p.nodeRejectReason(n, true))
-			} else {
-				reasons = append(reasons, c+": unknown node")
-			}
-		}
-		if len(reasons) == 0 {
-			return "", fmt.Errorf("%w: every node holding the snapshot (%s) is down or full", ErrNoCapacity, holders)
-		}
-		return "", fmt.Errorf("%w: every node holding the snapshot (%s) is down or full: %s", ErrNoCapacity, holders, strings.Join(reasons, "; "))
+		return "", p.noCapacityError(nodes, cands)
 	}
 	sort.Slice(ok, func(i, j int) bool {
 		if count[ok[i]] != count[ok[j]] {
