@@ -43,6 +43,39 @@ jobs:
       - if: needs.changes.outputs.docs_only != 'true'
         run: go test -race ./...
 
+  lint:
+    needs: changes
+    if: success() && needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_REF" ]; then
+            make lint LINT_ARGS="--new-from-merge-base=origin/$PR_BASE_REF"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ]; then
+            case "$PUSH_BEFORE" in
+              *[!0]*)
+                if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                  make lint LINT_ARGS="--new-from-merge-base= --new-from-rev=$PUSH_BEFORE"
+                else
+                  make lint
+                fi
+                ;;
+              *) make lint ;;
+            esac
+          else
+            make lint
+          fi
+
   web:
     needs: changes
     if: success() && needs.changes.outputs.docs_only != 'true'

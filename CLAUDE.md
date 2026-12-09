@@ -51,6 +51,8 @@ cmd/db-branch/       エントリポイント
 
 ```
 make test    # テスト
+make vet     # 静的解析
+make lint    # 複雑度チェック（origin/main 以降に追加した関数等の gocognit <= 20）
 make cover   # カバレッジ（95% 未満で失敗）
 make build   # bin/db-branch
 make deb     # dist/*.deb

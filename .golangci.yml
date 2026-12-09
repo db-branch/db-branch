@@ -1,0 +1,26 @@
+version: "2"
+
+run:
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      min-complexity: 20
+  exclusions:
+    generated: lax
+    paths:
+      - ^pkg/ext/proto/
+
+issues:
+  # Inspect only lines added or modified since diverging from origin/main so
+  # pre-existing complex functions do not block unrelated changes.
+  # Note: gocognit reports on the func declaration line, so this catches newly
+  # added functions and modified signatures without failing on edits inside
+  # legacy functions (whole-files is intentionally omitted).
+  new-from-merge-base: origin/main
+  max-issues-per-linter: 0
+  max-same-issues: 0
