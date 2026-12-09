@@ -7,8 +7,11 @@ VERSION := $(shell git describe --tags --exact-match --match 'v*' 2>/dev/null | 
 endif
 LDFLAGS := -s -w -X main.version=$(VERSION)
 COVER_MIN := 95
+GOLANGCI_LINT_VERSION := v2.15.0
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+LINT_ARGS ?=
 
-.PHONY: all build client-build client-release-archives test cover vet integration deb deb-oss deb-proxysql apt-repo clean web web-test demo
+.PHONY: all build client-build client-release-archives test cover vet lint integration deb deb-oss deb-proxysql apt-repo clean web web-test demo
 
 all: vet cover build
 
@@ -52,6 +55,10 @@ test:
 
 vet:
 	go vet ./...
+
+lint:
+	$(GOLANGCI_LINT) config verify
+	$(GOLANGCI_LINT) run $(LINT_ARGS)
 
 # Fails if any package under internal/ is below $(COVER_MIN)% coverage.
 # internal/app is the composition root (like cmd/): `make integration` exercises it.

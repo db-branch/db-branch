@@ -426,6 +426,11 @@ func TestCIDocsOnly_ドキュメントとコードの判定が漏れない(t *te
 			wantDocs: false,
 		},
 		{
+			name:     "golangci-lint設定変更",
+			files:    []string{".golangci.yml"},
+			wantDocs: false,
+		},
+		{
 			name:     "ドキュメントとGoコードの混在",
 			files:    []string{"README.md", "docs/api.md", "internal/usecase/branch.go"},
 			wantDocs: false,
@@ -675,5 +680,180 @@ func TestCIDocsOnly_git差分でPRとpushと異常系を安全側に判定する
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLintConfig_gocognitしきい値と新規差分検査と除外設定が正しい(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".golangci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Version string `yaml:"version"`
+		Run     struct {
+			Tests *bool `yaml:"tests"`
+		} `yaml:"run"`
+		Linters struct {
+			Default  string   `yaml:"default"`
+			Enable   []string `yaml:"enable"`
+			Settings struct {
+				Gocognit struct {
+					MinComplexity int `yaml:"min-complexity"`
+				} `yaml:"gocognit"`
+			} `yaml:"settings"`
+			Exclusions struct {
+				Generated string   `yaml:"generated"`
+				Paths     []string `yaml:"paths"`
+			} `yaml:"exclusions"`
+		} `yaml:"linters"`
+		Issues struct {
+			NewFromMergeBase   string `yaml:"new-from-merge-base"`
+			MaxIssuesPerLinter *int   `yaml:"max-issues-per-linter"`
+			MaxSameIssues      *int   `yaml:"max-same-issues"`
+		} `yaml:"issues"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse .golangci.yml: %v", err)
+	}
+	if cfg.Version != "2" {
+		t.Errorf("version = %q, want \"2\"", cfg.Version)
+	}
+	if cfg.Run.Tests == nil || *cfg.Run.Tests {
+		t.Errorf("run.tests = %v, want false", cfg.Run.Tests)
+	}
+	if cfg.Linters.Default != "none" {
+		t.Errorf("linters.default = %q, want \"none\"", cfg.Linters.Default)
+	}
+	if !slices.Equal(cfg.Linters.Enable, []string{"gocognit"}) {
+		t.Errorf("linters.enable = %v, want [gocognit]", cfg.Linters.Enable)
+	}
+	if cfg.Linters.Settings.Gocognit.MinComplexity != 20 {
+		t.Errorf("gocognit.min-complexity = %d, want 20", cfg.Linters.Settings.Gocognit.MinComplexity)
+	}
+	if cfg.Linters.Exclusions.Generated != "lax" {
+		t.Errorf("linters.exclusions.generated = %q, want \"lax\"", cfg.Linters.Exclusions.Generated)
+	}
+	if !slices.Contains(cfg.Linters.Exclusions.Paths, "^pkg/ext/proto/") {
+		t.Errorf("linters.exclusions.paths = %v, must include ^pkg/ext/proto/", cfg.Linters.Exclusions.Paths)
+	}
+	if cfg.Issues.NewFromMergeBase != "origin/main" {
+		t.Errorf("issues.new-from-merge-base = %q, want \"origin/main\"", cfg.Issues.NewFromMergeBase)
+	}
+	if cfg.Issues.MaxIssuesPerLinter == nil || *cfg.Issues.MaxIssuesPerLinter != 0 {
+		t.Errorf("issues.max-issues-per-linter = %v, want 0", cfg.Issues.MaxIssuesPerLinter)
+	}
+	if cfg.Issues.MaxSameIssues == nil || *cfg.Issues.MaxSameIssues != 0 {
+		t.Errorf("issues.max-same-issues = %v, want 0", cfg.Issues.MaxSameIssues)
+	}
+}
+
+func TestMakefile_lintターゲットでv2のgolangciLintを固定版で実行する(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, "GOLANGCI_LINT_VERSION := v2.15.0") {
+		t.Errorf("Makefile must pin GOLANGCI_LINT_VERSION := v2.15.0")
+	}
+	var phonyTargets []string
+	var lintRecipe []string
+	inLint := false
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, ".PHONY:") {
+			phonyTargets = append(phonyTargets, strings.Fields(strings.TrimPrefix(line, ".PHONY:"))...)
+		}
+		if strings.HasPrefix(line, "lint:") {
+			inLint = true
+			continue
+		}
+		if inLint {
+			if strings.HasPrefix(line, "\t") {
+				lintRecipe = append(lintRecipe, strings.TrimSpace(line))
+				continue
+			}
+			if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			inLint = false
+		}
+	}
+	if !slices.Contains(phonyTargets, "lint") {
+		t.Errorf(".PHONY targets %v must include lint", phonyTargets)
+	}
+	if !strings.Contains(s, "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)") {
+		t.Errorf("Makefile must invoke golangci-lint v2 pinned to $(GOLANGCI_LINT_VERSION)")
+	}
+	joined := strings.Join(lintRecipe, "\n")
+	if !strings.Contains(joined, "$(GOLANGCI_LINT) config verify") || !strings.Contains(joined, "$(GOLANGCI_LINT) run") {
+		t.Errorf("Makefile lint recipe %v must run config verify and run", lintRecipe)
+	}
+}
+
+func TestCLAUDE_よく使うコマンドにmakeLintとしきい値を記載する(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "CLAUDE.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, "make lint") || !strings.Contains(s, "20") {
+		t.Errorf("CLAUDE.md must document make lint and complexity threshold 20")
+	}
+}
+
+func TestCI_lintジョブでdocsOnly時はスキップしGitHub公式ActionのみとmakeLintを使う(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Needs yaml.Node `yaml:"needs"`
+			If    string    `yaml:"if"`
+			Steps []struct {
+				Uses string            `yaml:"uses"`
+				With map[string]any    `yaml:"with"`
+				Env  map[string]string `yaml:"env"`
+				Run  string            `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+
+	lintJob, ok := wf.Jobs["lint"]
+	if !ok {
+		t.Fatal("ci.yml missing lint job")
+	}
+	if !slices.Contains(decodeNeeds(lintJob.Needs), "changes") {
+		t.Errorf("lint.needs = %v, must include changes", decodeNeeds(lintJob.Needs))
+	}
+	wantIf := "success() && needs.changes.outputs.docs_only != 'true'"
+	if strings.TrimSpace(lintJob.If) != wantIf {
+		t.Errorf("lint.if = %q, want %q", lintJob.If, wantIf)
+	}
+
+	var hasFullCheckout, hasSetupGo, hasMakeLint, hasPushFallback bool
+	for _, st := range lintJob.Steps {
+		if st.Uses != "" && !strings.HasPrefix(st.Uses, "actions/") {
+			t.Errorf("lint step uses non-GitHub action %q, blocked by repo actions policy", st.Uses)
+		}
+		if strings.HasPrefix(st.Uses, "actions/checkout@") && st.With["fetch-depth"] == 0 {
+			hasFullCheckout = true
+		}
+		if strings.HasPrefix(st.Uses, "actions/setup-go@") && st.With["go-version-file"] == "go.mod" {
+			hasSetupGo = true
+		}
+		if strings.Contains(st.Run, "make lint") {
+			hasMakeLint = true
+		}
+		if strings.Contains(st.Run, "git cat-file -e") {
+			hasPushFallback = true
+		}
+	}
+	if !hasFullCheckout || !hasSetupGo || !hasMakeLint || !hasPushFallback {
+		t.Errorf("lint job missing required steps: fullCheckout=%v setupGo=%v makeLint=%v pushFallback=%v",
+			hasFullCheckout, hasSetupGo, hasMakeLint, hasPushFallback)
 	}
 }
