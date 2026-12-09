@@ -186,8 +186,8 @@ func TestDeleteBranch_一時停止中のブランチも消せる(t *testing.T) {
 	}
 }
 
-// 1024MB * 3/4 = 768MB = 2 branches of 128+256MB.
-func (e *env) smallHost() { e.svc.HostMemory = func() (uint64, uint64) { return 1024, 0 } }
+// 1536MB * 3/4 = 1152MB = 2 branches of 128+448MB.
+func (e *env) smallHost() { e.svc.HostMemory = func() (uint64, uint64) { return 1536, 0 } }
 
 func TestCreateBranch_単一ノードでもホストのメモリ予算を超えるブランチは作れない(t *testing.T) {
 	e := newEnv(t)

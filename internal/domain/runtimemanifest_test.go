@@ -111,6 +111,8 @@ func TestParseManifest_不正なマニフェストを拒否する(t *testing.T) 
 		"未知のservice_type":        replace(`"service_type": "simple"`, `"service_type": "oneshot"`),
 		"未知のkill_signal":         replace(`"kill_signal": "SIGTERM"`, `"kill_signal": "SIGUSR3"`),
 		"負のtimeout":              replace(`"timeout_stop_sec": 300`, `"timeout_stop_sec": -1`),
+		"負のmemory_overhead_mb":   replace(`"collation_bound": false,`, `"collation_bound": false, "memory_overhead_mb": -1,`),
+		"大きすぎるmemory_overhead_mb": replace(`"collation_bound": false,`, `"collation_bound": false, "memory_overhead_mb": 1048577,`),
 		"未知のトップレベル項目":            replace(`"collation_bound": false,`, `"collation_bound": false, "exec_start_pre": "/bin/sh",`),
 		"binaryがサブディレクトリの中":      replace(`runtimes/clickhouse/db-branch-rt-clickhouse"`, `runtimes/clickhouse/bin/db-branch-rt-clickhouse"`),
 		"catalogがサブディレクトリの中":     replace(`runtimes/clickhouse/runtimes.json"`, `runtimes/clickhouse/sub/runtimes.json"`),
@@ -162,5 +164,30 @@ func TestParseManifestIn_別のルートの下のパスだけを受理する(t *
 		if _, err := domain.ParseManifestIn(root, in); !errors.Is(err, domain.ErrInvalidManifest) {
 			t.Errorf("root %q = %v, want ErrInvalidManifest", root, err)
 		}
+	}
+}
+
+func TestParseManifest_memory_overhead_mbは任意でEngineSpecへ引き継ぐ(t *testing.T) {
+	m, err := domain.ParseManifest(manifestJSON(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.MemoryOverheadMB != 0 || m.Spec().MemoryOverheadMB != 0 {
+		t.Errorf("omitted overhead = manifest %d spec %d, want 0", m.MemoryOverheadMB, m.Spec().MemoryOverheadMB)
+	}
+	m2, err := domain.ParseManifest(manifestJSON(func(s string) string {
+		return strings.Replace(s, `"collation_bound": false,`, `"collation_bound": false, "memory_overhead_mb": 512,`, 1)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.MemoryOverheadMB != 512 || m2.Spec().MemoryOverheadMB != 512 {
+		t.Errorf("declared overhead = manifest %d spec %d, want 512", m2.MemoryOverheadMB, m2.Spec().MemoryOverheadMB)
+	}
+	// CheckDescribe must accept an external module binary whose Describe() does not report MemoryOverheadMB.
+	desc := m2.Spec()
+	desc.MemoryOverheadMB = 0
+	if err := m2.CheckDescribe(desc); err != nil {
+		t.Errorf("CheckDescribe should allow omitted MemoryOverheadMB in Describe(): %v", err)
 	}
 }

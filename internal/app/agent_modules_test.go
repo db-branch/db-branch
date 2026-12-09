@@ -151,6 +151,88 @@ func TestWireModulesAndSettings_clusterJoinTokenTTLを検証し反映する(t *t
 	}
 }
 
+func TestWireModulesAndSettings_エンジン別メモリ固定分を検証しサービスへ反映する(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	svc := &dbbranch.Service{
+		Store: st, Node: "node1", Clock: time.Now,
+		HostMemory: func() (uint64, uint64) { return 1024, 0 }, // 768 MiB budget
+	}
+	pgName, _ := domain.ParseName("pg")
+	b1Name, _ := domain.ParseName("b1")
+	b2Name, _ := domain.ParseName("b2")
+	_ = st.PutBase(ctx, domain.Base{
+		Name: pgName, Node: "node1", Status: domain.BaseReady,
+		Runtime:   domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"},
+		Snapshots: []domain.BaseSnapshot{{Name: "s1", CreatedAt: time.Now()}},
+	})
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	wCtx, wCancel := context.WithCancel(ctx)
+	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+	wCancel()
+
+	for _, key := range []string{"branch.mysql_overhead_mb", "branch.mariadb_overhead_mb", "branch.postgres_overhead_mb"} {
+		if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{key: "-1"}); !errors.Is(err, settings.ErrInvalid) {
+			t.Errorf("Put(%s=-1) = %v, want ErrInvalid", key, err)
+		}
+	}
+	// Default postgres overhead is 64 MiB -> 128+64 = 192 MiB fits in 768 MiB.
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: b1Name, Base: pgName}); err != nil {
+		t.Fatalf("default postgres overhead should fit: %v", err)
+	}
+	// Override postgres overhead to 700 MiB -> 128+700 = 828 > 768 -> ErrNoCapacity.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.postgres_overhead_mb": "700"}); err != nil {
+		t.Fatal(err)
+	}
+	wCtx2, wCancel2 := context.WithCancel(ctx)
+	_ = wireModulesAndSettings(wCtx2, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+	wCancel2()
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: b2Name, Base: pgName}); !errors.Is(err, domain.ErrNoCapacity) {
+		t.Fatalf("overridden postgres overhead should reject: %v", err)
+	}
+
+	// Also verify mysql and mariadb overhead overrides apply to placement.
+	myName, _ := domain.ParseName("my")
+	mdbName, _ := domain.ParseName("mdb")
+	bMy, _ := domain.ParseName("bmy")
+	bMdb, _ := domain.ParseName("bmdb")
+	_ = st.PutBase(ctx, domain.Base{
+		Name: myName, Node: "node1", Status: domain.BaseReady,
+		Runtime:   domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"},
+		Snapshots: []domain.BaseSnapshot{{Name: "s1", CreatedAt: time.Now()}},
+	})
+	_ = st.PutBase(ctx, domain.Base{
+		Name: mdbName, Node: "node1", Status: domain.BaseReady,
+		Runtime:   domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.2"},
+		Snapshots: []domain.BaseSnapshot{{Name: "s1", CreatedAt: time.Now()}},
+	})
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{
+		"branch.mysql_overhead_mb":   "700",
+		"branch.mariadb_overhead_mb": "700",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wCtx3, wCancel3 := context.WithCancel(ctx)
+	_ = wireModulesAndSettings(wCtx3, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+	wCancel3()
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); !errors.Is(err, domain.ErrNoCapacity) {
+		t.Fatalf("overridden mysql overhead should reject: %v", err)
+	}
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMdb, Base: mdbName}); !errors.Is(err, domain.ErrNoCapacity) {
+		t.Fatalf("overridden mariadb overhead should reject: %v", err)
+	}
+}
+
 type fakeAppPackages struct {
 	search map[string]string
 }

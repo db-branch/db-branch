@@ -506,3 +506,121 @@ func TestTopoSortTables_FK依存順序と循環参照とテーブルフィルタ
 		t.Error("expected bare table name when Database is empty")
 	}
 }
+
+type failAfterNCursor struct {
+	rows []TableRow
+	idx  int
+	err  error
+}
+
+func (c *failAfterNCursor) Next() (TableRow, bool, error) {
+	if c.idx < len(c.rows) {
+		r := c.rows[c.idx]
+		c.idx++
+		return r, true, nil
+	}
+	return TableRow{}, false, c.err
+}
+
+func TestDiffTableRows_途中のカーソルエラーとデフォルト上限と件数集計を固定する(t *testing.T) {
+	spec := TableMergeSpec{
+		Database:  "shop",
+		Table:     "items",
+		PKColumns: []PKColumnSpec{{Name: "id", Kind: PKInteger}},
+		Columns:   []string{"id", "val"},
+	}
+	boom := errors.New("mid-stream boom")
+	oneRow := []TableRow{{Values: []RowValue{IntValue(1), TextValue("v")}}}
+
+	for _, tc := range []struct {
+		name    string
+		a, s, t RowCursor
+	}{
+		{"ancestor", &failAfterNCursor{rows: oneRow, err: boom}, NewSliceRowCursor(nil), NewSliceRowCursor(nil)},
+		{"source", NewSliceRowCursor(nil), &failAfterNCursor{rows: oneRow, err: boom}, NewSliceRowCursor(nil)},
+		{"target", NewSliceRowCursor(nil), NewSliceRowCursor(nil), &failAfterNCursor{rows: oneRow, err: boom}},
+	} {
+		if _, err := DiffTableRows(spec, tc.a, tc.s, tc.t, 0); !errors.Is(err, boom) {
+			t.Errorf("%s mid-stream error = %v, want %v", tc.name, err, boom)
+		}
+	}
+
+	// Verify maxConflicts <= 0 defaults to MaxMergeConflicts and counts Inserted/Updated/Deleted accurately.
+	var anc, src, tgt []TableRow
+	for i := 1; i <= MaxMergeConflicts+2; i++ {
+		src = append(src, TableRow{Values: []RowValue{IntValue(int64(i)), TextValue("s")}})
+		tgt = append(tgt, TableRow{Values: []RowValue{IntValue(int64(i)), TextValue("t")}})
+	}
+	res, err := DiffTableRows(spec, NewSliceRowCursor(anc), NewSliceRowCursor(src), NewSliceRowCursor(tgt), 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Truncated || len(res.Conflicts) != MaxMergeConflicts || res.TotalConflicts != MaxMergeConflicts+2 {
+		t.Errorf("truncation mismatch: truncated=%v len=%d total=%d", res.Truncated, len(res.Conflicts), res.TotalConflicts)
+	}
+}
+
+func TestResolveLineAncestor_循環_Pending除外_Sibling逆順_Runtimeフォールバックを固定する(t *testing.T) {
+	t0 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+
+	// 1. Cycle in PropParent -> ErrNoCommonAncestor
+	cycleLines := []Line{
+		{
+			Dataset: "tank/db-branch/history/x/0",
+			Props:   map[string]string{PropLine: "0", PropParent: "1", PropFrom: "ckpt-a"},
+		},
+		{
+			Dataset: "tank/db-branch/branches/x",
+			Live:    true,
+			Props:   map[string]string{PropLine: "1", PropParent: "0", PropFrom: "ckpt-b"},
+		},
+	}
+	src0 := 0
+	if _, err := ResolveLineAncestor(cycleLines, &src0, ""); !errors.Is(err, ErrNoCommonAncestor) {
+		t.Errorf("expected ErrNoCommonAncestor on parent cycle, got %v", err)
+	}
+
+	// 2. Pending lines are ignored; Sibling where source branch point is older than target branch point picks source branch point;
+	//    empty line runtime falls back to NewestCheckpointOfLine runtime.
+	linesSibRev := []Line{
+		{
+			Dataset: "tank/db-branch/branches/pending",
+			Live:    true,
+			Pending: true,
+			Props:   map[string]string{PropLine: "99"},
+			Snapshots: []SnapshotInfo{
+				{Name: "ckpt-ignored", Created: t0, Props: map[string]string{PropLine: "99"}},
+			},
+		},
+		{
+			Dataset: "tank/db-branch/history/x/1",
+			Props:   map[string]string{PropLine: "1", PropParent: "0", PropFrom: "ckpt-c2"},
+			Snapshots: []SnapshotInfo{
+				{Name: "ckpt-s1", Created: t0.Add(3 * time.Minute), CreateTXG: 30, Props: map[string]string{PropLine: "1", PropRuntime: "postgres:18.7"}},
+			},
+		},
+		{
+			Dataset: "tank/db-branch/branches/x",
+			Live:    true,
+			Props:   map[string]string{PropLine: "2", PropParent: "0", PropFrom: "ckpt-c1"},
+			Snapshots: []SnapshotInfo{
+				{Name: "ckpt-c1", Created: t0, CreateTXG: 10, Props: map[string]string{PropLine: "0"}},
+				{Name: "ckpt-c2", Created: t0, CreateTXG: 20, Props: map[string]string{PropLine: "0"}},
+			},
+		},
+	}
+	src1 := 1
+	plan, err := ResolveLineAncestor(linesSibRev, &src1, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.TargetLine != 2 || plan.AncestorSnapshot.Name != "ckpt-c1" || plan.SourceRuntime != "postgres:18.7" {
+		t.Errorf("unexpected plan: %+v", plan)
+	}
+	if _, err := ResolveLineAncestor(linesSibRev, nil, "ignored"); !errors.Is(err, ErrNoCommonAncestor) {
+		t.Errorf("expected ErrNoCommonAncestor when checkpoint is only on pending line, got %v", err)
+	}
+	if _, err := ResolveLineAncestor(linesSibRev, nil, ResetPoint); !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected ErrNotFound when @reset missing, got %v", err)
+	}
+}

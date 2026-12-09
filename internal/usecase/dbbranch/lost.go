@@ -75,7 +75,8 @@ func (s *Service) placeRecreate(ctx context.Context, name domain.Name, want stri
 	if err != nil {
 		return "", err
 	}
-	p := domain.Placement{Want: want, Engine: base.Runtime.Engine, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
+	p := s.newPlacement(base.Runtime.Engine)
+	p.Want = want
 	if p.Nodes, err = s.nodes(ctx); err != nil {
 		return "", err
 	}
@@ -86,7 +87,7 @@ func (s *Service) placeRecreate(ctx context.Context, name domain.Name, want stri
 			p.Candidates = append(p.Candidates, n)
 		}
 	}
-	if p.Branches, err = s.Store.ListBranches(ctx); err != nil {
+	if p.Branches, err = s.placementBranches(ctx); err != nil {
 		return "", err
 	}
 	return p.Choose()

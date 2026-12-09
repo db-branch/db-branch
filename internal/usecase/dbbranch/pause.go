@@ -87,7 +87,7 @@ func (s *Service) checkResumeRoom(ctx context.Context, br domain.Branch) error {
 	if err != nil {
 		return err
 	}
-	all, err := s.Store.ListBranches(ctx)
+	all, err := s.placementBranches(ctx)
 	if err != nil {
 		return err
 	}
@@ -97,9 +97,14 @@ func (s *Service) checkResumeRoom(ctx context.Context, br domain.Branch) error {
 			others = append(others, b)
 		}
 	}
-	p := domain.Placement{Nodes: nodes, Branches: others, BranchMB: s.memory() + ServerOverheadMB, Now: s.Clock(), DownAfter: s.DownAfter}
-	if !p.NodeFits(br.Node) {
-		return fmt.Errorf("%w: node %s has no memory left to resume branch %s; pause or delete another branch first", domain.ErrNoCapacity, br.Node, br.Name)
+	p := s.newPlacement(br.Runtime.Engine)
+	p.Nodes, p.Branches = nodes, others
+	targetNode := br.Node
+	if targetNode == "" {
+		targetNode = s.Node
+	}
+	if err := p.CheckNode(targetNode); err != nil {
+		return fmt.Errorf("%w (resume branch %s; pause or delete another branch first)", err, br.Name)
 	}
 	return nil
 }

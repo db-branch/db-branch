@@ -351,32 +351,19 @@ func (c *Catalog) mariadbReport(ctx context.Context, series string, platforms []
 	return rep
 }
 
+type pgPlatformCheck struct {
+	platform string
+	arch     string
+	distro   string
+	vers     map[string]bool
+	minByMaj map[string]string
+	err      error
+}
+
 func (c *Catalog) postgresReport(ctx context.Context, series string, platforms []string) domain.AvailableReport {
 	var rep domain.AvailableReport
-	builtin := map[string]bool{}
-	if c.Embedded != nil {
-		for _, p := range platforms {
-			for _, ref := range c.Embedded.Available(domain.Postgres, p) {
-				builtin[ref.Version] = true
-			}
-		}
-		// Fallback check on amd64/ubuntu-24.04 for built-in listing when host distro differs.
-		for _, ref := range c.Embedded.Available(domain.Postgres, "amd64/ubuntu-24.04") {
-			builtin[ref.Version] = true
-		}
-	}
+	builtin := c.collectPostgresBuiltins(platforms)
 
-	type platVers struct {
-		platform string
-		arch     string
-		distro   string
-		vers     map[string]bool
-		minByMaj map[string]string
-		err      error
-	}
-
-	var checks []platVers
-	seenPlat := map[string]bool{}
 	allVers := map[string]bool{}
 	for v := range builtin {
 		if matchesSeries(domain.Postgres, v, series) {
@@ -384,103 +371,136 @@ func (c *Catalog) postgresReport(ctx context.Context, series string, platforms [
 		}
 	}
 
-	if c.PGDG != nil {
-		for _, p := range platforms {
-			if seenPlat[p] {
-				continue
-			}
-			seenPlat[p] = true
-			arch, distro := domain.SplitPlatform(p)
-			pv := platVers{platform: p, arch: arch, distro: distro, vers: map[string]bool{}, minByMaj: map[string]string{}}
-			if distro == "" {
-				pv.err = domain.ErrUnsupportedDistro
-				checks = append(checks, pv)
-				continue
-			}
-			vs, err := c.PGDG.AvailableVersions(ctx, series, arch, distro)
-			if err != nil {
-				pv.err = err
-				rep.UpstreamErrors = append(rep.UpstreamErrors, domain.UpstreamError{
-					Engine:  string(domain.Postgres),
-					Code:    domain.ErrorCodeForInstall(err),
-					Message: err.Error(),
-				})
-				rep.Warnings = append(rep.Warnings, fmt.Sprintf("postgres upstream (%s): %v", p, err))
-			} else {
-				for _, v := range vs {
-					pv.vers[v] = true
-					allVers[v] = true
-					maj := pgMajorOf(v)
-					if cur := pv.minByMaj[maj]; cur == "" || CompareDebVersions(v, cur) < 0 {
-						pv.minByMaj[maj] = v
-					}
-				}
-			}
-			checks = append(checks, pv)
-		}
-
-		// Best-effort reference lookup on noble (ubuntu-24.04) when all cluster nodes
-		// run newer distros (e.g. ubuntu-26.04), so older PG minors appear with an explanation.
-		if len(rep.UpstreamErrors) == 0 && !seenPlat["amd64/ubuntu-24.04"] && !seenPlat["arm64/ubuntu-24.04"] {
-			refArch := "amd64"
-			if len(checks) > 0 && checks[0].arch != "" {
-				refArch = checks[0].arch
-			}
-			if refVers, err := c.PGDG.AvailableVersions(ctx, series, refArch, "ubuntu-24.04"); err == nil {
-				for _, v := range refVers {
-					allVers[v] = true
-				}
-			}
-		}
-	}
-
+	checks := c.collectPGDGPlatformChecks(ctx, series, platforms, allVers, &rep)
 	for v := range allVers {
 		ref := domain.RuntimeRef{Engine: domain.Postgres, Version: v}
-		compat := true
-		var reasonCode, reason string
-		var failedNodes []string
-		for _, ch := range checks {
-			if ch.err != nil {
-				// If upstream failed but embedded has this version for this platform, keep compatible.
-				if c.Embedded != nil {
-					if _, err := c.Embedded.Lookup(ref, ch.platform); err == nil {
-						continue
-					}
-				}
-				if ch.distro == "" {
-					compat = false
-					reasonCode = "unsupported_distro"
-					if reason == "" {
-						reason = "Operating system could not be detected (/etc/os-release)."
-					}
-					failedNodes = append(failedNodes, ch.platform)
-				}
-				continue
-			}
-			if ch.vers[v] {
-				continue
-			}
-			if c.Embedded != nil {
-				if _, err := c.Embedded.Lookup(ref, ch.platform); err == nil {
-					continue
-				}
-			}
-			compat = false
-			reasonCode = "unsupported_distro"
-			if reason == "" {
-				maj := pgMajorOf(v)
-				if minV := ch.minByMaj[maj]; minV != "" && CompareDebVersions(v, minV) < 0 {
-					reason = fmt.Sprintf("Not published for %s (PGDG provides %s and newer for %s).", ch.distro, minV, ch.distro)
-				} else {
-					reason = fmt.Sprintf("Not published for %s/%s in PGDG.", ch.arch, ch.distro)
-				}
-			}
-			failedNodes = append(failedNodes, ch.platform)
-		}
+		compat, reasonCode, reason, failedNodes := c.checkPostgresVersionCompat(ref, checks)
 		rep.Items = append(rep.Items, availableItem(ref, builtin[v], compat, reasonCode, reason, failedNodes))
 	}
 	sortAvailable(rep.Items)
 	return rep
+}
+
+func (c *Catalog) collectPostgresBuiltins(platforms []string) map[string]bool {
+	builtin := map[string]bool{}
+	if c.Embedded == nil {
+		return builtin
+	}
+	for _, p := range platforms {
+		for _, ref := range c.Embedded.Available(domain.Postgres, p) {
+			builtin[ref.Version] = true
+		}
+	}
+	// Fallback check on amd64/ubuntu-24.04 for built-in listing when host distro differs.
+	for _, ref := range c.Embedded.Available(domain.Postgres, "amd64/ubuntu-24.04") {
+		builtin[ref.Version] = true
+	}
+	return builtin
+}
+
+func (c *Catalog) collectPGDGPlatformChecks(ctx context.Context, series string, platforms []string, allVers map[string]bool, rep *domain.AvailableReport) []pgPlatformCheck {
+	if c.PGDG == nil {
+		return nil
+	}
+	var checks []pgPlatformCheck
+	seenPlat := map[string]bool{}
+	for _, p := range platforms {
+		if seenPlat[p] {
+			continue
+		}
+		seenPlat[p] = true
+		checks = append(checks, c.queryPGDGPlatform(ctx, series, p, allVers, rep))
+	}
+	// Best-effort reference lookup on noble (ubuntu-24.04) when all cluster nodes
+	// run newer distros (e.g. ubuntu-26.04), so older PG minors appear with an explanation.
+	if len(rep.UpstreamErrors) == 0 && !seenPlat["amd64/ubuntu-24.04"] && !seenPlat["arm64/ubuntu-24.04"] {
+		refArch := "amd64"
+		if len(checks) > 0 && checks[0].arch != "" {
+			refArch = checks[0].arch
+		}
+		if refVers, err := c.PGDG.AvailableVersions(ctx, series, refArch, "ubuntu-24.04"); err == nil {
+			for _, v := range refVers {
+				allVers[v] = true
+			}
+		}
+	}
+	return checks
+}
+
+func (c *Catalog) queryPGDGPlatform(ctx context.Context, series, platform string, allVers map[string]bool, rep *domain.AvailableReport) pgPlatformCheck {
+	arch, distro := domain.SplitPlatform(platform)
+	pv := pgPlatformCheck{platform: platform, arch: arch, distro: distro, vers: map[string]bool{}, minByMaj: map[string]string{}}
+	if distro == "" {
+		pv.err = domain.ErrUnsupportedDistro
+		return pv
+	}
+	vs, err := c.PGDG.AvailableVersions(ctx, series, arch, distro)
+	if err != nil {
+		pv.err = err
+		rep.UpstreamErrors = append(rep.UpstreamErrors, domain.UpstreamError{
+			Engine:  string(domain.Postgres),
+			Code:    domain.ErrorCodeForInstall(err),
+			Message: err.Error(),
+		})
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("postgres upstream (%s): %v", platform, err))
+		return pv
+	}
+	for _, v := range vs {
+		pv.vers[v] = true
+		allVers[v] = true
+		maj := pgMajorOf(v)
+		if cur := pv.minByMaj[maj]; cur == "" || CompareDebVersions(v, cur) < 0 {
+			pv.minByMaj[maj] = v
+		}
+	}
+	return pv
+}
+
+func (c *Catalog) checkPostgresVersionCompat(ref domain.RuntimeRef, checks []pgPlatformCheck) (compat bool, reasonCode, reason string, failedNodes []string) {
+	compat = true
+	for _, ch := range checks {
+		if ch.err != nil {
+			// If upstream failed but embedded has this version for this platform, keep compatible.
+			if c.hasEmbedded(ref, ch.platform) {
+				continue
+			}
+			if ch.distro == "" {
+				compat = false
+				reasonCode = "unsupported_distro"
+				if reason == "" {
+					reason = "Operating system could not be detected (/etc/os-release)."
+				}
+				failedNodes = append(failedNodes, ch.platform)
+			}
+			continue
+		}
+		if ch.vers[ref.Version] || c.hasEmbedded(ref, ch.platform) {
+			continue
+		}
+		compat = false
+		reasonCode = "unsupported_distro"
+		if reason == "" {
+			reason = pgUnsupportedDistroReason(ref.Version, ch)
+		}
+		failedNodes = append(failedNodes, ch.platform)
+	}
+	return compat, reasonCode, reason, failedNodes
+}
+
+func (c *Catalog) hasEmbedded(ref domain.RuntimeRef, platform string) bool {
+	if c.Embedded == nil {
+		return false
+	}
+	_, err := c.Embedded.Lookup(ref, platform)
+	return err == nil
+}
+
+func pgUnsupportedDistroReason(ver string, ch pgPlatformCheck) string {
+	maj := pgMajorOf(ver)
+	if minV := ch.minByMaj[maj]; minV != "" && CompareDebVersions(ver, minV) < 0 {
+		return fmt.Sprintf("Not published for %s (PGDG provides %s and newer for %s).", ch.distro, minV, ch.distro)
+	}
+	return fmt.Sprintf("Not published for %s/%s in PGDG.", ch.arch, ch.distro)
 }
 
 func matchesSeries(engine domain.Engine, ver, series string) bool {

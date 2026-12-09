@@ -150,3 +150,56 @@ func TestRestore_席の台帳は戻さず今の台帳を残す(t *testing.T) {
 		t.Errorf("the ledger was rolled back: %q", got)
 	}
 }
+
+func TestRestore_管理ユーザー引き継ぎ_OAuth_拡張と並び順を固定する(t *testing.T) {
+	src := newCluster(t, 1).leader(t)
+	_ = raftstore.AdminStore{Store: src}.Save(auth.Credentials{
+		Salt: []byte("s1"), Hash: []byte("h1"), MustChange: true, Generation: 1, UpdatedAt: taken,
+	})
+	_ = src.PutOAuthClient(ctx, domain.OAuthClient{ID: "oc1", RedirectURIs: []string{"http://localhost/cb"}, CreatedAt: taken})
+	_ = src.PutOAuthGrant(ctx, domain.OAuthGrant{ID: "og1", ClientID: "oc1", Owner: "user:a@x.io", CreatedAt: taken, AccessExpiresAt: taken.Add(time.Hour), RefreshExpiresAt: taken.Add(2 * time.Hour)})
+	pg18 := domain.RuntimeRef{Engine: domain.Postgres, Version: "18.7"}
+	_ = src.AddRuntime(ctx, pg18)
+	_ = src.AddRuntimeExtension(ctx, pg18, domain.InstalledExtension{Name: "pgvector", Version: "0.8.0"})
+	_ = src.PutRuntimeExtensionArtifacts(ctx, pg18, "pgvector", "amd64/ubuntu-24.04", []domain.Artifact{{URL: "https://example.com/pgv.deb", SHA256: "deadbeef", Size: 10, Arch: "amd64/ubuntu-24.04"}})
+	_ = src.PutBase(ctx, domain.Base{Name: name("z-base")})
+	_ = src.PutBase(ctx, domain.Base{Name: name("a-base")})
+	_ = src.PutBranch(ctx, domain.Branch{Name: name("z-br")})
+	_ = src.PutBranch(ctx, domain.Branch{Name: name("a-br")})
+
+	var buf bytes.Buffer
+	if err := src.WriteBackup(&buf, "node1", taken); err != nil {
+		t.Fatal(err)
+	}
+
+	// Destination already has an admin user with SessionGen=5 -> restored admin user should bump to 6.
+	dst := newCluster(t, 1).leader(t)
+	_ = dst.PutUser(ctx, domain.User{ID: domain.AdminUserID, Name: domain.AdminUserID, SessionGen: 5, CreatedAt: taken, UpdatedAt: taken})
+
+	sum, err := dst.RestoreBackup(ctx, bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := dst.State()
+	if !sum.Admin || st.Users[domain.AdminUserID].SessionGen != 6 || !st.Users[domain.AdminUserID].MustChange {
+		t.Errorf("admin user synthesis mismatch: sum=%+v user=%+v", sum, st.Users[domain.AdminUserID])
+	}
+	if _, ok := st.OAuthClients["oc1"]; !ok {
+		t.Errorf("missing OAuthClient oc1: %+v", st.OAuthClients)
+	}
+	if _, ok := st.OAuthGrants["og1"]; !ok {
+		t.Errorf("missing OAuthGrant og1: %+v", st.OAuthGrants)
+	}
+	if ext, ok := st.RuntimeExtensions["postgres@18.7"]["pgvector"]; !ok || ext.Version != "0.8.0" {
+		t.Errorf("missing runtime extension: %+v", st.RuntimeExtensions)
+	}
+	if arts := st.RuntimeExtensionArtifacts["postgres@18.7"]["pgvector"]["amd64/ubuntu-24.04"]; len(arts) != 1 || arts[0].SHA256 != "deadbeef" {
+		t.Errorf("missing runtime extension artifacts: %+v", st.RuntimeExtensionArtifacts)
+	}
+	if strings.Join(sum.SkippedBases, ",") != "a-base,z-base" {
+		t.Errorf("SkippedBases order = %v, want [a-base z-base]", sum.SkippedBases)
+	}
+	if strings.Join(sum.SkippedBranches, ",") != "a-br,z-br" {
+		t.Errorf("SkippedBranches order = %v, want [a-br z-br]", sum.SkippedBranches)
+	}
+}

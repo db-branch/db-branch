@@ -268,9 +268,16 @@ type TableDiffResult struct {
 	Deleted        int
 }
 
-// DiffTableRows performs an O(1)-memory streaming 3-way merge-join over ancestor,
-// source and target cursors (each ordered by primary key ascending).
-func DiffTableRows(spec TableMergeSpec, ancestor, source, target RowCursor, maxConflicts int) (TableDiffResult, error) {
+type rowDiffCtx struct {
+	spec         TableMergeSpec
+	colIdx       map[string]int
+	pkIdx        []int
+	isPK         map[string]bool
+	maxConflicts int
+	res          TableDiffResult
+}
+
+func newRowDiffCtx(spec TableMergeSpec, maxConflicts int) (*rowDiffCtx, error) {
 	if maxConflicts <= 0 {
 		maxConflicts = MaxMergeConflicts
 	}
@@ -283,37 +290,191 @@ func DiffTableRows(spec TableMergeSpec, ancestor, source, target RowCursor, maxC
 	for i, pk := range spec.PKColumns {
 		idx, ok := colIdx[pk.Name]
 		if !ok {
-			return TableDiffResult{}, fmt.Errorf("primary key column %q not in table %s.%s columns", pk.Name, spec.Database, spec.Table)
+			return nil, fmt.Errorf("primary key column %q not in table %s.%s columns", pk.Name, spec.Database, spec.Table)
 		}
 		pkIdx[i] = idx
 		isPK[pk.Name] = true
 	}
+	return &rowDiffCtx{
+		spec:         spec,
+		colIdx:       colIdx,
+		pkIdx:        pkIdx,
+		isPK:         isPK,
+		maxConflicts: maxConflicts,
+	}, nil
+}
 
-	extractPK := func(r TableRow) []RowValue {
-		out := make([]RowValue, len(pkIdx))
-		for i, idx := range pkIdx {
-			out[i] = r.Values[idx]
-		}
-		return out
+func (c *rowDiffCtx) extractPK(r TableRow) []RowValue {
+	out := make([]RowValue, len(c.pkIdx))
+	for i, idx := range c.pkIdx {
+		out[i] = r.Values[idx]
 	}
-	keyMap := func(r TableRow) (map[string]any, map[string]RowValue) {
-		disp := make(map[string]any, len(spec.PKColumns))
-		raw := make(map[string]RowValue, len(spec.PKColumns))
-		for i, pk := range spec.PKColumns {
-			v := r.Values[pkIdx[i]]
-			disp[pk.Name] = v.DisplayValue()
-			raw[pk.Name] = v
-		}
-		return disp, raw
-	}
-	allMap := func(r TableRow) map[string]RowValue {
-		m := make(map[string]RowValue, len(spec.Columns))
-		for i, c := range spec.Columns {
-			m[c] = r.Values[i]
-		}
-		return m
-	}
+	return out
+}
 
+func (c *rowDiffCtx) keyMap(r TableRow) (map[string]any, map[string]RowValue) {
+	disp := make(map[string]any, len(c.spec.PKColumns))
+	raw := make(map[string]RowValue, len(c.spec.PKColumns))
+	for i, pk := range c.spec.PKColumns {
+		v := r.Values[c.pkIdx[i]]
+		disp[pk.Name] = v.DisplayValue()
+		raw[pk.Name] = v
+	}
+	return disp, raw
+}
+
+func (c *rowDiffCtx) allMap(r TableRow) map[string]RowValue {
+	m := make(map[string]RowValue, len(c.spec.Columns))
+	for i, col := range c.spec.Columns {
+		m[col] = r.Values[i]
+	}
+	return m
+}
+
+func (c *rowDiffCtx) addConflict(mc MergeConflict) {
+	c.res.TotalConflicts++
+	if len(c.res.Conflicts) < c.maxConflicts {
+		c.res.Conflicts = append(c.res.Conflicts, mc)
+	} else {
+		c.res.Truncated = true
+	}
+}
+
+func (c *rowDiffCtx) minPK(okA, okS, okT bool, rowA, rowS, rowT TableRow) []RowValue {
+	var minPK []RowValue
+	for _, entry := range []struct {
+		ok  bool
+		row TableRow
+	}{{okA, rowA}, {okS, rowS}, {okT, rowT}} {
+		if !entry.ok {
+			continue
+		}
+		pk := c.extractPK(entry.row)
+		if minPK == nil || ComparePK(pk, minPK, c.spec.PKColumns) < 0 {
+			minPK = pk
+		}
+	}
+	return minPK
+}
+
+func (c *rowDiffCtx) reconcileRow(hasA, hasS, hasT bool, curA, curS, curT TableRow) {
+	switch {
+	case !hasA && !hasS && hasT:
+		// Target only insert -> keep
+	case !hasA && hasS && !hasT:
+		// Source only insert -> INSERT
+		kDisp, kRaw := c.keyMap(curS)
+		all := c.allMap(curS)
+		c.res.Actions = append(c.res.Actions, MergeAction{
+			Kind: ActionInsert, Key: kDisp, KeyValues: kRaw, Values: all, AllValues: all,
+		})
+		c.res.Inserted++
+	case !hasA && hasS && hasT:
+		// Inserted on both sides: if identical keep, else insert_insert conflict
+		diffCols, sVals, tVals := diffColumns(c.spec.Columns, c.isPK, curS, curT)
+		if len(diffCols) > 0 {
+			kDisp, _ := c.keyMap(curS)
+			c.addConflict(MergeConflict{
+				Type: ConflictInsertInsert, Database: c.spec.Database, Table: c.spec.Table,
+				Key: kDisp, Columns: diffCols, SourceValues: sVals, TargetValues: tVals,
+			})
+		}
+	case hasA && !hasS && !hasT:
+		// Deleted on both sides -> keep
+	case hasA && hasS && !hasT:
+		// Deleted in Target; check if Source modified it
+		diffCols, aVals, sVals := diffColumns(c.spec.Columns, c.isPK, curA, curS)
+		if len(diffCols) > 0 {
+			kDisp, _ := c.keyMap(curA)
+			c.addConflict(MergeConflict{
+				Type: ConflictUpdateDelete, Database: c.spec.Database, Table: c.spec.Table,
+				Key: kDisp, Columns: diffCols, AncestorValues: aVals, SourceValues: sVals,
+			})
+		}
+	case hasA && !hasS && hasT:
+		c.reconcileSourceDelete(curA, curT)
+	case hasA && hasS && hasT:
+		c.reconcileThreeWay(curA, curS, curT)
+	}
+}
+
+func (c *rowDiffCtx) reconcileSourceDelete(curA, curT TableRow) {
+	// Deleted in Source; check if Target modified it
+	diffCols, aVals, tVals := diffColumns(c.spec.Columns, c.isPK, curA, curT)
+	if len(diffCols) > 0 {
+		kDisp, _ := c.keyMap(curA)
+		c.addConflict(MergeConflict{
+			Type: ConflictDeleteUpdate, Database: c.spec.Database, Table: c.spec.Table,
+			Key: kDisp, Columns: diffCols, AncestorValues: aVals, TargetValues: tVals,
+		})
+		return
+	}
+	kDisp, kRaw := c.keyMap(curA)
+	c.res.Actions = append(c.res.Actions, MergeAction{
+		Kind: ActionDelete, Key: kDisp, KeyValues: kRaw, AllValues: c.allMap(curA),
+	})
+	c.res.Deleted++
+}
+
+func (c *rowDiffCtx) reconcileThreeWay(curA, curS, curT TableRow) {
+	// Present in all three: check whether Source and/or Target modified the row.
+	sDiffCols, _, _ := diffColumns(c.spec.Columns, c.isPK, curA, curS)
+	tDiffCols, _, _ := diffColumns(c.spec.Columns, c.isPK, curA, curT)
+	switch {
+	case len(sDiffCols) == 0:
+		// Unchanged in Source (Target may or may not have modified it) -> keep Target
+	case len(tDiffCols) == 0:
+		// Only Source modified this row -> UPDATE
+		changedInS := make(map[string]RowValue, len(sDiffCols))
+		mergedRow := c.allMap(curT)
+		for _, col := range sDiffCols {
+			vS := curS.Values[c.colIdx[col]]
+			changedInS[col] = vS
+			mergedRow[col] = vS
+		}
+		kDisp, kRaw := c.keyMap(curA)
+		c.res.Actions = append(c.res.Actions, MergeAction{
+			Kind: ActionUpdate, Key: kDisp, KeyValues: kRaw, Values: changedInS, AllValues: mergedRow,
+		})
+		c.res.Updated++
+	default:
+		// Both Source and Target modified this same PK row: if final values match, keep Target;
+		// otherwise report update_update conflict across all columns that differ between S and T.
+		stCols, sVals, tVals := diffColumns(c.spec.Columns, c.isPK, curS, curT)
+		if len(stCols) > 0 {
+			aVals := make(map[string]any, len(stCols))
+			for _, col := range stCols {
+				aVals[col] = curA.Values[c.colIdx[col]].DisplayValue()
+			}
+			kDisp, _ := c.keyMap(curA)
+			c.addConflict(MergeConflict{
+				Type: ConflictUpdateUpdate, Database: c.spec.Database, Table: c.spec.Table,
+				Key: kDisp, Columns: stCols, AncestorValues: aVals, SourceValues: sVals, TargetValues: tVals,
+			})
+		}
+	}
+}
+
+func advanceMatchedRow(has bool, cur *TableRow, row *TableRow, ok *bool, cursor RowCursor) error {
+	if !has {
+		return nil
+	}
+	*cur = *row
+	nextRow, nextOK, err := cursor.Next()
+	if err != nil {
+		return err
+	}
+	*row, *ok = nextRow, nextOK
+	return nil
+}
+
+// DiffTableRows performs an O(1)-memory streaming 3-way merge-join over ancestor,
+// source and target cursors (each ordered by primary key ascending).
+func DiffTableRows(spec TableMergeSpec, ancestor, source, target RowCursor, maxConflicts int) (TableDiffResult, error) {
+	ctx, err := newRowDiffCtx(spec, maxConflicts)
+	if err != nil {
+		return TableDiffResult{}, err
+	}
 	rowA, okA, err := ancestor.Next()
 	if err != nil {
 		return TableDiffResult{}, err
@@ -327,179 +488,25 @@ func DiffTableRows(spec TableMergeSpec, ancestor, source, target RowCursor, maxC
 		return TableDiffResult{}, err
 	}
 
-	var res TableDiffResult
-	addConflict := func(c MergeConflict) {
-		res.TotalConflicts++
-		if len(res.Conflicts) < maxConflicts {
-			res.Conflicts = append(res.Conflicts, c)
-		} else {
-			res.Truncated = true
-		}
-	}
-
 	for okA || okS || okT {
-		var minPK []RowValue
-		if okA {
-			minPK = extractPK(rowA)
-		}
-		if okS {
-			pkS := extractPK(rowS)
-			if minPK == nil || ComparePK(pkS, minPK, spec.PKColumns) < 0 {
-				minPK = pkS
-			}
-		}
-		if okT {
-			pkT := extractPK(rowT)
-			if minPK == nil || ComparePK(pkT, minPK, spec.PKColumns) < 0 {
-				minPK = pkT
-			}
-		}
-
-		hasA := okA && ComparePK(extractPK(rowA), minPK, spec.PKColumns) == 0
-		hasS := okS && ComparePK(extractPK(rowS), minPK, spec.PKColumns) == 0
-		hasT := okT && ComparePK(extractPK(rowT), minPK, spec.PKColumns) == 0
+		minPK := ctx.minPK(okA, okS, okT, rowA, rowS, rowT)
+		hasA := okA && ComparePK(ctx.extractPK(rowA), minPK, spec.PKColumns) == 0
+		hasS := okS && ComparePK(ctx.extractPK(rowS), minPK, spec.PKColumns) == 0
+		hasT := okT && ComparePK(ctx.extractPK(rowT), minPK, spec.PKColumns) == 0
 
 		var curA, curS, curT TableRow
-		if hasA {
-			curA = rowA
-			if rowA, okA, err = ancestor.Next(); err != nil {
-				return TableDiffResult{}, err
-			}
+		if err := advanceMatchedRow(hasA, &curA, &rowA, &okA, ancestor); err != nil {
+			return TableDiffResult{}, err
 		}
-		if hasS {
-			curS = rowS
-			if rowS, okS, err = source.Next(); err != nil {
-				return TableDiffResult{}, err
-			}
+		if err := advanceMatchedRow(hasS, &curS, &rowS, &okS, source); err != nil {
+			return TableDiffResult{}, err
 		}
-		if hasT {
-			curT = rowT
-			if rowT, okT, err = target.Next(); err != nil {
-				return TableDiffResult{}, err
-			}
+		if err := advanceMatchedRow(hasT, &curT, &rowT, &okT, target); err != nil {
+			return TableDiffResult{}, err
 		}
-
-		switch {
-		case !hasA && !hasS && hasT:
-			// Target only insert -> keep
-		case !hasA && hasS && !hasT:
-			// Source only insert -> INSERT
-			kDisp, kRaw := keyMap(curS)
-			all := allMap(curS)
-			res.Actions = append(res.Actions, MergeAction{
-				Kind:      ActionInsert,
-				Key:       kDisp,
-				KeyValues: kRaw,
-				Values:    all,
-				AllValues: all,
-			})
-			res.Inserted++
-		case !hasA && hasS && hasT:
-			// Inserted on both sides: if identical keep, else insert_insert conflict
-			diffCols, sVals, tVals := diffColumns(spec.Columns, isPK, curS, curT)
-			if len(diffCols) > 0 {
-				kDisp, _ := keyMap(curS)
-				addConflict(MergeConflict{
-					Type:         ConflictInsertInsert,
-					Database:     spec.Database,
-					Table:        spec.Table,
-					Key:          kDisp,
-					Columns:      diffCols,
-					SourceValues: sVals,
-					TargetValues: tVals,
-				})
-			}
-		case hasA && !hasS && !hasT:
-			// Deleted on both sides -> keep
-		case hasA && hasS && !hasT:
-			// Deleted in Target; check if Source modified it
-			diffCols, aVals, sVals := diffColumns(spec.Columns, isPK, curA, curS)
-			if len(diffCols) > 0 {
-				kDisp, _ := keyMap(curA)
-				addConflict(MergeConflict{
-					Type:           ConflictUpdateDelete,
-					Database:       spec.Database,
-					Table:          spec.Table,
-					Key:            kDisp,
-					Columns:        diffCols,
-					AncestorValues: aVals,
-					SourceValues:   sVals,
-				})
-			}
-		case hasA && !hasS && hasT:
-			// Deleted in Source; check if Target modified it
-			diffCols, aVals, tVals := diffColumns(spec.Columns, isPK, curA, curT)
-			if len(diffCols) > 0 {
-				kDisp, _ := keyMap(curA)
-				addConflict(MergeConflict{
-					Type:           ConflictDeleteUpdate,
-					Database:       spec.Database,
-					Table:          spec.Table,
-					Key:            kDisp,
-					Columns:        diffCols,
-					AncestorValues: aVals,
-					TargetValues:   tVals,
-				})
-			} else {
-				kDisp, kRaw := keyMap(curA)
-				res.Actions = append(res.Actions, MergeAction{
-					Kind:      ActionDelete,
-					Key:       kDisp,
-					KeyValues: kRaw,
-					AllValues: allMap(curA),
-				})
-				res.Deleted++
-			}
-		case hasA && hasS && hasT:
-			// Present in all three: check whether Source and/or Target modified the row.
-			sDiffCols, _, _ := diffColumns(spec.Columns, isPK, curA, curS)
-			tDiffCols, _, _ := diffColumns(spec.Columns, isPK, curA, curT)
-			switch {
-			case len(sDiffCols) == 0:
-				// Unchanged in Source (Target may or may not have modified it) -> keep Target
-			case len(tDiffCols) == 0:
-				// Only Source modified this row -> UPDATE
-				changedInS := make(map[string]RowValue, len(sDiffCols))
-				mergedRow := allMap(curT)
-				for _, col := range sDiffCols {
-					vS := curS.Values[colIdx[col]]
-					changedInS[col] = vS
-					mergedRow[col] = vS
-				}
-				kDisp, kRaw := keyMap(curA)
-				res.Actions = append(res.Actions, MergeAction{
-					Kind:      ActionUpdate,
-					Key:       kDisp,
-					KeyValues: kRaw,
-					Values:    changedInS,
-					AllValues: mergedRow,
-				})
-				res.Updated++
-			default:
-				// Both Source and Target modified this same PK row: if final values match, keep Target;
-				// otherwise report update_update conflict across all columns that differ between S and T.
-				stCols, sVals, tVals := diffColumns(spec.Columns, isPK, curS, curT)
-				if len(stCols) > 0 {
-					aVals := make(map[string]any, len(stCols))
-					for _, col := range stCols {
-						aVals[col] = curA.Values[colIdx[col]].DisplayValue()
-					}
-					kDisp, _ := keyMap(curA)
-					addConflict(MergeConflict{
-						Type:           ConflictUpdateUpdate,
-						Database:       spec.Database,
-						Table:          spec.Table,
-						Key:            kDisp,
-						Columns:        stCols,
-						AncestorValues: aVals,
-						SourceValues:   sVals,
-						TargetValues:   tVals,
-					})
-				}
-			}
-		}
+		ctx.reconcileRow(hasA, hasS, hasT, curA, curS, curT)
 	}
-	return res, nil
+	return ctx.res, nil
 }
 
 func diffColumns(cols []string, isPK map[string]bool, left, right TableRow) ([]string, map[string]any, map[string]any) {
@@ -640,20 +647,53 @@ type rawLineOrigin struct {
 // ResolveLineAncestor resolves the source state and lowest common ancestor snapshot
 // for merging sourceLine (or checkpoint) into the live line of lines.
 func ResolveLineAncestor(lines []Line, sourceLine *int, checkpoint string) (LineMergePlan, error) {
-	var live Line
-	haveLive := false
-	for _, l := range lines {
-		if l.Live && !l.Pending {
-			live, haveLive = l, true
-			break
-		}
-	}
+	live, haveLive := findLiveLine(lines)
 	if !haveLive {
 		return LineMergePlan{}, fmt.Errorf("live dataset: %w", ErrNotFound)
 	}
 	targetLine := lineNumber(live.Props)
+	byLine := buildLineOriginMap(lines)
 
-	// Build raw origin map across datasets and checkpoint snapshots.
+	plan, srcSnapInfo, hasSrcSnap, err := resolveMergeSource(lines, byLine, targetLine, sourceLine, checkpoint)
+	if err != nil {
+		return LineMergePlan{}, err
+	}
+
+	chainL, okL := buildAncestryChain(byLine, targetLine)
+	chainS, okS := buildAncestryChain(byLine, plan.SourceLine)
+	if !okL || !okS {
+		return LineMergePlan{}, ErrNoCommonAncestor
+	}
+
+	commonLine, idxL, idxS, ok := findCommonLineIndex(chainL, chainS)
+	if !ok {
+		return LineMergePlan{}, fmt.Errorf("%w: lines %d and %d do not share a recorded history root", ErrNoCommonAncestor, plan.SourceLine, targetLine)
+	}
+
+	ancDS, ancInfo, ancLabel, err := selectAncestorSnapshot(lines, byLine, chainL, chainS, commonLine, idxL, idxS, checkpoint, targetLine, hasSrcSnap, srcSnapInfo)
+	if err != nil {
+		return LineMergePlan{}, err
+	}
+	if plan.SourceSnapshot.Name != "" && plan.SourceSnapshot.Name == ancInfo.Name {
+		return LineMergePlan{}, fmt.Errorf("%w: source is identical to common ancestor %s", ErrInvalidMergeSource, ancLabel)
+	}
+
+	plan.AncestorSnapshot = Snapshot{Dataset: ancDS, Name: ancInfo.Name}
+	plan.AncestorLabel = ancLabel
+	plan.AncestorRuntime = ancInfo.Props[PropRuntime]
+	return plan, nil
+}
+
+func findLiveLine(lines []Line) (Line, bool) {
+	for _, l := range lines {
+		if l.Live && !l.Pending {
+			return l, true
+		}
+	}
+	return Line{}, false
+}
+
+func buildLineOriginMap(lines []Line) map[int]rawLineOrigin {
 	byLine := map[int]rawLineOrigin{}
 	applyOrigin := func(o *rawLineOrigin, props map[string]string) {
 		if from := props[PropFrom]; from != "" && o.from == "" {
@@ -693,133 +733,120 @@ func ResolveLineAncestor(lines []Line, sourceLine *int, checkpoint string) (Line
 		applyOrigin(&o, l.Props)
 		byLine[n] = o
 	}
+	return byLine
+}
 
-	var plan LineMergePlan
-	plan.TargetLine = targetLine
-
-	var srcSnapInfo SnapshotInfo
-	var hasSrcSnap bool
-
+func resolveMergeSource(lines []Line, byLine map[int]rawLineOrigin, targetLine int, sourceLine *int, checkpoint string) (LineMergePlan, SnapshotInfo, bool, error) {
+	plan := LineMergePlan{TargetLine: targetLine}
 	switch {
 	case checkpoint != "":
-		if checkpoint == ResetPoint {
-			ds, info, ok := findSnapshotInfo(lines, ResetSnapshot)
-			if !ok {
-				return LineMergePlan{}, fmt.Errorf("checkpoint %s: %w", checkpoint, ErrNotFound)
-			}
-			plan.SourceLine = lineNumber(info.Props)
-			plan.SourceCheckpoint = ResetPoint
-			plan.SourceSnapshot = Snapshot{Dataset: ds, Name: ResetSnapshot}
-			plan.SourceRuntime = info.Props[PropRuntime]
-			srcSnapInfo, hasSrcSnap = info, true
-		} else {
-			ds, info, ok := FindCheckpoint(lines, checkpoint)
-			if !ok {
-				return LineMergePlan{}, fmt.Errorf("checkpoint %s: %w", checkpoint, ErrNotFound)
-			}
-			plan.SourceLine = lineNumber(info.Props)
-			plan.SourceCheckpoint = checkpoint
-			plan.SourceSnapshot = Snapshot{Dataset: ds, Name: info.Name}
-			plan.SourceRuntime = info.Props[PropRuntime]
-			srcSnapInfo, hasSrcSnap = info, true
-		}
+		return resolveCheckpointMergeSource(lines, plan, checkpoint)
 	case sourceLine != nil:
-		sLine := *sourceLine
-		if sLine == targetLine {
-			return LineMergePlan{}, fmt.Errorf("%w: source line %d is the current live line", ErrInvalidMergeSource, sLine)
-		}
-		o, exists := byLine[sLine]
-		if !exists {
-			return LineMergePlan{}, fmt.Errorf("line %d: %w", sLine, ErrNotFound)
-		}
-		plan.SourceLine = sLine
-		if o.dataset != "" {
-			plan.SourceDataset = o.dataset
-			plan.SourceRuntime = o.runtime
-			if ds, info, ok := NewestCheckpointOfLine(lines, sLine); ok && plan.SourceRuntime == "" {
-				_ = ds
-				plan.SourceRuntime = info.Props[PropRuntime]
-			}
-		} else if ds, info, ok := NewestCheckpointOfLine(lines, sLine); ok {
-			plan.SourceSnapshot = Snapshot{Dataset: ds, Name: info.Name}
-			plan.SourceRuntime = info.Props[PropRuntime]
-			srcSnapInfo, hasSrcSnap = info, true
-		} else {
-			return LineMergePlan{}, fmt.Errorf("line %d: %w", sLine, ErrNotFound)
-		}
+		return resolveLineNumberMergeSource(lines, byLine, plan, targetLine, *sourceLine)
 	default:
-		return LineMergePlan{}, fmt.Errorf("%w: specify source_line or checkpoint", ErrInvalidMergeSource)
+		return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("%w: specify source_line or checkpoint", ErrInvalidMergeSource)
 	}
+}
 
-	// Build ancestry chain from a line up to root: [line, parent, grandparent, ...].
-	chainOf := func(start int) ([]int, bool) {
-		var chain []int
-		seen := map[int]bool{}
-		cur := start
-		for {
-			if seen[cur] {
-				return nil, false
-			}
-			seen[cur] = true
-			chain = append(chain, cur)
-			o, ok := byLine[cur]
-			if !ok || o.parent == nil || o.from == "" {
-				break
-			}
-			cur = *o.parent
+func resolveCheckpointMergeSource(lines []Line, plan LineMergePlan, checkpoint string) (LineMergePlan, SnapshotInfo, bool, error) {
+	if checkpoint == ResetPoint {
+		ds, info, ok := findSnapshotInfo(lines, ResetSnapshot)
+		if !ok {
+			return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("checkpoint %s: %w", checkpoint, ErrNotFound)
 		}
-		return chain, true
+		plan.SourceLine = lineNumber(info.Props)
+		plan.SourceCheckpoint = ResetPoint
+		plan.SourceSnapshot = Snapshot{Dataset: ds, Name: ResetSnapshot}
+		plan.SourceRuntime = info.Props[PropRuntime]
+		return plan, info, true, nil
 	}
-
-	chainL, okL := chainOf(targetLine)
-	chainS, okS := chainOf(plan.SourceLine)
-	if !okL || !okS {
-		return LineMergePlan{}, ErrNoCommonAncestor
+	ds, info, ok := FindCheckpoint(lines, checkpoint)
+	if !ok {
+		return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("checkpoint %s: %w", checkpoint, ErrNotFound)
 	}
+	plan.SourceLine = lineNumber(info.Props)
+	plan.SourceCheckpoint = checkpoint
+	plan.SourceSnapshot = Snapshot{Dataset: ds, Name: info.Name}
+	plan.SourceRuntime = info.Props[PropRuntime]
+	return plan, info, true, nil
+}
 
-	// Find lowest common line P in chainL and chainS.
-	inS := map[int]int{} // line -> index in chainS
+func resolveLineNumberMergeSource(lines []Line, byLine map[int]rawLineOrigin, plan LineMergePlan, targetLine, sLine int) (LineMergePlan, SnapshotInfo, bool, error) {
+	if sLine == targetLine {
+		return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("%w: source line %d is the current live line", ErrInvalidMergeSource, sLine)
+	}
+	o, exists := byLine[sLine]
+	if !exists {
+		return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("line %d: %w", sLine, ErrNotFound)
+	}
+	plan.SourceLine = sLine
+	if o.dataset != "" {
+		plan.SourceDataset = o.dataset
+		plan.SourceRuntime = o.runtime
+		if _, info, ok := NewestCheckpointOfLine(lines, sLine); ok && plan.SourceRuntime == "" {
+			plan.SourceRuntime = info.Props[PropRuntime]
+		}
+		return plan, SnapshotInfo{}, false, nil
+	}
+	if ds, info, ok := NewestCheckpointOfLine(lines, sLine); ok {
+		plan.SourceSnapshot = Snapshot{Dataset: ds, Name: info.Name}
+		plan.SourceRuntime = info.Props[PropRuntime]
+		return plan, info, true, nil
+	}
+	return LineMergePlan{}, SnapshotInfo{}, false, fmt.Errorf("line %d: %w", sLine, ErrNotFound)
+}
+
+func buildAncestryChain(byLine map[int]rawLineOrigin, start int) ([]int, bool) {
+	var chain []int
+	seen := map[int]bool{}
+	cur := start
+	for {
+		if seen[cur] {
+			return nil, false
+		}
+		seen[cur] = true
+		chain = append(chain, cur)
+		o, ok := byLine[cur]
+		if !ok || o.parent == nil || o.from == "" {
+			break
+		}
+		cur = *o.parent
+	}
+	return chain, true
+}
+
+func findCommonLineIndex(chainL, chainS []int) (commonLine, idxL, idxS int, ok bool) {
+	inS := map[int]int{}
 	for i, l := range chainS {
 		inS[l] = i
 	}
-	commonLine := -1
-	idxL, idxS := -1, -1
 	for i, l := range chainL {
-		if j, ok := inS[l]; ok {
-			commonLine = l
-			idxL = i
-			idxS = j
-			break
+		if j, found := inS[l]; found {
+			return l, i, j, true
 		}
 	}
-	if commonLine < 0 {
-		return LineMergePlan{}, fmt.Errorf("%w: lines %d and %d do not share a recorded history root", ErrNoCommonAncestor, plan.SourceLine, targetLine)
-	}
+	return -1, -1, -1, false
+}
 
-	var ancDS string
-	var ancInfo SnapshotInfo
-	var ancLabel string
-
+func selectAncestorSnapshot(lines []Line, byLine map[int]rawLineOrigin, chainL, chainS []int, commonLine, idxL, idxS int, checkpoint string, targetLine int, hasSrcSnap bool, srcSnapInfo SnapshotInfo) (string, SnapshotInfo, string, error) {
 	switch {
 	case idxL == 0 && idxS == 0:
 		// TargetLine == SourceLine (only possible when --checkpoint was given on the live line).
 		// Any checkpoint on the live line is already an ancestor of the live line tip.
-		return LineMergePlan{}, fmt.Errorf("%w: checkpoint %s is already on the current live line %d", ErrInvalidMergeSource, checkpoint, targetLine)
+		return "", SnapshotInfo{}, "", fmt.Errorf("%w: checkpoint %s is already on the current live line %d", ErrInvalidMergeSource, checkpoint, targetLine)
 
 	case idxS == 0:
 		// SourceLine is an ancestor line of TargetLine (commonLine == SourceLine).
-		// childL is the direct child of SourceLine on the path to TargetLine.
 		childL := chainL[idxL-1]
 		origL := byLine[childL]
 		ds, info, label, ok := resolveBranchSnapshot(lines, byLine, commonLine, childL, origL.from)
 		if !ok {
-			return LineMergePlan{}, fmt.Errorf("%w: branch point %s from line %d to line %d is no longer available", ErrNoCommonAncestor, origL.from, commonLine, childL)
+			return "", SnapshotInfo{}, "", fmt.Errorf("%w: branch point %s from line %d to line %d is no longer available", ErrNoCommonAncestor, origL.from, commonLine, childL)
 		}
-		ancDS, ancInfo, ancLabel = ds, info, label
-		if hasSrcSnap && !snapshotOlder(ancInfo, srcSnapInfo) {
-			// The source snapshot is at or before the branch point, so Target already descends from it.
-			return LineMergePlan{}, fmt.Errorf("%w: source snapshot %s has no changes past common ancestor %s (changes after the last checkpoint are discarded on restore; take a checkpoint before restore to keep and merge them)", ErrInvalidMergeSource, srcSnapInfo.Name, ancInfo.Name)
+		if hasSrcSnap && !snapshotOlder(info, srcSnapInfo) {
+			return "", SnapshotInfo{}, "", fmt.Errorf("%w: source snapshot %s has no changes past common ancestor %s (changes after the last checkpoint are discarded on restore; take a checkpoint before restore to keep and merge them)", ErrInvalidMergeSource, srcSnapInfo.Name, info.Name)
 		}
+		return ds, info, label, nil
 
 	case idxL == 0:
 		// TargetLine is an ancestor line of SourceLine (commonLine == TargetLine).
@@ -827,36 +854,23 @@ func ResolveLineAncestor(lines []Line, sourceLine *int, checkpoint string) (Line
 		origS := byLine[childS]
 		ds, info, label, ok := resolveBranchSnapshot(lines, byLine, commonLine, childS, origS.from)
 		if !ok {
-			return LineMergePlan{}, fmt.Errorf("%w: branch point %s from line %d to line %d is no longer available", ErrNoCommonAncestor, origS.from, commonLine, childS)
+			return "", SnapshotInfo{}, "", fmt.Errorf("%w: branch point %s from line %d to line %d is no longer available", ErrNoCommonAncestor, origS.from, commonLine, childS)
 		}
-		ancDS, ancInfo, ancLabel = ds, info, label
+		return ds, info, label, nil
 
 	default:
 		// Sibling/cousin lines branching off commonLine via childS and childL.
-		childL := chainL[idxL-1]
-		childS := chainS[idxS-1]
-		origL := byLine[childL]
-		origS := byLine[childS]
-		dsL, infoL, labelL, ok1 := resolveBranchSnapshot(lines, byLine, commonLine, childL, origL.from)
-		dsS, infoS, labelS, ok2 := resolveBranchSnapshot(lines, byLine, commonLine, childS, origS.from)
+		childL, childS := chainL[idxL-1], chainS[idxS-1]
+		dsL, infoL, labelL, ok1 := resolveBranchSnapshot(lines, byLine, commonLine, childL, byLine[childL].from)
+		dsS, infoS, labelS, ok2 := resolveBranchSnapshot(lines, byLine, commonLine, childS, byLine[childS].from)
 		if !ok1 || !ok2 {
-			return LineMergePlan{}, fmt.Errorf("%w: branch point on line %d is no longer available", ErrNoCommonAncestor, commonLine)
+			return "", SnapshotInfo{}, "", fmt.Errorf("%w: branch point on line %d is no longer available", ErrNoCommonAncestor, commonLine)
 		}
 		if infoL.Name == infoS.Name || snapshotOlder(infoL, infoS) {
-			ancDS, ancInfo, ancLabel = dsL, infoL, labelL
-		} else {
-			ancDS, ancInfo, ancLabel = dsS, infoS, labelS
+			return dsL, infoL, labelL, nil
 		}
+		return dsS, infoS, labelS, nil
 	}
-
-	if plan.SourceSnapshot.Name != "" && plan.SourceSnapshot.Name == ancInfo.Name {
-		return LineMergePlan{}, fmt.Errorf("%w: source is identical to common ancestor %s", ErrInvalidMergeSource, ancLabel)
-	}
-
-	plan.AncestorSnapshot = Snapshot{Dataset: ancDS, Name: ancInfo.Name}
-	plan.AncestorLabel = ancLabel
-	plan.AncestorRuntime = ancInfo.Props[PropRuntime]
-	return plan, nil
 }
 
 func findSnapshotInfo(lines []Line, snapName string) (string, SnapshotInfo, bool) {

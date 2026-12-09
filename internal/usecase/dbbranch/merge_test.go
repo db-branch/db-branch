@@ -995,3 +995,35 @@ func TestMergeBranch_統計更新中のマージとロールバックでstatsを
 		t.Fatalf("expected StatsUpdating == false after background vacuumdb completes, got %+v", got)
 	}
 }
+
+func TestValidateMerge_エンジン別見積もりとDryRunとMemAvailable安全策(t *testing.T) {
+	z, _ := newMergeEnv(t)
+	// Add 2 running PostgreSQL branches (2*192 = 384 MiB) plus branch x (MySQL = 576 MiB).
+	for _, n := range []string{"pg1", "pg2"} {
+		_ = z.store.PutBranch(ctx, domain.Branch{
+			Name: name(n), Base: name("prod"), Node: "node1",
+			Runtime: domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"}, Status: domain.BranchReady,
+		})
+	}
+	// Budget 800 MiB (HostMemory 1067 -> floor(800.25) = 800).
+	// Normal merge stops x (576 MiB): 384 (2*PG) + 384 (3 temp) = 768 <= 800 -> fits!
+	z.svc.HostMemory = func() (uint64, uint64) { return 1067, 0 }
+	if _, err := z.svc.ValidateMerge(ctx, dbbranch.MergeBranchRequest{Name: name("x"), SourceLine: intPtr(0)}); err != nil {
+		t.Fatalf("normal merge stopping x should fit (384+384 <= 800): %v", err)
+	}
+	// DryRun keeps x running: 576 (MySQL) + 384 (2*PG) + 384 (temp) = 1344 > 800 -> ErrNoCapacity with breakdown.
+	_, err := z.svc.ValidateMerge(ctx, dbbranch.MergeBranchRequest{Name: name("x"), SourceLine: intPtr(0), DryRun: true})
+	if !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "mysql: 1×576 MiB") || !strings.Contains(err.Error(), "postgres: 2×192 MiB") {
+		t.Fatalf("dry-run overflow err = %v", err)
+	}
+
+	// HostMetrics MemAvailable guard: 400 MiB available < 384 temp + 256 reserve (640 MiB).
+	z.svc.HostMemory = func() (uint64, uint64) { return 8192, 0 }
+	z.svc.HostMetrics = func() *domain.Metrics {
+		return &domain.Metrics{Time: z.now, MemTotal: 8192 << 20, MemUsed: (8192 - 400) << 20}
+	}
+	_, err = z.svc.ValidateMerge(ctx, dbbranch.MergeBranchRequest{Name: name("x"), SourceLine: intPtr(0)})
+	if !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "400 MiB available") {
+		t.Fatalf("HostMetrics merge guard err = %v", err)
+	}
+}

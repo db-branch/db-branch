@@ -267,7 +267,7 @@ ZFS は空きメモリの大半を ARC に使おうとする。初期設定の�
   - データセットは `primarycache=all` のままにする（一般的な「DB は metadata のみ」という設定は、ブランチ用途では逆効果）
   - **OpenZFS 2.3 以降の注意**: OpenZFS 2.2 では `O_DIRECT` でも ARC を経由して共有されるが、OpenZFS 2.3 で新設された `direct` プロパティの既定値は `standard`（`O_DIRECT` 時は ARC をバイパス）となっている。共有 ARC による集約効率を優先する場合はデータセットへ `direct=disabled` を設定するなどの確認が必要になる（実測比較は [performance.md](performance.md)）
   - ブランチの DB 側キャッシュは小さくする（既定: InnoDB バッファプール 128MB、shared_buffers 128MB。ブランチ作成時に変更できる）
-- **メモリの予算**: ノードの物理メモリ = OS の予備 + ARC の上限 + ブランチごとの DB メモリの合計。配置スケジューラ（§9）はこの予算を超えるブランチを置かない（スケジューラ既定は `128 + 256 = 384 MB`/本で計算するが、MySQL 8.4 の実測 RSS は約 `408〜410 MB`/本となるため、[performance.md](performance.md) のサイジング目安も参照）
+- **メモリの予算**: ノードの物理メモリ = OS の予備 + ARC の上限 + ブランチごとの DB メモリの合計。配置スケジューラ（§9）はこの予算を超えるブランチを置かない（1 本あたりの見積もりは `branch.memory_mb` + エンジンごとの固定分で、既定は MySQL / MariaDB `128 + 448 = 576 MB`、PostgreSQL `128 + 64 = 192 MB`。詳細は [resource-limits.md](resource-limits.md)、ノードごとの目安は [performance.md](performance.md)）
 
 ### データセットのプロパティ
 

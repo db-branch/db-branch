@@ -69,59 +69,92 @@ func (s *Store) WriteBackup(w io.Writer, node string, now time.Time) error {
 // branches are not restored, since their data is not in the backup; the
 // summary lists them.
 func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreSummary, error) {
+	b, err := readBackupFile(r)
+	if err != nil {
+		return domain.RestoreSummary{}, err
+	}
+	res := &backupRestorer{
+		ctx:   ctx,
+		store: s,
+		sum:   domain.RestoreSummary{TakenAt: b.TakenAt, Node: b.Node, SkippedBases: []string{}, SkippedBranches: []string{}},
+	}
+	res.restoreAdminAndUsers(b)
+	res.restoreSettingsAndTokens(b)
+	res.restoreModules(b)
+	res.restoreRuntimes(b)
+	recordSkippedEntities(b, &res.sum)
+	return res.sum, errors.Join(res.errs...)
+}
+
+func readBackupFile(r io.Reader) (backupFile, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
-		return domain.RestoreSummary{}, fmt.Errorf("not a db-branch backup: %w", err)
+		return backupFile{}, fmt.Errorf("not a db-branch backup: %w", err)
 	}
 	defer zr.Close()
 	lr := &io.LimitedReader{R: zr, N: MaxBackupBytes + 1}
 	var b backupFile
 	if err := json.NewDecoder(lr).Decode(&b); err != nil {
 		if lr.N <= 0 {
-			return domain.RestoreSummary{}, fmt.Errorf("%w: a backup expands to at most %d bytes", domain.ErrTooLarge, MaxBackupBytes)
+			return backupFile{}, fmt.Errorf("%w: a backup expands to at most %d bytes", domain.ErrTooLarge, MaxBackupBytes)
 		}
-		return domain.RestoreSummary{}, fmt.Errorf("reading backup: %w", err)
+		return backupFile{}, fmt.Errorf("reading backup: %w", err)
 	}
 	if b.Format != BackupFormat {
-		return domain.RestoreSummary{}, fmt.Errorf("%w %d (this version reads %d)", ErrBackupFormat, b.Format, BackupFormat)
+		return backupFile{}, fmt.Errorf("%w %d (this version reads %d)", ErrBackupFormat, b.Format, BackupFormat)
 	}
-	sum := domain.RestoreSummary{TakenAt: b.TakenAt, Node: b.Node, SkippedBases: []string{}, SkippedBranches: []string{}}
-	var errs []error
-	apply := func(err error, n *int) {
-		if err != nil {
-			errs = append(errs, err)
-		} else if n != nil {
-			*n++
-		}
+	return b, nil
+}
+
+type backupRestorer struct {
+	ctx   context.Context
+	store *Store
+	sum   domain.RestoreSummary
+	errs  []error
+}
+
+func (r *backupRestorer) apply(err error, n *int) {
+	if err != nil {
+		r.errs = append(r.errs, err)
+	} else if n != nil {
+		*n++
 	}
+}
+
+func (r *backupRestorer) restoreAdminAndUsers(b backupFile) {
 	if b.Admin != nil {
-		err := s.Apply(ctx, SetAdmin(*b.Admin))
-		sum.Admin = err == nil
-		apply(err, nil)
+		err := r.store.Apply(r.ctx, SetAdmin(*b.Admin))
+		r.sum.Admin = err == nil
+		r.apply(err, nil)
 	}
 	for _, u := range b.Users {
-		apply(s.PutUser(ctx, u), &sum.Users)
+		r.apply(r.store.PutUser(r.ctx, u), &r.sum.Users)
 	}
-	if b.Admin != nil && len(b.Admin.Hash) > 0 && s.ClusterProtocol() >= domain.ProtocolUsers {
-		if _, hasAdmin := b.Users[domain.AdminUserID]; !hasAdmin {
-			gen := b.Admin.Generation
-			if cur, err := s.GetUser(ctx, domain.AdminUserID); err == nil && cur.SessionGen+1 > gen {
-				gen = cur.SessionGen + 1
-			}
-			u := domain.User{
-				ID:         domain.AdminUserID,
-				Name:       domain.AdminUserID,
-				Salt:       append([]byte(nil), b.Admin.Salt...),
-				Hash:       append([]byte(nil), b.Admin.Hash...),
-				MustChange: b.Admin.MustChange,
-				SessionGen: gen,
-				CreatedAt:  b.Admin.UpdatedAt,
-				UpdatedAt:  b.Admin.UpdatedAt,
-			}
-			apply(s.PutUser(ctx, u), nil)
-		}
+	if b.Admin == nil || len(b.Admin.Hash) == 0 || r.store.ClusterProtocol() < domain.ProtocolUsers {
+		return
 	}
-	current := s.fsm.State().Settings
+	if _, hasAdmin := b.Users[domain.AdminUserID]; hasAdmin {
+		return
+	}
+	gen := b.Admin.Generation
+	if cur, err := r.store.GetUser(r.ctx, domain.AdminUserID); err == nil && cur.SessionGen+1 > gen {
+		gen = cur.SessionGen + 1
+	}
+	u := domain.User{
+		ID:         domain.AdminUserID,
+		Name:       domain.AdminUserID,
+		Salt:       append([]byte(nil), b.Admin.Salt...),
+		Hash:       append([]byte(nil), b.Admin.Hash...),
+		MustChange: b.Admin.MustChange,
+		SessionGen: gen,
+		CreatedAt:  b.Admin.UpdatedAt,
+		UpdatedAt:  b.Admin.UpdatedAt,
+	}
+	r.apply(r.store.PutUser(r.ctx, u), nil)
+}
+
+func (r *backupRestorer) restoreSettingsAndTokens(b backupFile) {
+	current := r.store.fsm.State().Settings
 	for scope, v := range b.Settings {
 		if scope == domain.SeatScope {
 			continue // an older ledger would only take people's recent logins away
@@ -133,73 +166,90 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 		for k, x := range v {
 			merged[k] = x
 		}
-		apply(s.PutSettings(ctx, scope, merged), &sum.Settings)
+		r.apply(r.store.PutSettings(r.ctx, scope, merged), &r.sum.Settings)
 	}
 	for _, t := range b.Tokens {
-		apply(s.PutToken(ctx, t), &sum.Tokens)
+		r.apply(r.store.PutToken(r.ctx, t), &r.sum.Tokens)
 	}
-	if s.ClusterProtocol() >= domain.ProtocolMCPOAuth {
+	if r.store.ClusterProtocol() >= domain.ProtocolMCPOAuth {
 		for _, c := range b.OAuthClients {
-			apply(s.PutOAuthClient(ctx, c), nil)
+			r.apply(r.store.PutOAuthClient(r.ctx, c), nil)
 		}
 		for _, g := range b.OAuthGrants {
-			apply(s.PutOAuthGrant(ctx, g), nil)
+			r.apply(r.store.PutOAuthGrant(r.ctx, g), nil)
 		}
 	}
+}
+
+func (r *backupRestorer) restoreModules(b backupFile) {
 	for _, m := range b.Modules {
-		apply(s.PutModule(ctx, m), &sum.Modules)
+		r.apply(r.store.PutModule(r.ctx, m), &r.sum.Modules)
 	}
 	for module, records := range b.ModuleData {
 		for k, v := range records {
-			apply(s.PutModuleData(ctx, module, k, v), &sum.ModuleData)
+			r.apply(r.store.PutModuleData(r.ctx, module, k, v), &r.sum.ModuleData)
 		}
 	}
 	for _, u := range b.RouteUsers {
-		apply(s.PutRouteUser(ctx, u), &sum.RouteUsers)
+		r.apply(r.store.PutRouteUser(r.ctx, u), &r.sum.RouteUsers)
 	}
+}
+
+func (r *backupRestorer) restoreRuntimes(b backupFile) {
 	for rt, on := range b.Runtimes {
 		ref, err := domain.ParseRuntimeRef(rt)
 		if on && err == nil {
-			apply(s.AddRuntime(ctx, ref), &sum.Runtimes)
+			r.apply(r.store.AddRuntime(r.ctx, ref), &r.sum.Runtimes)
 		}
 	}
-	if s.ClusterProtocol() >= domain.ProtocolRuntimeArtifacts {
-		for rt, byPlatform := range b.RuntimeArtifacts {
-			ref, err := domain.ParseRuntimeRef(rt)
-			if err != nil {
-				continue
+	if r.store.ClusterProtocol() >= domain.ProtocolRuntimeArtifacts {
+		r.restoreRuntimeArtifacts(b.RuntimeArtifacts)
+	}
+	if r.store.ClusterProtocol() >= domain.ProtocolRuntimeExtensions {
+		r.restoreRuntimeExtensions(b.RuntimeExtensions, b.RuntimeExtensionArtifacts)
+	}
+}
+
+func (r *backupRestorer) restoreRuntimeArtifacts(all map[string]map[string][]domain.Artifact) {
+	for rt, byPlatform := range all {
+		ref, err := domain.ParseRuntimeRef(rt)
+		if err != nil {
+			continue
+		}
+		for platform, arts := range byPlatform {
+			if len(arts) > 0 {
+				r.apply(r.store.PutRuntimeArtifacts(r.ctx, ref, platform, arts), nil)
 			}
-			for platform, arts := range byPlatform {
-				if len(arts) > 0 {
-					apply(s.PutRuntimeArtifacts(ctx, ref, platform, arts), nil)
+		}
+	}
+}
+
+func (r *backupRestorer) restoreRuntimeExtensions(exts map[string]map[string]domain.InstalledExtension, arts map[string]map[string]map[string][]domain.Artifact) {
+	for rt, byExt := range exts {
+		ref, err := domain.ParseRuntimeRef(rt)
+		if err != nil {
+			continue
+		}
+		for _, ext := range byExt {
+			r.apply(r.store.AddRuntimeExtension(r.ctx, ref, ext), nil)
+		}
+	}
+	for rt, byExt := range arts {
+		ref, err := domain.ParseRuntimeRef(rt)
+		if err != nil {
+			continue
+		}
+		for extName, byPlatform := range byExt {
+			for platform, list := range byPlatform {
+				if len(list) > 0 {
+					r.apply(r.store.PutRuntimeExtensionArtifacts(r.ctx, ref, extName, platform, list), nil)
 				}
 			}
 		}
 	}
-	if s.ClusterProtocol() >= domain.ProtocolRuntimeExtensions {
-		for rt, byExt := range b.RuntimeExtensions {
-			ref, err := domain.ParseRuntimeRef(rt)
-			if err != nil {
-				continue
-			}
-			for _, ext := range byExt {
-				apply(s.AddRuntimeExtension(ctx, ref, ext), nil)
-			}
-		}
-		for rt, byExt := range b.RuntimeExtensionArtifacts {
-			ref, err := domain.ParseRuntimeRef(rt)
-			if err != nil {
-				continue
-			}
-			for extName, byPlatform := range byExt {
-				for platform, arts := range byPlatform {
-					if len(arts) > 0 {
-						apply(s.PutRuntimeExtensionArtifacts(ctx, ref, extName, platform, arts), nil)
-					}
-				}
-			}
-		}
-	}
+}
+
+func recordSkippedEntities(b backupFile, sum *domain.RestoreSummary) {
 	for n := range b.Bases {
 		sum.SkippedBases = append(sum.SkippedBases, n)
 	}
@@ -208,5 +258,4 @@ func (s *Store) RestoreBackup(ctx context.Context, r io.Reader) (domain.RestoreS
 	}
 	sort.Strings(sum.SkippedBases)
 	sort.Strings(sum.SkippedBranches)
-	return sum, errors.Join(errs...)
 }

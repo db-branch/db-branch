@@ -18,9 +18,9 @@ var ErrNoFreePort = errors.New("no free port")
 // the API forwards such requests to that node.
 var ErrOtherNode = errors.New("held by another node")
 
-// ServerOverheadMB is what a database server uses beyond its own cache
-// (connections, buffers, the binary itself), for placement.
-const ServerOverheadMB = 256
+// ServerOverheadMB is the fallback memory (MiB) a database server uses beyond
+// its own cache when the engine does not declare one.
+const ServerOverheadMB = domain.DefaultServerOverheadMB
 
 // PortRange is the inclusive range of TCP ports handed to database servers.
 type PortRange struct{ Min, Max int }
@@ -66,6 +66,9 @@ type Service struct {
 	// placement on a single node (a cluster's nodes report them in their
 	// heartbeats). Nil: unknown, and the memory budget is not enforced.
 	HostMemory func() (memoryMB, arcMaxMB uint64)
+	// HostMetrics optionally reports the latest host memory/load sample for
+	// single-node placement safety checks (MemAvailable guard). Nil: skipped.
+	HostMetrics func() *domain.Metrics
 	// DownAfter is how long without a heartbeat marks a node down.
 	DownAfter time.Duration
 	Ports     PortRange
@@ -146,8 +149,9 @@ type Service struct {
 	refreshMu sync.Mutex
 	running   map[domain.Name]bool
 
-	// limits guards MemoryMB and Ports, which settings change at runtime.
-	limits sync.RWMutex
+	// limits guards MemoryMB, Ports and overheadsMap, which settings change at runtime.
+	limits       sync.RWMutex
+	overheadsMap map[domain.Engine]int
 	// replicating keeps one Replicate at a time.
 	replicating sync.Mutex
 	// mu serializes check-and-reserve steps (names, ports, status changes).
@@ -180,6 +184,62 @@ func (s *Service) portRange() PortRange {
 	s.limits.RLock()
 	defer s.limits.RUnlock()
 	return s.Ports
+}
+
+// SetOverheads overrides the per-engine memory overhead (in MiB) used for
+// placement. Nil or empty clears overrides back to engine defaults.
+func (s *Service) SetOverheads(overheads map[domain.Engine]int) {
+	var cp map[domain.Engine]int
+	if len(overheads) > 0 {
+		cp = make(map[domain.Engine]int, len(overheads))
+		for k, v := range overheads {
+			cp[k] = v
+		}
+	}
+	s.limits.Lock()
+	defer s.limits.Unlock()
+	s.overheadsMap = cp
+}
+
+func (s *Service) overheads() map[domain.Engine]int {
+	s.limits.RLock()
+	defer s.limits.RUnlock()
+	if len(s.overheadsMap) == 0 {
+		return nil
+	}
+	cp := make(map[domain.Engine]int, len(s.overheadsMap))
+	for k, v := range s.overheadsMap {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (s *Service) newPlacement(engine domain.Engine) domain.Placement {
+	return domain.Placement{
+		EngineBudget: true,
+		CacheMB:      s.memory(),
+		Overheads:    s.overheads(),
+		Engine:       engine,
+		Now:          s.Clock(),
+		DownAfter:    s.DownAfter,
+	}
+}
+
+// placementBranches returns all branches, normalizing empty Node to s.Node on
+// single-node deployments so legacy records are counted in memory budgets.
+func (s *Service) placementBranches(ctx context.Context) ([]domain.Branch, error) {
+	branches, err := s.Store.ListBranches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.Nodes == nil {
+		for i := range branches {
+			if branches[i].Node == "" {
+				branches[i].Node = s.Node
+			}
+		}
+	}
+	return branches, nil
 }
 
 // ResetSnapshot is the per-branch snapshot taken right after init SQL.

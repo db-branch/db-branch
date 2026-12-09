@@ -51,6 +51,12 @@ func coreSettings(cfg config.Config) []ext.Setting {
 	return []ext.Setting{
 		{Key: "branch.memory_mb", Label: "Branch memory (MB)", Type: "int", Default: strconv.Itoa(cfg.Branch.MemoryMB),
 			Help: "InnoDB buffer pool / shared_buffers of each branch server. Branches started from now on use it."},
+		{Key: "branch.mysql_overhead_mb", Label: "MySQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMySQLOverheadMB),
+			Help: "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
+		{Key: "branch.mariadb_overhead_mb", Label: "MariaDB overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultMariaDBOverheadMB),
+			Help: "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches."},
+		{Key: "branch.postgres_overhead_mb", Label: "PostgreSQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultPostgresOverheadMB),
+			Help: "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches."},
 		{Key: "branch.max_checkpoints", Label: "Checkpoints per branch", Type: "int", Default: strconv.Itoa(domain.DefaultMaxCheckpoints),
 			Help: "The most checkpoints you take yourself that one branch may hold, over all its lines of history. Automatic checkpoints such as before-upgrade-* (or legacy before-restore-*) are not counted: the newest five are kept, older ones are deleted. Each checkpoint keeps the data it protects, so it uses disk space as the branch changes. 0: none."},
 		{Key: "branch.default_ttl", Label: "Default TTL", Type: "duration", Default: "",
@@ -126,13 +132,43 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	mods []*plugin.Loaded, moduleSettings map[string][]ext.Setting, loadedNames []string, loadedRuntimes map[string]string, nodes func() int,
 	problems *moduleProblems, arc *arcNode, rolled func(context.Context) map[string]string, rolling func(context.Context) bool, leading func() bool, log *slog.Logger,
 	fetchModuleArt func(context.Context, string, string, string) (io.ReadCloser, error)) func() {
+	set := newCoreSettingsService(cfg, moduleSettings, arc)
+	if st, ok := svc.Store.(domain.SettingsStore); ok {
+		set.Store = st
+		srv.Settings = set
+		srv.Preferences = st
+	}
+	applier := newSettingsApplier(ctx, cfg, svc, srv, set, mods, nodes, problems, arc, log)
+	// The licence service exists before the modules are managed.
+	lic := &licensing.Service{Root: licenseRoot(), Clock: time.Now, Nodes: nodes, Settings: set}
+	applier.apply()
+	srv.SyncSettings = applier.apply
+	go every(ctx, 5*time.Second, applier.apply)
+
+	store, ok := svc.Store.(domain.ModuleStore)
+	if !ok {
+		return func() {}
+	}
+	mgr := newClusterModuleService(cfg, svc, set, store, rolled, rolling, fetchModuleArt)
+	srv.ModuleAdmin = mgr
+	notifyFn := wireLicensingAndSeats(ctx, cfg, svc, srv, lic, mgr, leading, log)
+	srv.PendingModules = pendingModulesFunc(store, srv, loadedNames, loadedRuntimes)
+	return startModuleSyncer(ctx, mgr, problems, srv, notifyFn, log)
+}
+
+func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.Setting, arc *arcNode) *settings.Service {
 	checkNotifyURL := func(v string) error {
 		return notifier.ValidateURL(v, cfg.Notify.AllowPrivateIPs)
 	}
-	set := &settings.Service{Core: coreSettings(cfg), Modules: func() map[string][]ext.Setting { return moduleSettings },
+	return &settings.Service{
+		Core:    coreSettings(cfg),
+		Modules: func() map[string][]ext.Setting { return moduleSettings },
 		Checks: map[string]func(string) error{
-			"zfs.arc_max":               arc.ctl.Check,
-			"branch.max_checkpoints":    settings.NonNegativeInt,
+			"zfs.arc_max":                 arc.ctl.Check,
+			"branch.mysql_overhead_mb":    settings.NonNegativeInt,
+			"branch.mariadb_overhead_mb":  settings.NonNegativeInt,
+			"branch.postgres_overhead_mb": settings.NonNegativeInt,
+			"branch.max_checkpoints":      settings.NonNegativeInt,
 			"branch.refquota_gb":        settings.NonNegativeInt,
 			"base.refresh_max_gb":       settings.NonNegativeInt,
 			"branch.max_per_user":       settings.NonNegativeInt,
@@ -142,234 +178,318 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 			"cluster.join_token_ttl":    positiveDuration,
 			domain.PublicOriginSetting:  func(v string) error { _, err := domain.ValidatePublicOrigin(v); return err },
 			domain.ModulesListedSetting: domain.ValidateListedModules,
-		}}
-	if st, ok := svc.Store.(domain.SettingsStore); ok {
-		set.Store = st
-		srv.Settings = set
-		srv.Preferences = st
+		},
 	}
-	var defaultTTL, sessionTTL, anonTTL, anonMax, anonRate atomic.Int64
-	var openPassword atomic.Value
-	openPassword.Store("dbbranch")
-	anonTTL.Store(int64(24 * time.Hour))
-	anonMax.Store(10)
-	anonRate.Store(5)
-	svc.OpenPassword = func() string { return openPassword.Load().(string) }
-	srv.Anonymous = func() (time.Duration, int) { return time.Duration(anonTTL.Load()), int(anonMax.Load()) }
-	srv.AnonymousRate = func() int { return int(anonRate.Load()) }
-	var auditFailClosed atomic.Bool
-	srv.AuditFailClosed = auditFailClosed.Load
-	var publicOrigin atomic.Value
-	publicOrigin.Store("")
-	srv.PublicURL = loadString(&publicOrigin)
-	srv.DefaultTTL = func() time.Duration { return time.Duration(defaultTTL.Load()) }
-	srv.Auth.TTL = func() time.Duration { return time.Duration(sessionTTL.Load()) }
-	// The licence service exists before the modules are managed.
-	lic := &licensing.Service{Root: licenseRoot(), Clock: time.Now, Nodes: nodes, Settings: set}
-	var applyMu sync.Mutex
-	var cfgMu sync.Mutex
-	applied := map[string]string{}
-	inFlight := map[string]bool{}
-	apply := func() {
-		applyMu.Lock()
-		defer applyMu.Unlock()
-		if set.Store == nil {
-			return
-		}
-		if v, err := set.Values(ctx, settings.CoreScope); err == nil {
-			mem, _ := strconv.Atoi(v["branch.memory_mb"])
-			lo, _ := strconv.Atoi(v["ports.min"])
-			hi, _ := strconv.Atoi(v["ports.max"])
-			if mem > 0 && lo > 0 && hi >= lo {
-				svc.SetLimits(mem, dbbranch.PortRange{Min: lo, Max: hi})
-			}
-			cfgMu.Lock()
-			portsApplied := lo > 0 && hi >= lo && applied["core:ports"] != v["ports.min"]+"-"+v["ports.max"]
-			if portsApplied {
-				applied["core:ports"] = v["ports.min"] + "-" + v["ports.max"]
-			}
-			cfgMu.Unlock()
-			if portsApplied {
-				// Keep outgoing connections off the branch ports, or a server
-				// started on a port one of them holds fails ("Address already in use").
-				if changed, err := portreserve.Reserve(lo, hi); err != nil {
-					log.Warn("reserving the branch ports", "min", lo, "max", hi, "err", err)
-				} else if changed {
-					log.Info("reserved the branch ports (net.ipv4.ip_local_reserved_ports)", "min", lo, "max", hi)
-				}
-			}
-			d, _ := time.ParseDuration(v["branch.default_ttl"])
-			defaultTTL.Store(int64(d))
-			d, _ = time.ParseDuration(v["console.session_ttl"])
-			sessionTTL.Store(int64(d))
-			if pw := v["branch.open_password"]; validOpenPassword(pw) {
-				openPassword.Store(pw)
-			}
-			if d, err := time.ParseDuration(v["branch.anonymous_ttl"]); err == nil && d > 0 {
-				anonTTL.Store(int64(d))
-			}
-			if n, err := strconv.Atoi(v["branch.anonymous_max"]); err == nil && n >= 0 {
-				anonMax.Store(int64(n))
-			}
-			if n, err := strconv.Atoi(v["branch.anonymous_rate"]); err == nil && n >= 0 {
-				anonRate.Store(int64(n))
-			}
-			if n, err := strconv.Atoi(v["branch.max_checkpoints"]); err == nil && n >= 0 {
-				maxCheckpoints.Store(int64(n))
-			}
-			if n, err := strconv.Atoi(v["branch.refquota_gb"]); err == nil && n >= 0 {
-				refQuotaGB.Store(int64(n))
-			}
-			if n, err := strconv.Atoi(v["branch.max_per_user"]); err == nil && n >= 0 {
-				maxPerUser.Store(int64(n))
-			}
-			if n, err := strconv.Atoi(v["base.refresh_max_gb"]); err == nil && n >= 0 {
-				refreshMaxGB.Store(int64(n))
-			}
-			d, _ = time.ParseDuration(v["branch.max_ttl"])
-			maxBranchTTL.Store(int64(max(d, 0)))
-			pruneSnapshots.Store(v["base.prune_snapshots"] != "false")
-			updateAutoCheck.Store(v["update.auto_check"] == "true")
-			closed, _ := strconv.ParseBool(v["audit.fail_closed"])
-			auditFailClosed.Store(closed)
-			if d, err := time.ParseDuration(v["backup.interval"]); err == nil && d >= 0 {
-				backupEvery.Store(int64(d))
-			}
-			if n, err := strconv.Atoi(v["backup.keep"]); err == nil && n > 0 {
-				backupKeep.Store(int64(n))
-			}
-			if dir := v["backup.dir"]; dir == "" {
-				backupPath.Store("")
-				cfgMu.Lock()
-				delete(applied, "core:backup.dir.err")
-				cfgMu.Unlock()
-			} else if err := backupdir.ValidatePath(dir); err != nil {
-				backupPath.Store("")
-				cfgMu.Lock()
-				seenErr := applied["core:backup.dir.err"]
-				if seenErr != dir {
-					applied["core:backup.dir.err"] = dir
-				}
-				cfgMu.Unlock()
-				if seenErr != dir {
-					log.Warn("ignoring invalid backup.dir setting", "dir", dir, "err", err)
-				}
-			} else {
-				backupPath.Store(dir)
-				cfgMu.Lock()
-				delete(applied, "core:backup.dir.err")
-				cfgMu.Unlock()
-			}
-			notifySlack.Store(v["notify.slack_url"])
-			notifyWebhook.Store(v["notify.webhook_url"])
-			notifySecret.Store(v["notify.webhook_secret"])
-			if d, err := time.ParseDuration(v["notify.expiry_warning"]); err == nil && d >= 0 {
-				notifyWarn.Store(int64(d))
-			}
-			if mb, err := strconv.ParseInt(v["upload.max_mb"], 10, 64); err == nil && mb > 0 {
-				uploadMaxBytes.Store(mb << 20)
-			}
-			if d, err := time.ParseDuration(v["cluster.join_token_ttl"]); err == nil && d > 0 {
-				clusterJoinTokenTTL.Store(int64(d))
-			}
-			pub, perr := domain.ValidatePublicOrigin(v[domain.PublicOriginSetting])
-			if perr != nil || pub == "" {
-				if p, cerr := domain.ValidatePublicOrigin(cfg.Console.PublicURL); cerr == nil && p != "" {
-					pub = p
-				} else if av, aerr := set.Values(ctx, "auth"); aerr == nil {
-					for _, raw := range []string{av["public_url"], av["sso_public_url"]} {
-						if p, serr := domain.ValidatePublicOrigin(raw); serr == nil && p != "" {
-							pub = p
-							break
-						}
-					}
-				}
-			}
-			publicOrigin.Store(pub)
-			arc.sync(v["zfs.arc_max"], log)
-		}
-		core, _ := set.Values(ctx, settings.CoreScope)
-		// Modules older than Free read _trial to run without a key; give them
-		// today so they keep working until they are updated. Current modules
-		// and the core ignore it.
-		trial := time.Now().UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
-		timeout := moduleCallTimeout
-		type cfgTask struct {
-			mod     *plugin.Loaded
-			values  map[string]string
-			payload string
-		}
-		var tasks []cfgTask
-		for _, m := range mods {
-			if m.Module.Configurable == nil {
-				continue
-			}
-			v, err := set.Values(ctx, m.Info.Name)
-			if err != nil {
-				v = map[string]string{} // a module without settings still gets the licence
-			}
-			v[ext.LicenseKey], v[ext.NodesKey], v[ext.TrialKey], v[ext.AuditFailClosedKey] =
-				core["license.key"], strconv.Itoa(nodes()), trial, strconv.FormatBool(auditFailClosed.Load())
-			b, _ := json.Marshal(v)
-			payload := string(b)
-			cfgMu.Lock()
-			busy := inFlight[m.Info.Name]
-			donePayload := applied[m.Info.Name]
-			if !busy && donePayload != payload {
-				inFlight[m.Info.Name] = true
-				tasks = append(tasks, cfgTask{mod: m, values: v, payload: payload})
-			}
-			cfgMu.Unlock()
-		}
-		if len(tasks) > 0 {
-			var wg sync.WaitGroup
-			for _, t := range tasks {
-				wg.Add(1)
-				go func(t cfgTask) {
-					defer wg.Done()
-					callCtx, cancel := context.WithTimeout(ctx, timeout)
-					err := t.mod.Module.Configurable.Configure(callCtx, t.values)
-					cancel()
-					cfgMu.Lock()
-					delete(inFlight, t.mod.Info.Name)
-					if err == nil {
-						applied[t.mod.Info.Name] = t.payload
-					} else {
-						delete(applied, t.mod.Info.Name)
-					}
-					cfgMu.Unlock()
-					if err != nil {
-						if problems.set(t.mod.Info.Name, err.Error()) {
-							log.Warn("configuring module", "module", t.mod.Info.Name, "err", err)
-						}
-						return
-					}
-					if problems.set(t.mod.Info.Name, "") {
-						log.Info("module configured", "module", t.mod.Info.Name)
-					}
-				}(t)
-			}
-			if waitGroupTimeout(ctx, &wg, timeout+50*time.Millisecond) {
-				cfgMu.Lock()
-				for _, t := range tasks {
-					if inFlight[t.mod.Info.Name] {
-						if problems.set(t.mod.Info.Name, fmt.Sprintf("configure timed out after %s", timeout)) {
-							log.Warn("configuring module timed out", "module", t.mod.Info.Name, "timeout", timeout)
-						}
-					}
-				}
-				cfgMu.Unlock()
-			}
-		}
-	}
-	apply()
-	srv.SyncSettings = apply
-	go every(ctx, 5*time.Second, apply)
+}
 
-	store, ok := svc.Store.(domain.ModuleStore)
-	if !ok {
-		return func() {}
+type moduleCfgTask struct {
+	mod     *plugin.Loaded
+	values  map[string]string
+	payload string
+}
+
+type settingsApplier struct {
+	ctx             context.Context
+	cfg             config.Config
+	svc             *dbbranch.Service
+	set             *settings.Service
+	mods            []*plugin.Loaded
+	nodes           func() int
+	problems        *moduleProblems
+	arc             *arcNode
+	log             *slog.Logger
+	defaultTTL      atomic.Int64
+	sessionTTL      atomic.Int64
+	anonTTL         atomic.Int64
+	anonMax         atomic.Int64
+	anonRate        atomic.Int64
+	openPassword    atomic.Value
+	auditFailClosed atomic.Bool
+	publicOrigin    atomic.Value
+	applyMu         sync.Mutex
+	cfgMu           sync.Mutex
+	applied         map[string]string
+	inFlight        map[string]bool
+}
+
+func newSettingsApplier(ctx context.Context, cfg config.Config, svc *dbbranch.Service, srv *httpapi.Server, set *settings.Service, mods []*plugin.Loaded, nodes func() int, problems *moduleProblems, arc *arcNode, log *slog.Logger) *settingsApplier {
+	a := &settingsApplier{
+		ctx:      ctx,
+		cfg:      cfg,
+		svc:      svc,
+		set:      set,
+		mods:     mods,
+		nodes:    nodes,
+		problems: problems,
+		arc:      arc,
+		log:      log,
+		applied:  map[string]string{},
+		inFlight: map[string]bool{},
 	}
+	a.openPassword.Store("dbbranch")
+	a.anonTTL.Store(int64(24 * time.Hour))
+	a.anonMax.Store(10)
+	a.anonRate.Store(5)
+	a.publicOrigin.Store("")
+	svc.OpenPassword = func() string { return a.openPassword.Load().(string) }
+	srv.Anonymous = func() (time.Duration, int) { return time.Duration(a.anonTTL.Load()), int(a.anonMax.Load()) }
+	srv.AnonymousRate = func() int { return int(a.anonRate.Load()) }
+	srv.AuditFailClosed = a.auditFailClosed.Load
+	srv.PublicURL = loadString(&a.publicOrigin)
+	srv.DefaultTTL = func() time.Duration { return time.Duration(a.defaultTTL.Load()) }
+	srv.Auth.TTL = func() time.Duration { return time.Duration(a.sessionTTL.Load()) }
+	return a
+}
+
+func (a *settingsApplier) apply() {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+	if a.set.Store == nil {
+		return
+	}
+	if v, err := a.set.Values(a.ctx, settings.CoreScope); err == nil {
+		a.applyCoreSettings(v)
+	}
+	a.configureModules()
+}
+
+func (a *settingsApplier) applyCoreSettings(v map[string]string) {
+	mem, _ := strconv.Atoi(v["branch.memory_mb"])
+	lo, _ := strconv.Atoi(v["ports.min"])
+	hi, _ := strconv.Atoi(v["ports.max"])
+	if mem > 0 && lo > 0 && hi >= lo {
+		a.svc.SetLimits(mem, dbbranch.PortRange{Min: lo, Max: hi})
+	}
+	a.applyEngineOverheads(v)
+	a.reserveBranchPorts(lo, hi, v["ports.min"]+"-"+v["ports.max"])
+	a.applyCoreAtomics(v)
+	a.applyBackupDir(v["backup.dir"])
+	a.applyNotifySettings(v)
+	a.publicOrigin.Store(a.resolvePublicOrigin(v[domain.PublicOriginSetting]))
+	a.arc.sync(v["zfs.arc_max"], a.log)
+}
+
+func (a *settingsApplier) applyEngineOverheads(v map[string]string) {
+	overheads := map[domain.Engine]int{}
+	for eng, key := range map[domain.Engine]string{
+		domain.MySQL:    "branch.mysql_overhead_mb",
+		domain.MariaDB:  "branch.mariadb_overhead_mb",
+		domain.Postgres: "branch.postgres_overhead_mb",
+	} {
+		if n, err := strconv.Atoi(v[key]); err == nil && n >= 0 {
+			overheads[eng] = n
+		}
+	}
+	a.svc.SetOverheads(overheads)
+}
+
+func (a *settingsApplier) reserveBranchPorts(lo, hi int, rangeKey string) {
+	a.cfgMu.Lock()
+	portsApplied := lo > 0 && hi >= lo && a.applied["core:ports"] != rangeKey
+	if portsApplied {
+		a.applied["core:ports"] = rangeKey
+	}
+	a.cfgMu.Unlock()
+	if !portsApplied {
+		return
+	}
+	// Keep outgoing connections off the branch ports, or a server
+	// started on a port one of them holds fails ("Address already in use").
+	if changed, err := portreserve.Reserve(lo, hi); err != nil {
+		a.log.Warn("reserving the branch ports", "min", lo, "max", hi, "err", err)
+	} else if changed {
+		a.log.Info("reserved the branch ports (net.ipv4.ip_local_reserved_ports)", "min", lo, "max", hi)
+	}
+}
+
+func (a *settingsApplier) applyCoreAtomics(v map[string]string) {
+	d, _ := time.ParseDuration(v["branch.default_ttl"])
+	a.defaultTTL.Store(int64(d))
+	d, _ = time.ParseDuration(v["console.session_ttl"])
+	a.sessionTTL.Store(int64(d))
+	if pw := v["branch.open_password"]; validOpenPassword(pw) {
+		a.openPassword.Store(pw)
+	}
+	storePositiveDuration(&a.anonTTL, v["branch.anonymous_ttl"])
+	storeNonNegativeInt(&a.anonMax, v["branch.anonymous_max"])
+	storeNonNegativeInt(&a.anonRate, v["branch.anonymous_rate"])
+	storeNonNegativeInt(maxCheckpoints, v["branch.max_checkpoints"])
+	storeNonNegativeInt(refQuotaGB, v["branch.refquota_gb"])
+	storeNonNegativeInt(maxPerUser, v["branch.max_per_user"])
+	storeNonNegativeInt(refreshMaxGB, v["base.refresh_max_gb"])
+	d, _ = time.ParseDuration(v["branch.max_ttl"])
+	maxBranchTTL.Store(int64(max(d, 0)))
+	pruneSnapshots.Store(v["base.prune_snapshots"] != "false")
+	updateAutoCheck.Store(v["update.auto_check"] == "true")
+	closed, _ := strconv.ParseBool(v["audit.fail_closed"])
+	a.auditFailClosed.Store(closed)
+	if d, err := time.ParseDuration(v["backup.interval"]); err == nil && d >= 0 {
+		backupEvery.Store(int64(d))
+	}
+	if n, err := strconv.Atoi(v["backup.keep"]); err == nil && n > 0 {
+		backupKeep.Store(int64(n))
+	}
+}
+
+func storePositiveDuration(dst *atomic.Int64, raw string) {
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		dst.Store(int64(d))
+	}
+}
+
+func storeNonNegativeInt(dst *atomic.Int64, raw string) {
+	if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+		dst.Store(int64(n))
+	}
+}
+
+func (a *settingsApplier) applyBackupDir(dir string) {
+	if dir == "" {
+		backupPath.Store("")
+		a.cfgMu.Lock()
+		delete(a.applied, "core:backup.dir.err")
+		a.cfgMu.Unlock()
+		return
+	}
+	if err := backupdir.ValidatePath(dir); err != nil {
+		backupPath.Store("")
+		a.cfgMu.Lock()
+		seenErr := a.applied["core:backup.dir.err"]
+		if seenErr != dir {
+			a.applied["core:backup.dir.err"] = dir
+		}
+		a.cfgMu.Unlock()
+		if seenErr != dir {
+			a.log.Warn("ignoring invalid backup.dir setting", "dir", dir, "err", err)
+		}
+		return
+	}
+	backupPath.Store(dir)
+	a.cfgMu.Lock()
+	delete(a.applied, "core:backup.dir.err")
+	a.cfgMu.Unlock()
+}
+
+func (a *settingsApplier) applyNotifySettings(v map[string]string) {
+	notifySlack.Store(v["notify.slack_url"])
+	notifyWebhook.Store(v["notify.webhook_url"])
+	notifySecret.Store(v["notify.webhook_secret"])
+	if d, err := time.ParseDuration(v["notify.expiry_warning"]); err == nil && d >= 0 {
+		notifyWarn.Store(int64(d))
+	}
+	if mb, err := strconv.ParseInt(v["upload.max_mb"], 10, 64); err == nil && mb > 0 {
+		uploadMaxBytes.Store(mb << 20)
+	}
+	storePositiveDuration(clusterJoinTokenTTL, v["cluster.join_token_ttl"])
+}
+
+func (a *settingsApplier) resolvePublicOrigin(rawSetting string) string {
+	if pub, err := domain.ValidatePublicOrigin(rawSetting); err == nil && pub != "" {
+		return pub
+	}
+	if p, err := domain.ValidatePublicOrigin(a.cfg.Console.PublicURL); err == nil && p != "" {
+		return p
+	}
+	av, err := a.set.Values(a.ctx, "auth")
+	if err != nil {
+		return ""
+	}
+	for _, raw := range []string{av["public_url"], av["sso_public_url"]} {
+		if p, serr := domain.ValidatePublicOrigin(raw); serr == nil && p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func (a *settingsApplier) configureModules() {
+	core, _ := a.set.Values(a.ctx, settings.CoreScope)
+	// Modules older than Free read _trial to run without a key; give them
+	// today so they keep working until they are updated. Current modules
+	// and the core ignore it.
+	trial := time.Now().UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
+	tasks := a.collectModuleTasks(core, trial)
+	if len(tasks) > 0 {
+		a.runModuleTasks(tasks, moduleCallTimeout)
+	}
+}
+
+func (a *settingsApplier) collectModuleTasks(core map[string]string, trial string) []moduleCfgTask {
+	var tasks []moduleCfgTask
+	for _, m := range a.mods {
+		if m.Module.Configurable == nil {
+			continue
+		}
+		v, err := a.set.Values(a.ctx, m.Info.Name)
+		if err != nil {
+			v = map[string]string{} // a module without settings still gets the licence
+		}
+		v[ext.LicenseKey], v[ext.NodesKey], v[ext.TrialKey], v[ext.AuditFailClosedKey] =
+			core["license.key"], strconv.Itoa(a.nodes()), trial, strconv.FormatBool(a.auditFailClosed.Load())
+		b, _ := json.Marshal(v)
+		payload := string(b)
+		a.cfgMu.Lock()
+		busy := a.inFlight[m.Info.Name]
+		donePayload := a.applied[m.Info.Name]
+		if !busy && donePayload != payload {
+			a.inFlight[m.Info.Name] = true
+			tasks = append(tasks, moduleCfgTask{mod: m, values: v, payload: payload})
+		}
+		a.cfgMu.Unlock()
+	}
+	return tasks
+}
+
+func (a *settingsApplier) runModuleTasks(tasks []moduleCfgTask, timeout time.Duration) {
+	var wg sync.WaitGroup
+	for _, t := range tasks {
+		wg.Add(1)
+		go func(t moduleCfgTask) {
+			defer wg.Done()
+			a.runOneModuleTask(t, timeout)
+		}(t)
+	}
+	if waitGroupTimeout(a.ctx, &wg, timeout+50*time.Millisecond) {
+		a.reportModuleTimeouts(tasks, timeout)
+	}
+}
+
+func (a *settingsApplier) runOneModuleTask(t moduleCfgTask, timeout time.Duration) {
+	callCtx, cancel := context.WithTimeout(a.ctx, timeout)
+	err := t.mod.Module.Configurable.Configure(callCtx, t.values)
+	cancel()
+	a.cfgMu.Lock()
+	delete(a.inFlight, t.mod.Info.Name)
+	if err == nil {
+		a.applied[t.mod.Info.Name] = t.payload
+	} else {
+		delete(a.applied, t.mod.Info.Name)
+	}
+	a.cfgMu.Unlock()
+	if err != nil {
+		if a.problems.set(t.mod.Info.Name, err.Error()) {
+			a.log.Warn("configuring module", "module", t.mod.Info.Name, "err", err)
+		}
+		return
+	}
+	if a.problems.set(t.mod.Info.Name, "") {
+		a.log.Info("module configured", "module", t.mod.Info.Name)
+	}
+}
+
+func (a *settingsApplier) reportModuleTimeouts(tasks []moduleCfgTask, timeout time.Duration) {
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	for _, t := range tasks {
+		if a.inFlight[t.mod.Info.Name] {
+			if a.problems.set(t.mod.Info.Name, fmt.Sprintf("configure timed out after %s", timeout)) {
+				a.log.Warn("configuring module timed out", "module", t.mod.Info.Name, "timeout", timeout)
+			}
+		}
+	}
+}
+
+func newClusterModuleService(cfg config.Config, svc *dbbranch.Service, set *settings.Service, store domain.ModuleStore, rolled func(context.Context) map[string]string, rolling func(context.Context) bool, fetchModuleArt func(context.Context, string, string, string) (io.ReadCloser, error)) *module.Service {
 	modCache := artifact.Cache{
 		Dir:    filepath.Join(cfg.DataDir, "module-artifacts"),
 		Client: artifact.NewPublicOnlyClient(),
@@ -403,40 +523,48 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	if cs, ok := svc.Store.(interface{ CaughtUp(context.Context) bool }); ok {
 		mgr.Ready = cs.CaughtUp
 	}
-	srv.ModuleAdmin = mgr
+	return mgr
+}
+
+func wireLicensingAndSeats(ctx context.Context, cfg config.Config, svc *dbbranch.Service, srv *httpapi.Server, lic *licensing.Service, mgr *module.Service, leading func() bool, log *slog.Logger) func(context.Context, string, string, string, string) {
 	notices := newNotifier(nil, cfg.Notify.AllowPrivateIPs, 0)
 	notifyFn := func(ctx context.Context, event, level, subject, text string) {
 		if err := notices.Publish(ctx, event, level, subject, text); err != nil {
 			log.Warn("sending a notice", "event", event, "err", err)
 		}
 	}
-	if srv.Settings != nil {
-		lic.Modules = mgr
-		srv.Licensing = lic
-		srv.AuditLicensed = lic.AuditLicensed
-		// The people who use the paid modules are counted in the cluster's
-		// ledger and limited by the licence's seats (usecase/seats).
-		if ledger, ok := svc.Store.(domain.SeatStore); ok {
-			seatSvc := &seats.Service{
-				Store: ledger, Clock: time.Now, Limit: lic.Seats,
-				Paid: func(context.Context) bool { return len(srv.PaidModules) > 0 },
-			}
-			srv.Seats = seatSvc
-			if srv.Auth != nil {
-				srv.Auth.AdmitNewUser = seatSvc.AdmitNewUser
-				srv.Auth.ReleaseSeat = seatSvc.Release
-			}
-		}
-		// Renewing a subscription's key is the leader's job.
-		renewer := &licensing.Renewer{Service: lic, Client: &licenseclient.Client{Version: version}, Leader: leading, Log: log, Notify: notifyFn}
-		// The cluster's anonymous id travels with the renewal request.
-		if ids, ok := svc.Store.(domain.ClusterIDStore); ok {
-			renewer.Cluster = ids
-		}
-		srv.Renewal = renewer
-		go renewer.Run(ctx)
+	if srv.Settings == nil {
+		return notifyFn
 	}
-	srv.PendingModules = func() []string {
+	lic.Modules = mgr
+	srv.Licensing = lic
+	srv.AuditLicensed = lic.AuditLicensed
+	// The people who use the paid modules are counted in the cluster's
+	// ledger and limited by the licence's seats (usecase/seats).
+	if ledger, ok := svc.Store.(domain.SeatStore); ok {
+		seatSvc := &seats.Service{
+			Store: ledger, Clock: time.Now, Limit: lic.Seats,
+			Paid: func(context.Context) bool { return len(srv.PaidModules) > 0 },
+		}
+		srv.Seats = seatSvc
+		if srv.Auth != nil {
+			srv.Auth.AdmitNewUser = seatSvc.AdmitNewUser
+			srv.Auth.ReleaseSeat = seatSvc.Release
+		}
+	}
+	// Renewing a subscription's key is the leader's job.
+	renewer := &licensing.Renewer{Service: lic, Client: &licenseclient.Client{Version: version}, Leader: leading, Log: log, Notify: notifyFn}
+	// The cluster's anonymous id travels with the renewal request.
+	if ids, ok := svc.Store.(domain.ClusterIDStore); ok {
+		renewer.Cluster = ids
+	}
+	srv.Renewal = renewer
+	go renewer.Run(ctx)
+	return notifyFn
+}
+
+func pendingModulesFunc(store domain.ModuleStore, srv *httpapi.Server, loadedNames []string, loadedRuntimes map[string]string) func() []string {
+	return func() []string {
 		specs, err := store.ListModules(context.Background())
 		if err != nil {
 			return nil
@@ -456,6 +584,9 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 		}
 		return pending
 	}
+}
+
+func startModuleSyncer(ctx context.Context, mgr *module.Service, problems *moduleProblems, srv *httpapi.Server, notifyFn func(context.Context, string, string, string, string), log *slog.Logger) func() {
 	kick := make(chan struct{}, 1)
 	syncer := &moduleSyncer{
 		adopt: mgr.Adopt,
@@ -559,68 +690,87 @@ func (r *moduleSyncer) step(ctx context.Context) time.Duration {
 	if ctx.Err() != nil || res.Skipped {
 		return r.baseDelay
 	}
+	keepProblems := r.handleAheadModules(ctx, res.Ahead)
+	restartErr := r.maybeRestartAgent(ctx, res.RuntimeChanged)
+	if err == nil && restartErr == nil {
+		r.handleSyncSuccess(res, keepProblems)
+		return r.baseDelay
+	}
+	if err == nil {
+		err = fmt.Errorf("restart agent after runtime module sync: %w", restartErr)
+	}
+	return r.handleSyncFailure(ctx, res, err, keepProblems)
+}
+
+func (r *moduleSyncer) handleAheadModules(ctx context.Context, ahead []module.AheadModule) map[string]bool {
 	keepProblems := map[string]bool{}
 	seenAhead := map[string]bool{}
-	for _, a := range res.Ahead {
+	for _, a := range ahead {
 		seenAhead[a.Name] = true
 		keepProblems[a.Name] = true
 		msg := fmt.Sprintf("installed %s is newer than cluster record %s; skipping downgrade (run `db-branch module install %s --version %s` once all nodes are upgraded)", a.Installed, a.Recorded, a.Name, a.Installed)
 		r.problems.setSync(a.Name, msg)
-		sig := a.Installed + "->" + a.Recorded
-		if r.aheadWarned == nil {
-			r.aheadWarned = map[string]string{}
-		}
-		if r.aheadWarned[a.Name] != sig {
-			r.aheadWarned[a.Name] = sig
-			r.log.Warn("installed module is newer than cluster record; skipping downgrade", "module", a.Name, "installed", a.Installed, "recorded", a.Recorded)
-			if r.bus != nil {
-				r.bus.PublishTo(operation.Audience{Action: "module.read"}, "module.version_ahead", map[string]string{
-					"node": r.node, "module": a.Name, "package": a.Package, "installed": a.Installed, "recorded": a.Recorded,
-				})
-			}
-			if r.notify != nil {
-				r.notify(ctx, "module.version_ahead", "warning", a.Name,
-					fmt.Sprintf("Node %s runs %s %s, newer than cluster record %s; skipping downgrade. Run `db-branch module install %s --version %s` once all nodes are upgraded.", r.node, a.Package, a.Installed, a.Recorded, a.Name, a.Installed))
-			}
-		}
+		r.warnAheadOnce(ctx, a)
 	}
 	for k := range r.aheadWarned {
 		if !seenAhead[k] {
 			delete(r.aheadWarned, k)
 		}
 	}
+	return keepProblems
+}
 
-	if res.RuntimeChanged {
+func (r *moduleSyncer) warnAheadOnce(ctx context.Context, a module.AheadModule) {
+	sig := a.Installed + "->" + a.Recorded
+	if r.aheadWarned == nil {
+		r.aheadWarned = map[string]string{}
+	}
+	if r.aheadWarned[a.Name] == sig {
+		return
+	}
+	r.aheadWarned[a.Name] = sig
+	r.log.Warn("installed module is newer than cluster record; skipping downgrade", "module", a.Name, "installed", a.Installed, "recorded", a.Recorded)
+	if r.bus != nil {
+		r.bus.PublishTo(operation.Audience{Action: "module.read"}, "module.version_ahead", map[string]string{
+			"node": r.node, "module": a.Name, "package": a.Package, "installed": a.Installed, "recorded": a.Recorded,
+		})
+	}
+	if r.notify != nil {
+		r.notify(ctx, "module.version_ahead", "warning", a.Name,
+			fmt.Sprintf("Node %s runs %s %s, newer than cluster record %s; skipping downgrade. Run `db-branch module install %s --version %s` once all nodes are upgraded.", r.node, a.Package, a.Installed, a.Recorded, a.Name, a.Installed))
+	}
+}
+
+func (r *moduleSyncer) maybeRestartAgent(ctx context.Context, runtimeChanged bool) error {
+	if runtimeChanged {
 		r.pendingRestart = true
 	}
-	var restartErr error
-	if r.pendingRestart && r.restartAgent != nil {
-		r.log.Info("runtime modules changed; scheduling agent restart to load them")
-		if rErr := r.restartAgent(ctx); rErr != nil {
-			restartErr = rErr
-			r.log.Warn("scheduling agent restart after runtime module sync", "err", rErr)
-		} else {
-			r.pendingRestart = false
-		}
+	if !r.pendingRestart || r.restartAgent == nil {
+		return nil
 	}
+	r.log.Info("runtime modules changed; scheduling agent restart to load them")
+	if rErr := r.restartAgent(ctx); rErr != nil {
+		r.log.Warn("scheduling agent restart after runtime module sync", "err", rErr)
+		return rErr
+	}
+	r.pendingRestart = false
+	return nil
+}
 
-	if err == nil && restartErr == nil {
-		if r.backoffFailures > 0 || len(r.moduleFailures) > 0 {
-			r.log.Info("module sync recovered", "after_failures", r.backoffFailures)
-		}
-		r.backoffFailures = 0
-		r.moduleFailures = nil
-		r.failReported = nil
-		r.problems.clearSyncExcept(keepProblems)
-		if res.Changed && !res.RuntimeChanged {
-			r.log.Info("modules changed; the agent restarts to load them")
-		}
-		return r.baseDelay
+func (r *moduleSyncer) handleSyncSuccess(res module.SyncResult, keepProblems map[string]bool) {
+	if r.backoffFailures > 0 || len(r.moduleFailures) > 0 {
+		r.log.Info("module sync recovered", "after_failures", r.backoffFailures)
 	}
-	if err == nil {
-		err = fmt.Errorf("restart agent after runtime module sync: %w", restartErr)
+	r.backoffFailures = 0
+	r.moduleFailures = nil
+	r.failReported = nil
+	r.problems.clearSyncExcept(keepProblems)
+	if res.Changed && !res.RuntimeChanged {
+		r.log.Info("modules changed; the agent restarts to load them")
 	}
+}
 
+func (r *moduleSyncer) handleSyncFailure(ctx context.Context, res module.SyncResult, err error, keepProblems map[string]bool) time.Duration {
 	r.backoffFailures++
 	wait := r.backoff(r.backoffFailures)
 	r.log.Warn("installing modules", "err", err, "failures", r.backoffFailures, "retry_in", wait)
@@ -638,40 +788,45 @@ func (r *moduleSyncer) step(ctx context.Context) time.Duration {
 	seenFailed := map[string]bool{}
 	for _, f := range failed {
 		seenFailed[f.Name] = true
-		r.moduleFailures[f.Name]++
-		count := r.moduleFailures[f.Name]
-		if count < r.failThreshold {
-			continue
-		}
-		keepProblems[f.Name] = true
-		msg := fmt.Sprintf("module %s failed after %d attempts: %v", f.Op, count, f.Err)
-		r.problems.setSync(f.Name, msg)
-		if r.failReported[f.Name] != f.Op {
-			r.failReported[f.Name] = f.Op
-			errText := f.Err.Error()
-			if r.bus != nil {
-				r.bus.PublishTo(operation.Audience{Action: "module.read"}, "module.sync_failed", map[string]any{
-					"node": r.node, "module": f.Name, "op": f.Op, "error": errText, "failures": count,
-				})
-			}
-			if r.notify != nil {
-				r.notify(ctx, "module.sync_failed", "error", f.Name,
-					fmt.Sprintf("Module %s (%s) sync failed on %s after %d attempts: %s", f.Name, f.Op, r.node, count, errText))
-			}
-		}
+		r.recordModuleFailure(ctx, f, keepProblems)
 	}
-	for k := range r.moduleFailures {
-		if !seenFailed[k] {
-			delete(r.moduleFailures, k)
-		}
-	}
-	for k := range r.failReported {
-		if !seenFailed[k] {
-			delete(r.failReported, k)
-		}
-	}
+	pruneSeenKeys(r.moduleFailures, seenFailed)
+	pruneSeenKeys(r.failReported, seenFailed)
 	r.problems.clearSyncExcept(keepProblems)
 	return wait
+}
+
+func (r *moduleSyncer) recordModuleFailure(ctx context.Context, f module.FailedModule, keepProblems map[string]bool) {
+	r.moduleFailures[f.Name]++
+	count := r.moduleFailures[f.Name]
+	if count < r.failThreshold {
+		return
+	}
+	keepProblems[f.Name] = true
+	msg := fmt.Sprintf("module %s failed after %d attempts: %v", f.Op, count, f.Err)
+	r.problems.setSync(f.Name, msg)
+	if r.failReported[f.Name] == f.Op {
+		return
+	}
+	r.failReported[f.Name] = f.Op
+	errText := f.Err.Error()
+	if r.bus != nil {
+		r.bus.PublishTo(operation.Audience{Action: "module.read"}, "module.sync_failed", map[string]any{
+			"node": r.node, "module": f.Name, "op": f.Op, "error": errText, "failures": count,
+		})
+	}
+	if r.notify != nil {
+		r.notify(ctx, "module.sync_failed", "error", f.Name,
+			fmt.Sprintf("Module %s (%s) sync failed on %s after %d attempts: %s", f.Name, f.Op, r.node, count, errText))
+	}
+}
+
+func pruneSeenKeys[V any](m map[string]V, seen map[string]bool) {
+	for k := range m {
+		if !seen[k] {
+			delete(m, k)
+		}
+	}
 }
 
 // moduleKicks calls kick whenever a module.updated event arrives on bus (used

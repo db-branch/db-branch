@@ -113,182 +113,218 @@ func (a *App) branchCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "branch", Aliases: []string{"br"}, Short: "Create, reset, pause and delete branches"}
 	var noWait bool
 
-	var base, snapshot, initSQL, initFile, ttl, node, owner, access string
-	var record bool
-	var runtime string
-	create := &cobra.Command{
-		Use:   "create <name> --base <base>",
-		Short: "Clone a base into a new branch",
-		Args:  cobra.ExactArgs(1),
-		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			if _, err := domain.ParseName(base); err != nil {
-				return fmt.Errorf("--base: %w", err)
-			}
-			if access != "" && !domain.ValidAccess(access) {
-				return fmt.Errorf("--access: %q is neither %s nor %s", access, domain.AccessPrivate, domain.AccessOpen)
-			}
-			sql := initSQL
-			if initFile != "" {
-				b, err := os.ReadFile(initFile)
-				if err != nil {
-					return err
-				}
-				sql = string(b)
-			}
-			body := map[string]any{"name": n.String(), "base": base, "init_sql": sql, "ttl": ttl}
-			if snapshot != "" {
-				body["snapshot"] = snapshot
-			}
-			if node != "" {
-				body["node"] = node
-			}
-			if owner != "" {
-				body["owner"] = owner
-			}
-			if access != "" {
-				body["access"] = access
-			}
-			if record {
-				body["record"] = true
-			}
-			if runtime != "" {
-				if _, err := parseRuntimeArg(runtime); err != nil {
-					return fmt.Errorf("--runtime: %w", err)
-				}
-				body["runtime"] = runtime
-				return a.createUpgraded(cmd, c, n, body, noWait)
-			}
-			if err := a.start(cmd.Context(), c, "POST", "/v1/branches", body, noWait); err != nil || noWait {
-				return err
-			}
-			return a.showBranch(cmd, c, n)
-		}),
-	}
-	create.Flags().StringVar(&base, "base", "", "base to clone (required)")
-	create.Flags().StringVar(&snapshot, "snapshot", "", "base snapshot (default: latest)")
-	create.Flags().StringVar(&initSQL, "init-sql", "", "SQL to run once after cloning (e.g. masking)")
-	create.Flags().StringVar(&initFile, "init-file", "", "read --init-sql from a file")
-	create.Flags().StringVar(&ttl, "ttl", "", "delete automatically after this long, e.g. 72h")
-	create.Flags().StringVar(&node, "node", "", "cluster node to create it on (default: chosen by load)")
-	create.Flags().StringVar(&owner, "owner", "", "who manages the branch (admins only; default: you)")
-	create.Flags().BoolVar(&record, "record", false, "record the branch's changes so it can be restored to any point (needs the history module); decided now, it cannot be turned on or off later")
-	create.Flags().StringVar(&runtime, "runtime", "", "create the branch, then upgrade it to this newer runtime of the base's engine (engine@version), e.g. mysql@8.4.13: an old/new pair from one base")
-	create.Flags().StringVar(&access, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
-
-	var forkCP, forkInitSQL, forkInitFile, forkTTL, forkNode, forkOwner, forkAccess string
-	var forkClean, forkRecord bool
-	fork := &cobra.Command{
-		Use:   "fork <source-branch> <new-name>",
-		Short: "Fork an existing branch (current state or checkpoint) into a new independent branch",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			srcArg := args[0]
-			if i := strings.LastIndex(srcArg, "/"); i >= 0 {
-				srcArg = srcArg[i+1:]
-			}
-			src, err := domain.ParseName(srcArg)
-			if err != nil {
-				return err
-			}
-			dst, err := domain.ParseName(args[1])
-			if err != nil {
-				return err
-			}
-			if forkAccess != "" && !domain.ValidAccess(forkAccess) {
-				return fmt.Errorf("--access: %q is neither %s nor %s", forkAccess, domain.AccessPrivate, domain.AccessOpen)
-			}
-			sql := forkInitSQL
-			if forkInitFile != "" {
-				b, err := os.ReadFile(forkInitFile)
-				if err != nil {
-					return err
-				}
-				sql = string(b)
-			}
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			body := map[string]any{"name": dst.String()}
-			if forkCP != "" {
-				body["checkpoint"] = forkCP
-			}
-			if forkClean {
-				body["clean"] = true
-			}
-			if sql != "" {
-				body["init_sql"] = sql
-			}
-			if forkTTL != "" {
-				body["ttl"] = forkTTL
-			}
-			if forkNode != "" {
-				body["node"] = forkNode
-			}
-			if forkOwner != "" {
-				body["owner"] = forkOwner
-			}
-			if forkAccess != "" {
-				body["access"] = forkAccess
-			}
-			if forkRecord {
-				body["record"] = true
-			}
-			if err := a.start(cmd.Context(), c, "POST", "/v1/branches/"+src.String()+"/fork", body, noWait); err != nil || noWait {
-				return err
-			}
-			return a.showBranch(cmd, c, dst)
-		},
-	}
-	fork.Flags().StringVar(&forkCP, "checkpoint", "", "parent checkpoint name (or @reset) to fork from (default: current live state)")
-	fork.Flags().BoolVar(&forkClean, "clean", false, "stop a ready parent cleanly before taking the snapshot (ignored with --checkpoint or paused parent)")
-	fork.Flags().StringVar(&forkInitSQL, "init-sql", "", "SQL to run once on the child after cloning")
-	fork.Flags().StringVar(&forkInitFile, "init-file", "", "read --init-sql from a file")
-	fork.Flags().StringVar(&forkTTL, "ttl", "", "delete automatically after this long, e.g. 24h")
-	fork.Flags().StringVar(&forkNode, "node", "", "cluster node (must match the parent's node)")
-	fork.Flags().StringVar(&forkOwner, "owner", "", "who manages the branch (admins only; default: you)")
-	fork.Flags().StringVar(&forkAccess, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
-	fork.Flags().BoolVar(&forkRecord, "record", false, "record the forked branch's changes (needs the history module)")
-
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List branches",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			c, err := a.client()
-			if err != nil {
-				return err
-			}
-			var out struct {
-				Items []branchView `json:"items"`
-			}
-			if err := c.Do(cmd.Context(), "GET", "/v1/branches", nil, &out); err != nil {
-				return err
-			}
-			if a.output == "json" {
-				return a.printJSON(out.Items)
-			}
-			tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tSTATUS\tBASE\tRUNTIME\tNODE\tPORT\tUSED\tEXPIRES")
-			for _, b := range out.Items {
-				used := "-"
-				if b.Storage != nil {
-					used = HumanBytes(b.Storage.Used)
-				}
-				status := b.Status
-				if b.StatsUpdating {
-					status += " (updating stats)"
-				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", orValue(b.ID, b.Name), status, b.Base, b.Runtime, b.Node, b.Connection.Port, used, orDash(b.ExpiresAt))
-			}
-			return tw.Flush()
-		},
-	}
-
+	create := a.branchCreateCommand(&noWait)
+	fork := a.branchForkCommand(&noWait)
+	list := a.branchListCommand()
 	show := &cobra.Command{
 		Use: "show <name>", Short: "Show a branch", Args: cobra.ExactArgs(1),
 		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error { return a.showBranch(cmd, c, n) }),
 	}
+	dsn := a.branchDSNCommand()
+	reset := a.branchActionCommand("reset <name>", "Discard every change since the branch was created", "POST", "/reset", &noWait)
+	pause := a.branchActionCommand("pause <name>", "Stop the branch's database server, keeping its data (no memory is held; resume starts it again)", "POST", "/pause", &noWait)
+	resume := a.branchActionCommand("resume <name>", "Start a paused branch's database server again (same port and credentials)", "POST", "/resume", &noWait)
+	recreate := a.branchRecreateCommand(&noWait)
+	del := a.branchActionCommand("delete <name>", "Delete a branch", "DELETE", "", &noWait, "rm")
+	extend := a.branchExtendCommand()
+	restore := a.restoreCommand(&noWait)
+	for _, c := range []*cobra.Command{create, fork, reset, pause, resume, recreate, del, restore} {
+		c.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
+	}
+	upgrade := a.upgradeCommand(&noWait)
+	upgrade.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
+	merge := a.mergeCommand(&noWait)
+	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge)
+	return cmd
+}
+
+type branchCreateOpts struct {
+	base     string
+	snapshot string
+	initSQL  string
+	initFile string
+	ttl      string
+	node     string
+	owner    string
+	access   string
+	record   bool
+	runtime  string
+}
+
+func (a *App) branchCreateCommand(noWait *bool) *cobra.Command {
+	var o branchCreateOpts
+	cmd := &cobra.Command{
+		Use:   "create <name> --base <base>",
+		Short: "Clone a base into a new branch",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
+			return a.runBranchCreate(cmd, c, n, o, *noWait)
+		}),
+	}
+	cmd.Flags().StringVar(&o.base, "base", "", "base to clone (required)")
+	cmd.Flags().StringVar(&o.snapshot, "snapshot", "", "base snapshot (default: latest)")
+	cmd.Flags().StringVar(&o.initSQL, "init-sql", "", "SQL to run once after cloning (e.g. masking)")
+	cmd.Flags().StringVar(&o.initFile, "init-file", "", "read --init-sql from a file")
+	cmd.Flags().StringVar(&o.ttl, "ttl", "", "delete automatically after this long, e.g. 72h")
+	cmd.Flags().StringVar(&o.node, "node", "", "cluster node to create it on (default: chosen by load)")
+	cmd.Flags().StringVar(&o.owner, "owner", "", "who manages the branch (admins only; default: you)")
+	cmd.Flags().BoolVar(&o.record, "record", false, "record the branch's changes so it can be restored to any point (needs the history module); decided now, it cannot be turned on or off later")
+	cmd.Flags().StringVar(&o.runtime, "runtime", "", "create the branch, then upgrade it to this newer runtime of the base's engine (engine@version), e.g. mysql@8.4.13: an old/new pair from one base")
+	cmd.Flags().StringVar(&o.access, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
+	return cmd
+}
+
+func (a *App) runBranchCreate(cmd *cobra.Command, c Client, n domain.Name, o branchCreateOpts, noWait bool) error {
+	if _, err := domain.ParseName(o.base); err != nil {
+		return fmt.Errorf("--base: %w", err)
+	}
+	if err := validateAccessFlag(o.access); err != nil {
+		return err
+	}
+	sql, err := readOptionalInitSQL(o.initSQL, o.initFile)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"name": n.String(), "base": o.base, "init_sql": sql, "ttl": o.ttl}
+	setOptionalString(body, "snapshot", o.snapshot)
+	setOptionalString(body, "node", o.node)
+	setOptionalString(body, "owner", o.owner)
+	setOptionalString(body, "access", o.access)
+	if o.record {
+		body["record"] = true
+	}
+	if o.runtime != "" {
+		if _, err := parseRuntimeArg(o.runtime); err != nil {
+			return fmt.Errorf("--runtime: %w", err)
+		}
+		body["runtime"] = o.runtime
+		return a.createUpgraded(cmd, c, n, body, noWait)
+	}
+	if err := a.start(cmd.Context(), c, "POST", "/v1/branches", body, noWait); err != nil || noWait {
+		return err
+	}
+	return a.showBranch(cmd, c, n)
+}
+
+type branchForkOpts struct {
+	checkpoint string
+	clean      bool
+	initSQL    string
+	initFile   string
+	ttl        string
+	node       string
+	owner      string
+	access     string
+	record     bool
+}
+
+func (a *App) branchForkCommand(noWait *bool) *cobra.Command {
+	var o branchForkOpts
+	cmd := &cobra.Command{
+		Use:   "fork <source-branch> <new-name>",
+		Short: "Fork an existing branch (current state or checkpoint) into a new independent branch",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.runBranchFork(cmd, args, o, *noWait)
+		},
+	}
+	cmd.Flags().StringVar(&o.checkpoint, "checkpoint", "", "parent checkpoint name (or @reset) to fork from (default: current live state)")
+	cmd.Flags().BoolVar(&o.clean, "clean", false, "stop a ready parent cleanly before taking the snapshot (ignored with --checkpoint or paused parent)")
+	cmd.Flags().StringVar(&o.initSQL, "init-sql", "", "SQL to run once on the child after cloning")
+	cmd.Flags().StringVar(&o.initFile, "init-file", "", "read --init-sql from a file")
+	cmd.Flags().StringVar(&o.ttl, "ttl", "", "delete automatically after this long, e.g. 24h")
+	cmd.Flags().StringVar(&o.node, "node", "", "cluster node (must match the parent's node)")
+	cmd.Flags().StringVar(&o.owner, "owner", "", "who manages the branch (admins only; default: you)")
+	cmd.Flags().StringVar(&o.access, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
+	cmd.Flags().BoolVar(&o.record, "record", false, "record the forked branch's changes (needs the history module)")
+	return cmd
+}
+
+func (a *App) runBranchFork(cmd *cobra.Command, args []string, o branchForkOpts, noWait bool) error {
+	srcArg := args[0]
+	if i := strings.LastIndex(srcArg, "/"); i >= 0 {
+		srcArg = srcArg[i+1:]
+	}
+	src, err := domain.ParseName(srcArg)
+	if err != nil {
+		return err
+	}
+	dst, err := domain.ParseName(args[1])
+	if err != nil {
+		return err
+	}
+	if err := validateAccessFlag(o.access); err != nil {
+		return err
+	}
+	sql, err := readOptionalInitSQL(o.initSQL, o.initFile)
+	if err != nil {
+		return err
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"name": dst.String()}
+	setOptionalString(body, "checkpoint", o.checkpoint)
+	if o.clean {
+		body["clean"] = true
+	}
+	setOptionalString(body, "init_sql", sql)
+	setOptionalString(body, "ttl", o.ttl)
+	setOptionalString(body, "node", o.node)
+	setOptionalString(body, "owner", o.owner)
+	setOptionalString(body, "access", o.access)
+	if o.record {
+		body["record"] = true
+	}
+	if err := a.start(cmd.Context(), c, "POST", "/v1/branches/"+src.String()+"/fork", body, noWait); err != nil || noWait {
+		return err
+	}
+	return a.showBranch(cmd, c, dst)
+}
+
+func (a *App) branchListCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List branches",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.runBranchList(cmd)
+		},
+	}
+}
+
+func (a *App) runBranchList(cmd *cobra.Command) error {
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []branchView `json:"items"`
+	}
+	if err := c.Do(cmd.Context(), "GET", "/v1/branches", nil, &out); err != nil {
+		return err
+	}
+	if a.output == "json" {
+		return a.printJSON(out.Items)
+	}
+	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSTATUS\tBASE\tRUNTIME\tNODE\tPORT\tUSED\tEXPIRES")
+	for _, b := range out.Items {
+		used := "-"
+		if b.Storage != nil {
+			used = HumanBytes(b.Storage.Used)
+		}
+		status := b.Status
+		if b.StatsUpdating {
+			status += " (updating stats)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", orValue(b.ID, b.Name), status, b.Base, b.Runtime, b.Node, b.Connection.Port, used, orDash(b.ExpiresAt))
+	}
+	return tw.Flush()
+}
+
+func (a *App) branchDSNCommand() *cobra.Command {
 	var viaProxy bool
 	dsn := &cobra.Command{
 		Use: "dsn <name>", Short: "Print the connection URL (includes the password)", Args: cobra.ExactArgs(1),
@@ -308,26 +344,19 @@ func (a *App) branchCommand() *cobra.Command {
 		}),
 	}
 	dsn.Flags().BoolVar(&viaProxy, "proxy", false, "through this node's proxy (user name selects the branch)")
-	reset := &cobra.Command{
-		Use: "reset <name>", Short: "Discard every change since the branch was created", Args: cobra.ExactArgs(1),
+	return dsn
+}
+
+func (a *App) branchActionCommand(use, short, method, suffix string, noWait *bool, aliases ...string) *cobra.Command {
+	return &cobra.Command{
+		Use: use, Aliases: aliases, Short: short, Args: cobra.ExactArgs(1),
 		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			return a.start(cmd.Context(), c, "POST", "/v1/branches/"+n.String()+"/reset", nil, noWait)
+			return a.start(cmd.Context(), c, method, "/v1/branches/"+n.String()+suffix, nil, *noWait)
 		}),
 	}
-	pause := &cobra.Command{
-		Use:   "pause <name>",
-		Short: "Stop the branch's database server, keeping its data (no memory is held; resume starts it again)",
-		Args:  cobra.ExactArgs(1),
-		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			return a.start(cmd.Context(), c, "POST", "/v1/branches/"+n.String()+"/pause", nil, noWait)
-		}),
-	}
-	resume := &cobra.Command{
-		Use: "resume <name>", Short: "Start a paused branch's database server again (same port and credentials)", Args: cobra.ExactArgs(1),
-		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			return a.start(cmd.Context(), c, "POST", "/v1/branches/"+n.String()+"/resume", nil, noWait)
-		}),
-	}
+}
+
+func (a *App) branchRecreateCommand(noWait *bool) *cobra.Command {
 	var recreateNode string
 	recreate := &cobra.Command{
 		Use:   "recreate <name>",
@@ -338,20 +367,18 @@ func (a *App) branchCommand() *cobra.Command {
 			if recreateNode != "" {
 				path += "?node=" + url.QueryEscape(recreateNode)
 			}
-			if err := a.start(cmd.Context(), c, "POST", path, nil, noWait); err != nil || noWait {
+			if err := a.start(cmd.Context(), c, "POST", path, nil, *noWait); err != nil || *noWait {
 				return err
 			}
 			return a.showBranch(cmd, c, n)
 		}),
 	}
 	recreate.Flags().StringVar(&recreateNode, "node", "", "node to build it on (default: chosen by load)")
-	del := &cobra.Command{
-		Use: "delete <name>", Aliases: []string{"rm"}, Short: "Delete a branch", Args: cobra.ExactArgs(1),
-		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			return a.start(cmd.Context(), c, "DELETE", "/v1/branches/"+n.String(), nil, noWait)
-		}),
-	}
-	extend := &cobra.Command{
+	return recreate
+}
+
+func (a *App) branchExtendCommand() *cobra.Command {
+	return &cobra.Command{
 		Use: "extend <name> <ttl>", Short: "Push the expiry to now + ttl", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
@@ -364,15 +391,30 @@ func (a *App) branchCommand() *cobra.Command {
 			})(cmd, args)
 		},
 	}
-	restore := a.restoreCommand(&noWait)
-	for _, c := range []*cobra.Command{create, fork, reset, pause, resume, recreate, del, restore} {
-		c.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
+}
+
+func validateAccessFlag(access string) error {
+	if access != "" && !domain.ValidAccess(access) {
+		return fmt.Errorf("--access: %q is neither %s nor %s", access, domain.AccessPrivate, domain.AccessOpen)
 	}
-	upgrade := a.upgradeCommand(&noWait)
-	upgrade.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
-	merge := a.mergeCommand(&noWait)
-	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge)
-	return cmd
+	return nil
+}
+
+func readOptionalInitSQL(inline, file string) (string, error) {
+	if file == "" {
+		return inline, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func setOptionalString(body map[string]any, key, val string) {
+	if val != "" {
+		body[key] = val
+	}
 }
 
 // createUpgraded creates a branch on another runtime: the operation creates it
