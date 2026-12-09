@@ -298,11 +298,31 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 			errs = append(errs, fmt.Errorf("%s: %w", what, err))
 		}
 	}
-	for _, b := range snap.Bases {
+	c.importSingleBases(ctx, snap.Bases, existing.Bases, record)
+	c.importSingleBranches(ctx, snap.Branches, existing.Branches, record)
+	c.importSingleSettings(ctx, snap.Settings, existing.Settings, record)
+	usersCount := c.importSingleAuthAndModules(ctx, snap, existing, record)
+	c.importSingleClusterMeta(ctx, snap, existing, record)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if err := os.Rename(statePath, statePath+".imported"); err != nil {
+		return fmt.Errorf("moving %s aside: %w", statePath, err)
+	}
+	log.Info("imported single-node state into the cluster",
+		"bases", len(snap.Bases), "branches", len(snap.Branches),
+		"settings_scopes", len(snap.Settings), "tokens", len(snap.Tokens),
+		"users", usersCount,
+		"modules", len(snap.Modules), "refreshes", len(snap.BaseRefreshes))
+	return nil
+}
+
+func (c *clusterRuntime) importSingleBases(ctx context.Context, bases []domain.Base, existing map[string]domain.Base, record func(string, error)) {
+	for _, b := range bases {
 		if b.Node == "" {
 			b.Node = c.self.Node
 		}
-		cur, exists := existing.Bases[b.Name.String()]
+		cur, exists := existing[b.Name.String()]
 		if !exists {
 			record("base "+b.Name.String(), c.store.PutBase(ctx, b))
 		}
@@ -312,51 +332,51 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 		if b.ReplicaNodes != nil && (!exists || cur.ReplicaNodes == nil) {
 			record("base replica_nodes "+b.Name.String(), c.store.SetBaseReplicaNodes(ctx, b.Name, b.ReplicaNodes))
 		}
-		snapNames := make([]string, 0, len(b.Replicas))
-		for sn := range b.Replicas {
-			snapNames = append(snapNames, sn)
-		}
-		sort.Strings(snapNames)
-		for _, snapName := range snapNames {
-			for _, n := range b.Replicas[snapName] {
-				if n == "" || n == b.Node {
-					continue
-				}
-				if !exists || !cur.HasReplica(snapName, n) {
-					record("base replica "+b.Name.String()+"@"+snapName, c.store.AddReplica(ctx, b.Name, snapName, n))
-				}
+		c.importSingleBaseReplicas(ctx, b, cur, exists, record)
+	}
+}
+
+func (c *clusterRuntime) importSingleBaseReplicas(ctx context.Context, b, cur domain.Base, exists bool, record func(string, error)) {
+	snapNames := make([]string, 0, len(b.Replicas))
+	for sn := range b.Replicas {
+		snapNames = append(snapNames, sn)
+	}
+	sort.Strings(snapNames)
+	for _, snapName := range snapNames {
+		for _, n := range b.Replicas[snapName] {
+			if n == "" || n == b.Node {
+				continue
+			}
+			if !exists || !cur.HasReplica(snapName, n) {
+				record("base replica "+b.Name.String()+"@"+snapName, c.store.AddReplica(ctx, b.Name, snapName, n))
 			}
 		}
 	}
-	for _, b := range snap.Branches {
+}
+
+func (c *clusterRuntime) importSingleBranches(ctx context.Context, branches []domain.Branch, existing map[string]domain.Branch, record func(string, error)) {
+	for _, b := range branches {
 		if b.Node == "" {
 			b.Node = c.self.Node
 		}
-		if _, exists := existing.Branches[b.Name.String()]; !exists {
+		if _, exists := existing[b.Name.String()]; !exists {
 			record("branch "+b.Name.String(), c.store.PutBranch(ctx, b))
 		}
 	}
-	for _, u := range snap.RouteUsers {
-		if _, exists := existing.RouteUsers[u.Name]; !exists {
-			record("route_user "+u.Name, c.store.PutRouteUser(ctx, u))
-		}
-	}
-	for _, m := range snap.Modules {
-		if _, exists := existing.Modules[m.Name]; !exists {
-			record("module "+m.Name, c.store.PutModule(ctx, m))
-		}
-	}
-	scopes := make([]string, 0, len(snap.Settings))
-	for scope := range snap.Settings {
+}
+
+func (c *clusterRuntime) importSingleSettings(ctx context.Context, all, existing map[string]map[string]string, record func(string, error)) {
+	scopes := make([]string, 0, len(all))
+	for scope := range all {
 		scopes = append(scopes, scope)
 	}
 	sort.Strings(scopes)
 	for _, scope := range scopes {
-		vals := snap.Settings[scope]
 		if scope == "_license" { // the trial of earlier versions: gone
 			continue
 		}
-		cur := existing.Settings[scope]
+		vals := all[scope]
+		cur := existing[scope]
 		merged := make(map[string]string, len(vals)+len(cur))
 		changed := false
 		for k, v := range vals {
@@ -370,6 +390,19 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 		}
 		if changed {
 			record("settings "+scope, c.store.PutSettings(ctx, scope, merged))
+		}
+	}
+}
+
+func (c *clusterRuntime) importSingleAuthAndModules(ctx context.Context, snap filestore.Snapshot, existing raftstore.State, record func(string, error)) int {
+	for _, u := range snap.RouteUsers {
+		if _, exists := existing.RouteUsers[u.Name]; !exists {
+			record("route_user "+u.Name, c.store.PutRouteUser(ctx, u))
+		}
+	}
+	for _, m := range snap.Modules {
+		if _, exists := existing.Modules[m.Name]; !exists {
+			record("module "+m.Name, c.store.PutModule(ctx, m))
 		}
 	}
 	for _, t := range snap.Tokens {
@@ -394,23 +427,31 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 			record("user "+u.ID, c.store.InsertUser(ctx, u))
 		}
 	}
-	mods := make([]string, 0, len(snap.ModuleData))
-	for mod := range snap.ModuleData {
+	c.importSingleModuleData(ctx, snap.ModuleData, existing.ModuleData, record)
+	return len(usersToImport)
+}
+
+func (c *clusterRuntime) importSingleModuleData(ctx context.Context, moduleData, existing map[string]map[string][]byte, record func(string, error)) {
+	mods := make([]string, 0, len(moduleData))
+	for mod := range moduleData {
 		mods = append(mods, mod)
 	}
 	sort.Strings(mods)
 	for _, mod := range mods {
-		keys := make([]string, 0, len(snap.ModuleData[mod]))
-		for k := range snap.ModuleData[mod] {
+		keys := make([]string, 0, len(moduleData[mod]))
+		for k := range moduleData[mod] {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if _, exists := existing.ModuleData[mod][k]; !exists {
-				record("module_data "+mod+"/"+k, c.store.PutModuleData(ctx, mod, k, snap.ModuleData[mod][k]))
+			if _, exists := existing[mod][k]; !exists {
+				record("module_data "+mod+"/"+k, c.store.PutModuleData(ctx, mod, k, moduleData[mod][k]))
 			}
 		}
 	}
+}
+
+func (c *clusterRuntime) importSingleClusterMeta(ctx context.Context, snap filestore.Snapshot, existing raftstore.State, record func(string, error)) {
 	for _, r := range snap.BaseRefreshes {
 		cur, exists := existing.BaseRefreshes[r.Base.String()]
 		if !exists {
@@ -432,18 +473,6 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 		_, err := c.store.InitClusterID(ctx, snap.ClusterID)
 		record("cluster_id", err)
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	if err := os.Rename(statePath, statePath+".imported"); err != nil {
-		return fmt.Errorf("moving %s aside: %w", statePath, err)
-	}
-	log.Info("imported single-node state into the cluster",
-		"bases", len(snap.Bases), "branches", len(snap.Branches),
-		"settings_scopes", len(snap.Settings), "tokens", len(snap.Tokens),
-		"users", len(usersToImport),
-		"modules", len(snap.Modules), "refreshes", len(snap.BaseRefreshes))
-	return nil
 }
 
 func (c *clusterRuntime) joinAsMember(ctx context.Context, client *nodeapi.Client, log *slog.Logger) {

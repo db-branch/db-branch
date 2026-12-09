@@ -243,127 +243,151 @@ var PeerInstallPoll = 100 * time.Millisecond
 // pre-install checks and down/joining nodes get it once verified). If any node
 // is incompatible or fails, newly installed copies are rolled back.
 func (s *Server) installEverywhere(w http.ResponseWriter, r *http.Request, ref domain.RuntimeRef, st ClusterStatus) {
-	if rr, ok := s.Runtimes.(RuntimeResolver); ok {
-		platforms := clusterPlatforms(st)
-		if len(platforms) == 0 {
-			platforms = []string{""}
-		}
-		resolved := make(map[string][]domain.Artifact, len(platforms))
-		for _, p := range platforms {
-			arts, err := rr.Resolve(r.Context(), ref, p)
-			if err != nil {
-				fail(w, err)
-				return
-			}
-			key := artifactPlatformKey(p, arts)
-			if key != "" && len(arts) > 0 {
-				resolved[key] = arts
-			}
-		}
-		if cas, ok := s.Cluster.(ClusterArtifactStore); ok {
-			for key, arts := range resolved {
-				if err := cas.PutRuntimeArtifacts(r.Context(), ref, key, arts); err != nil && !errors.Is(err, domain.ErrClusterUpgrading) {
-					_ = cas.DeleteRuntimeArtifacts(r.Context(), ref)
-					fail(w, err)
-					return
-				}
-			}
-		}
-	} else {
-		offered := false
-		for _, a := range s.Runtimes.Available(ref.Engine) {
-			offered = offered || a == ref
-		}
-		if !offered {
-			fail(w, fmt.Errorf("%s: %w", ref, domain.ErrRuntimeNotFound))
-			return
-		}
+	if err := s.prepareRuntimeClusterArtifacts(r.Context(), ref, st); err != nil {
+		fail(w, err)
+		return
 	}
-	var peers []string
-	for _, n := range st.Nodes {
-		if n.Name != s.Node && !n.Down {
-			peers = append(peers, n.Name)
-		}
-	}
+	peers := onlinePeers(st, s.Node)
 	principal := principalOf(r)
 	s.acceptedResult(w, r, "runtime.install", operation.Target{Resource: "runtime", Name: ref.String()},
 		func(ctx context.Context, report func(string)) (any, error) {
-			report("downloading")
-			localErr := s.Runtimes.Install(ctx, ref)
-			localInstalled := localErr == nil
-			if errors.Is(localErr, domain.ErrRuntimeInstalled) {
-				localErr = nil
-			}
-			s.runtimesChanged()
-
-			type peerResult struct {
-				node      string
-				installed bool
-				failure   *domain.NodeInstallFailure
-			}
-			peerResults := make([]peerResult, len(peers))
-			if len(peers) > 0 {
-				var wg sync.WaitGroup
-				for i, peer := range peers {
-					wg.Add(1)
-					go func(idx int, name string) {
-						defer wg.Done()
-						installed, failure := s.installOnPeer(ctx, principal, name, ref)
-						peerResults[idx] = peerResult{node: name, installed: installed, failure: failure}
-					}(i, peer)
-				}
-				wg.Wait()
-			}
-
-			var failures []domain.NodeInstallFailure
-			if localErr != nil {
-				localRes := domain.NewRuntimeInstallResult(ref, s.Node, localErr)
-				if len(localRes.Nodes) > 0 {
-					failures = append(failures, localRes.Nodes...)
-				} else {
-					failures = append(failures, domain.NodeInstallFailure{
-						Node:       s.Node,
-						Code:       localRes.Code,
-						Error:      localErr.Error(),
-						Issues:     localRes.Issues,
-						Suggestion: localRes.Suggestion,
-					})
-				}
-			}
-			for _, pr := range peerResults {
-				if pr.failure != nil {
-					failures = append(failures, *pr.failure)
-				}
-			}
-
-			rollbackInstalled := func() {
-				if cas, ok := s.Cluster.(ClusterArtifactStore); ok {
-					_ = cas.DeleteRuntimeArtifacts(ctx, ref)
-				}
-				if localInstalled {
-					_ = s.Runtimes.Remove(ctx, ref)
-					s.runtimesChanged()
-				}
-				for _, pr := range peerResults {
-					if pr.installed {
-						s.removeOnPeer(ctx, principal, pr.node, ref)
-					}
-				}
-			}
-
-			if len(failures) == 0 {
-				if err := s.Cluster.AddRuntime(ctx, ref); err != nil {
-					rollbackInstalled()
-					res := domain.NewRuntimeInstallResult(ref, s.Node, err)
-					return res, err
-				}
-				s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
-				return domain.NewRuntimeInstallResult(ref, "", nil), nil
-			}
-
-			rollbackInstalled()
-			return combineInstallFailures(ref, failures, localErr)
+			return s.execRuntimeInstallEverywhere(ctx, ref, peers, principal, report)
 		})
+}
+
+func (s *Server) prepareRuntimeClusterArtifacts(ctx context.Context, ref domain.RuntimeRef, st ClusterStatus) error {
+	rr, ok := s.Runtimes.(RuntimeResolver)
+	if !ok {
+		for _, a := range s.Runtimes.Available(ref.Engine) {
+			if a == ref {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s: %w", ref, domain.ErrRuntimeNotFound)
+	}
+	platforms := clusterPlatformsOrDefault(st)
+	resolved := make(map[string][]domain.Artifact, len(platforms))
+	for _, p := range platforms {
+		arts, err := rr.Resolve(ctx, ref, p)
+		if err != nil {
+			return err
+		}
+		key := artifactPlatformKey(p, arts)
+		if key != "" && len(arts) > 0 {
+			resolved[key] = arts
+		}
+	}
+	cas, ok := s.Cluster.(ClusterArtifactStore)
+	if !ok {
+		return nil
+	}
+	for key, arts := range resolved {
+		if err := cas.PutRuntimeArtifacts(ctx, ref, key, arts); err != nil && !errors.Is(err, domain.ErrClusterUpgrading) {
+			_ = cas.DeleteRuntimeArtifacts(ctx, ref)
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) execRuntimeInstallEverywhere(ctx context.Context, ref domain.RuntimeRef, peers []string, principal ext.Principal, report func(string)) (any, error) {
+	report("downloading")
+	localErr := s.Runtimes.Install(ctx, ref)
+	localInstalled := localErr == nil
+	if errors.Is(localErr, domain.ErrRuntimeInstalled) {
+		localErr = nil
+	}
+	s.runtimesChanged()
+
+	peerResults := runPeerInstalls(peers, func(name string) extPeerResult {
+		installed, failure := s.installOnPeer(ctx, principal, name, ref)
+		return extPeerResult{node: name, installed: installed, failure: failure}
+	})
+	failures := collectNodeInstallFailures(ref, s.Node, localErr, peerResults)
+	if len(failures) == 0 {
+		if err := s.Cluster.AddRuntime(ctx, ref); err != nil {
+			s.rollbackRuntimeInstall(ctx, ref, principal, localInstalled, peerResults)
+			return domain.NewRuntimeInstallResult(ref, s.Node, err), err
+		}
+		s.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", runtimeViews([]domain.RuntimeRef{ref})[0])
+		return domain.NewRuntimeInstallResult(ref, "", nil), nil
+	}
+	s.rollbackRuntimeInstall(ctx, ref, principal, localInstalled, peerResults)
+	return combineInstallFailures(ref, failures, localErr)
+}
+
+func (s *Server) rollbackRuntimeInstall(ctx context.Context, ref domain.RuntimeRef, principal ext.Principal, localInstalled bool, peerResults []extPeerResult) {
+	if cas, ok := s.Cluster.(ClusterArtifactStore); ok {
+		_ = cas.DeleteRuntimeArtifacts(ctx, ref)
+	}
+	if localInstalled {
+		_ = s.Runtimes.Remove(ctx, ref)
+		s.runtimesChanged()
+	}
+	for _, pr := range peerResults {
+		if pr.installed {
+			s.removeOnPeer(ctx, principal, pr.node, ref)
+		}
+	}
+}
+
+func clusterPlatformsOrDefault(st ClusterStatus) []string {
+	platforms := clusterPlatforms(st)
+	if len(platforms) == 0 {
+		return []string{""}
+	}
+	return platforms
+}
+
+func onlinePeers(st ClusterStatus, self string) []string {
+	var peers []string
+	for _, n := range st.Nodes {
+		if n.Name != self && !n.Down {
+			peers = append(peers, n.Name)
+		}
+	}
+	return peers
+}
+
+func runPeerInstalls(peers []string, fn func(peer string) extPeerResult) []extPeerResult {
+	results := make([]extPeerResult, len(peers))
+	if len(peers) == 0 {
+		return results
+	}
+	var wg sync.WaitGroup
+	for i, peer := range peers {
+		wg.Add(1)
+		go func(idx int, name string) {
+			defer wg.Done()
+			results[idx] = fn(name)
+		}(i, peer)
+	}
+	wg.Wait()
+	return results
+}
+
+func collectNodeInstallFailures(ref domain.RuntimeRef, selfNode string, localErr error, peerResults []extPeerResult) []domain.NodeInstallFailure {
+	var failures []domain.NodeInstallFailure
+	if localErr != nil {
+		localRes := domain.NewRuntimeInstallResult(ref, selfNode, localErr)
+		if len(localRes.Nodes) > 0 {
+			failures = append(failures, localRes.Nodes...)
+		} else {
+			failures = append(failures, domain.NodeInstallFailure{
+				Node:       selfNode,
+				Code:       localRes.Code,
+				Error:      localErr.Error(),
+				Issues:     localRes.Issues,
+				Suggestion: localRes.Suggestion,
+			})
+		}
+	}
+	for _, pr := range peerResults {
+		if pr.failure != nil {
+			failures = append(failures, *pr.failure)
+		}
+	}
+	return failures
 }
 
 func (s *Server) installOnPeer(ctx context.Context, p ext.Principal, node string, ref domain.RuntimeRef) (newlyInstalled bool, failure *domain.NodeInstallFailure) {
