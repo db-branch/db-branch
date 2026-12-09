@@ -785,3 +785,109 @@ func TestCheckDir_無効化機能のプラグインを除外する(t *testing.T)
 		t.Fatalf("expected unused MariaDB plugins to be skipped, got %v", err)
 	}
 }
+
+func TestCheckDir_問題の順序と重複排除と種別境界を固定する(t *testing.T) {
+	rt := t.TempDir()
+	binDir := filepath.Join(rt, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srvBin := filepath.Join(binDir, "postgres")
+	if err := os.WriteFile(srvBin, buildELFWithSyms(t, elf.ET_EXEC, nil, []symDef{{name: "definedSym", defined: true}}), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong-arch binary: should record CompatWrongArch and skip verneed/needed checks.
+	writeELF(t, filepath.Join(rt, "bin", "01-wrong"), elfSpec{
+		machine: elf.EM_AARCH64,
+		needed:  []string{"libshould_not_report.so"},
+		verneed: map[string][]string{"libc.so.6": {"GLIBC_2.99"}},
+	})
+
+	// Symlink to skipped *-debug target should be skipped even though symlink name lacks -debug.
+	writeELF(t, filepath.Join(rt, "bin", "helper-debug"), elfSpec{needed: []string{"libdebug_skip.so"}})
+	if err := os.Symlink("helper-debug", filepath.Join(rt, "bin", "helper-alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	// First binary needing libmiss_b.so + GLIBC_2.40 + GLIBCXX_3.4.35 + CXXABI_1.3.16 + non-numeric tags.
+	writeELF(t, filepath.Join(rt, "bin", "02-first"), elfSpec{
+		needed: []string{"libmiss_b.so"},
+		verneed: map[string][]string{
+			"libc.so.6":      {"GLIBC_2.40", "GLIBC_ABI_Z", "GLIBC_ABI_A"},
+			"libstdc++.so.6": {"GLIBCXX_3.4.35", "CXXABI_1.3.16"},
+		},
+	})
+	// Symlink to 02-first -> deduped via seenFiles[realPath].
+	if err := os.Symlink("02-first", filepath.Join(rt, "bin", "02-first-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second binary needing libmiss_a.so AND libmiss_b.so (libmiss_b already recorded under bin/02-first)
+	// plus undefined symbol on ET_DYN -> symbol check skipped because allNeededFound is false!
+	if err := os.WriteFile(filepath.Join(rt, "bin", "03-second.so"), buildELFWithSyms(t, elf.ET_DYN, []string{"libmiss_b.so", "libmiss_a.so"}, []symDef{
+		{name: "ignored_because_missing_lib", defined: false},
+	}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Third ET_EXEC binary with undefined symbol -> ET_EXEC must NOT trigger symCtx check.
+	if err := os.WriteFile(filepath.Join(rt, "bin", "04-exec"), buildELFWithSyms(t, elf.ET_EXEC, nil, []symDef{
+		{name: "exec_undef_ignored", defined: false},
+	}), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fourth ET_DYN binary with all needed libs found (none) and two missing symbols -> sorted by symbol name.
+	if err := os.WriteFile(filepath.Join(rt, "bin", "05-ext.so"), buildELFWithSyms(t, elf.ET_DYN, nil, []symDef{
+		{name: "sym_z", defined: false},
+		{name: "sym_a", defined: false},
+	}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := elfcheck.Host{
+		Arch:        "amd64",
+		Distro:      "ubuntu-24.04",
+		MaxVersions: map[string]string{"GLIBC": "2.39"}, // GLIBCXX & CXXABI absent -> !haveHost
+		DefinedVers: map[string]bool{"GLIBC_2.39": true},
+	}
+	err := elfcheck.CheckDir(domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"}, rt, host, elfcheck.Options{
+		Node:         "n1",
+		ServerBinary: srvBin,
+	})
+	var incompat *domain.RuntimeIncompatibleError
+	if !errors.As(err, &incompat) {
+		t.Fatalf("expected RuntimeIncompatibleError, got %v", err)
+	}
+
+	// Verify exact issue ordering and deduplication:
+	// 1) archIssues, 2) maxExceeded (GLIBC, GLIBCXX, CXXABI), 3) sorted nonNum, 4) sorted missingLib, 5) sorted missingSym.
+	type wantIssue struct {
+		kind     domain.CompatIssueKind
+		binary   string
+		library  string
+		required string
+	}
+	want := []wantIssue{
+		{domain.CompatWrongArch, "bin/01-wrong", "", "EM_AARCH64"},
+		{domain.CompatGLIBC, "bin/02-first", "libc.so.6", "2.40"},
+		{domain.CompatGLIBCXX, "bin/02-first", "libstdc++.so.6", "3.4.35"},
+		{domain.CompatCXXABI, "bin/02-first", "libstdc++.so.6", "1.3.16"},
+		{domain.CompatGLIBC, "bin/02-first", "libc.so.6", "GLIBC_ABI_A"},
+		{domain.CompatGLIBC, "bin/02-first", "libc.so.6", "GLIBC_ABI_Z"},
+		{domain.CompatMissingLib, "bin/03-second.so", "libmiss_a.so", ""},
+		{domain.CompatMissingLib, "bin/02-first", "libmiss_b.so", ""},
+		{domain.CompatMissingSymbol, "bin/05-ext.so", "postgres", "sym_a"},
+		{domain.CompatMissingSymbol, "bin/05-ext.so", "postgres", "sym_z"},
+	}
+	if len(incompat.Issues) != len(want) {
+		t.Fatalf("got %d issues, want %d:\n%+v", len(incompat.Issues), len(want), incompat.Issues)
+	}
+	for i, w := range want {
+		got := incompat.Issues[i]
+		if got.Kind != w.kind || got.Binary != w.binary || got.Library != w.library || got.Required != w.required {
+			t.Errorf("issue[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
