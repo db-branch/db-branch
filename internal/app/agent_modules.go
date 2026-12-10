@@ -61,6 +61,12 @@ func coreSettings(cfg config.Config) []ext.Setting {
 			Help: "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile."},
 		{Key: "branch.postgres_overhead_mb", Label: "PostgreSQL overhead (MB)", Type: "int", Default: strconv.Itoa(domain.DefaultPostgresOverheadMB),
 			Help: "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches."},
+		{Key: "config.mysql", Label: "MySQL config override", Type: "text", Default: "",
+			Help: "Extra [mysqld] key=value lines applied after profile settings for MySQL servers started from now on. Forbidden keys (paths, ports, security options) are rejected."},
+		{Key: "config.mariadb", Label: "MariaDB config override", Type: "text", Default: "",
+			Help: "Extra [mysqld] key=value lines applied after profile settings for MariaDB servers started from now on. Forbidden keys (paths, ports, security options) are rejected."},
+		{Key: "config.postgres", Label: "PostgreSQL config override", Type: "text", Default: "",
+			Help: "Extra postgresql.conf key = value lines applied for PostgreSQL servers started from now on. Forbidden keys (paths, ports, preload libraries, commands) are rejected."},
 		{Key: "branch.max_checkpoints", Label: "Checkpoints per branch", Type: "int", Default: strconv.Itoa(domain.DefaultMaxCheckpoints),
 			Help: "The most checkpoints you take yourself that one branch may hold, over all its lines of history. Automatic checkpoints such as before-upgrade-* (or legacy before-restore-*) are not counted: the newest five are kept, older ones are deleted. Each checkpoint keeps the data it protects, so it uses disk space as the branch changes. 0: none."},
 		{Key: "branch.default_ttl", Label: "Default TTL", Type: "duration", Default: "",
@@ -136,7 +142,7 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	mods []*plugin.Loaded, moduleSettings map[string][]ext.Setting, loadedNames []string, loadedRuntimes map[string]string, nodes func() int,
 	problems *moduleProblems, arc *arcNode, rolled func(context.Context) map[string]string, rolling func(context.Context) bool, leading func() bool, log *slog.Logger,
 	fetchModuleArt func(context.Context, string, string, string) (io.ReadCloser, error)) func() {
-	set := newCoreSettingsService(cfg, moduleSettings, arc)
+	set := newCoreSettingsService(cfg, moduleSettings, arc, svc)
 	if st, ok := svc.Store.(domain.SettingsStore); ok {
 		set.Store = st
 		srv.Settings = set
@@ -160,9 +166,18 @@ func wireModulesAndSettings(ctx context.Context, cfg config.Config, svc *dbbranc
 	return startModuleSyncer(ctx, mgr, problems, srv, notifyFn, log)
 }
 
-func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.Setting, arc *arcNode) *settings.Service {
+func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.Setting, arc *arcNode, svc *dbbranch.Service) *settings.Service {
 	checkNotifyURL := func(v string) error {
 		return notifier.ValidateURL(v, cfg.Notify.AllowPrivateIPs)
+	}
+	checkEngineConfig := func(eng domain.Engine) func(string) error {
+		return func(v string) error {
+			if svc != nil {
+				_, err := svc.ValidateEngineConfig(context.Background(), eng, v)
+				return err
+			}
+			return domain.ValidateConfigOverride(eng, v)
+		}
 	}
 	return &settings.Service{
 		Core:    coreSettings(cfg),
@@ -173,6 +188,9 @@ func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.S
 			"branch.mysql_overhead_mb":    settings.NonNegativeInt,
 			"branch.mariadb_overhead_mb":  settings.NonNegativeInt,
 			"branch.postgres_overhead_mb": settings.NonNegativeInt,
+			"config.mysql":                checkEngineConfig(domain.MySQL),
+			"config.mariadb":              checkEngineConfig(domain.MariaDB),
+			"config.postgres":             checkEngineConfig(domain.Postgres),
 			"branch.max_checkpoints":      settings.NonNegativeInt,
 			"branch.refquota_gb":        settings.NonNegativeInt,
 			"base.refresh_max_gb":       settings.NonNegativeInt,
@@ -272,6 +290,11 @@ func (a *settingsApplier) applyCoreSettings(v map[string]string) {
 	perfSchema, _ := strconv.ParseBool(v["branch.mysql_performance_schema"])
 	a.svc.SetMySQLProfile(profile)
 	a.svc.SetMySQLPerformanceSchema(perfSchema)
+	a.svc.SetEngineConfigs(map[domain.Engine]string{
+		domain.MySQL:    v["config.mysql"],
+		domain.MariaDB:  v["config.mariadb"],
+		domain.Postgres: v["config.postgres"],
+	})
 	a.applyEngineOverheads(v, profile, perfSchema)
 	a.reserveBranchPorts(lo, hi, v["ports.min"]+"-"+v["ports.max"])
 	a.applyCoreAtomics(v)

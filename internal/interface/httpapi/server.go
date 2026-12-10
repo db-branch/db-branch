@@ -76,6 +76,10 @@ type Branches interface {
 	DeleteSnapshot(ctx context.Context, name domain.Name, snapshot string) error
 	SetSnapshotPublic(ctx context.Context, name domain.Name, snapshot string, public bool) (domain.Base, error)
 	SetAnonymous(ctx context.Context, name domain.Name, l domain.AnonymousLimits) (domain.Base, error)
+	ValidateEngineConfig(ctx context.Context, engine domain.Engine, raw string) ([]string, error)
+	SetBaseConfig(ctx context.Context, name domain.Name, raw string) (dbbranch.BaseConfigResult, error)
+	InspectBaseConfig(ctx context.Context, name domain.Name) (dbbranch.ConfigView, error)
+	InspectBranchConfig(ctx context.Context, name domain.Name) (dbbranch.ConfigView, error)
 }
 
 // Routing is the proxy routing use case the API needs.
@@ -416,6 +420,7 @@ func (s *Server) routes(mux router, local bool) {
 	r("POST /v1/branches/{name}/upgrade", "branch.upgrade", s.named(s.upgradeBranch))
 	r("POST /v1/branches/{name}/merge", "branch.merge", s.named(s.mergeBranch))
 	r("GET /v1/branches/{name}/dsn", "branch.connect", s.named(s.branchDSN))
+	r("GET /v1/branches/{name}/config", "branch.read", s.named(s.getBranchConfig))
 	r("POST /v1/branches/{name}/query", "branch.query", s.named(s.queryBranch))
 
 	r("GET /v1/bases", "base.read", s.withService(s.listBases))
@@ -426,6 +431,8 @@ func (s *Server) routes(mux router, local bool) {
 	r("PATCH /v1/bases/{name}", "base.describe", s.named(s.patchBase))
 	r("PUT /v1/bases/{name}/replicas", "base.replicas", s.named(s.putReplicas))
 	r("PATCH /v1/bases/{name}/anonymous", "base.publish", s.named(s.patchAnonymous))
+	r("GET /v1/bases/{name}/config", "base.config.read", s.named(s.getBaseConfig))
+	r("PUT /v1/bases/{name}/config", "base.config", s.named(s.putBaseConfig))
 	r("DELETE /v1/bases/{name}", "base.delete", s.named(s.deleteBase))
 	r("POST /v1/bases/{name}/snapshots", "base.snapshot", s.named(s.snapshotBase))
 	// base mask is hidden from the 1.0 API surface (DECISIONS.md 8-c); maskBase
@@ -795,7 +802,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
-		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
+		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())

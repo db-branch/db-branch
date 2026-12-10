@@ -3,9 +3,10 @@ package httpapi
 import (
 	"context"
 	"fmt"
-	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"net/http"
 
+	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/settings"
 	"github.com/db-branch/db-branch/pkg/ext"
 )
@@ -35,6 +36,8 @@ type scopeJSON struct {
 	Scope    string        `json:"scope"`
 	Title    string        `json:"title"`
 	Settings []settingJSON `json:"settings"`
+	Notice   string        `json:"notice,omitempty"`
+	Warnings []string      `json:"warnings,omitempty"`
 }
 
 func (s *Server) scopeView(ctx context.Context, sc settings.Scope) (scopeJSON, error) {
@@ -111,6 +114,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.Bus.PublishTo(operation.Audience{Action: "setting.read"}, "setting.updated", v)
+			if scope == settings.CoreScope {
+				v.Notice, v.Warnings = s.engineConfigPutNotice(r.Context(), values)
+			}
 			writeJSON(w, http.StatusOK, v)
 			return
 		}
@@ -150,4 +156,28 @@ func (s *Server) secretSafeValues(scope string, in map[string]string, clear []st
 		}
 	}
 	return out, nil
+}
+
+func (s *Server) engineConfigPutNotice(ctx context.Context, values map[string]string) (notice string, warnings []string) {
+	var svc Branches
+	if s.Branches != nil {
+		svc, _ = s.Branches()
+	}
+	for _, eng := range []domain.Engine{domain.MySQL, domain.MariaDB, domain.Postgres} {
+		key, ok := domain.ConfigSettingKey(eng)
+		if !ok {
+			continue
+		}
+		raw, updated := values[key]
+		if !updated {
+			continue
+		}
+		notice = domain.ConfigOverrideRestartNotice
+		if svc != nil && raw != "" {
+			if w, err := svc.ValidateEngineConfig(ctx, eng, raw); err == nil {
+				warnings = append(warnings, w...)
+			}
+		}
+	}
+	return notice, warnings
 }

@@ -5,8 +5,8 @@ namespace DbBranchAuthz
 def Endpoint.isGet : Endpoint → Bool
   | .healthz | .readyz | .tlsPem | .authMethods | .authSession
   | .userList | .userGet
-  | .branchList | .branchGet | .branchDSN | .branchCheckpointRead
-  | .baseList | .baseGet | .basePublic | .baseRefreshRead | .uploadRoom
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead
+  | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
   | .oauthAuthorize | .oauthConsentRead
@@ -47,7 +47,7 @@ def Endpoint.action : Endpoint → String
   | .authReset => "auth.reset"
   | .userList | .userGet => "user.read"
   | .userCreate | .userPatch | .userResetPassword | .userDelete => "user.write"
-  | .branchList | .branchGet => "branch.read"
+  | .branchList | .branchGet | .branchConfigRead => "branch.read"
   | .branchDSN => "branch.connect"
   | .branchQuery => "branch.query"
   | .branchCreate => "branch.create"
@@ -69,6 +69,8 @@ def Endpoint.action : Endpoint → String
   | .baseCreate | .baseSample => "base.create"
   | .baseDescribe => "base.describe"
   | .baseReplicas => "base.replicas"
+  | .baseConfigRead => "base.config.read"
+  | .baseConfigWrite => "base.config"
   | .basePatchAnonymous | .baseSnapshotPatch => "base.publish"
   | .baseDelete => "base.delete"
   | .baseSnapshot => "base.snapshot"
@@ -123,8 +125,8 @@ def Endpoint.action : Endpoint → String
 /-- HTTP method registered in server.go routes() and outerPatterns. -/
 def Endpoint.routeMethod : Endpoint → String
   | .healthz | .readyz | .tlsPem | .authMethods | .authSession
-  | .branchList | .branchGet | .branchDSN | .branchCheckpointRead
-  | .baseList | .baseGet | .basePublic | .baseRefreshRead | .uploadRoom
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead
+  | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
   | .oauthAuthorize | .oauthConsentRead
@@ -135,7 +137,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .backupRead | .backupDownload
   | .extPrivateRead | .extPublicRead => "GET"
   | .userPatch | .branchExtend | .baseDescribe | .basePatchAnonymous | .baseSnapshotPatch => "PATCH"
-  | .authPassword | .baseReplicas | .baseRefreshWrite
+  | .authPassword | .baseReplicas | .baseConfigWrite | .baseRefreshWrite
   | .routeUserWrite | .accountPreferenceWrite | .settingWrite | .licenseWrite => "PUT"
   | .branchDelete | .branchCheckpointDelete | .baseDelete | .baseRefreshDelete
   | .baseSnapshotDelete | .routeUserDelete | .userDelete | .tokenDelete | .accountTokenDelete
@@ -158,6 +160,7 @@ def Endpoint.routePath : Endpoint → String
   | .userResetPassword => "/v1/users/{id}/reset-password"
   | .branchList | .branchCreate => "/v1/branches"
   | .branchGet | .branchDelete | .branchExtend => "/v1/branches/{name}"
+  | .branchConfigRead => "/v1/branches/{name}/config"
   | .branchDSN => "/v1/branches/{name}/dsn"
   | .branchQuery => "/v1/branches/{name}/query"
   | .branchReset => "/v1/branches/{name}/reset"
@@ -175,6 +178,7 @@ def Endpoint.routePath : Endpoint → String
   | .baseGet | .baseDescribe | .baseDelete => "/v1/bases/{name}"
   | .basePublic => "/v1/public/bases"
   | .baseReplicas => "/v1/bases/{name}/replicas"
+  | .baseConfigRead | .baseConfigWrite => "/v1/bases/{name}/config"
   | .basePatchAnonymous => "/v1/bases/{name}/anonymous"
   | .baseSnapshot => "/v1/bases/{name}/snapshots"
   | .baseMask => "/v1/bases/{name}/mask"
@@ -243,12 +247,12 @@ def Endpoint.resourceKind : Endpoint → String
   | .oauthRegister | .oauthAuthorize | .oauthToken | .oauthRevoke => ""
   | .authLogin | .authSession | .authLogout | .authPassword | .authReset => "auth"
   | .userList | .userCreate | .userGet | .userPatch | .userResetPassword | .userDelete => "user"
-  | .branchList | .branchGet | .branchDSN | .branchQuery | .branchCreate
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchQuery | .branchCreate
   | .branchReset | .branchDelete | .branchExtend | .branchPause | .branchResume
   | .branchCheckpointRead | .branchCheckpointCreate | .branchCheckpointDelete
   | .branchRestore | .branchUpgrade | .branchFork | .branchMerge | .branchRecreate => "branch"
   | .baseList | .baseGet | .basePublic | .baseCreate | .baseSample | .baseDescribe | .baseReplicas
-  | .basePatchAnonymous | .baseDelete | .baseSnapshot | .baseMask | .baseStart | .baseStop
+  | .basePatchAnonymous | .baseConfigRead | .baseConfigWrite | .baseDelete | .baseSnapshot | .baseMask | .baseStart | .baseStop
   | .baseSQL | .baseLoadPath | .baseLoadUpload | .baseRefreshRead | .baseRefreshWrite
   | .baseRefreshDelete | .baseRefreshRun | .uploadCreate | .uploadRoom
   | .baseSnapshotPatch | .baseSnapshotDelete => "base"
@@ -273,7 +277,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .extPrivateRead | .extPrivateWrite | .extPublicRead | .extPublicWrite => "ext"
 
 def Endpoint.hasBranchName : Endpoint → Bool
-  | .branchGet | .branchDSN | .branchQuery
+  | .branchGet | .branchConfigRead | .branchDSN | .branchQuery
   | .branchReset | .branchDelete | .branchExtend | .branchPause | .branchResume
   | .branchCheckpointRead | .branchCheckpointCreate | .branchCheckpointDelete
   | .branchRestore | .branchUpgrade | .branchFork | .branchMerge | .branchRecreate => true
@@ -304,7 +308,7 @@ def isBranchAction (action : String) : Bool :=
 
 def isDotReadAction (action : String) : Bool :=
   action == "branch.read" || action == "branch.checkpoint.read" ||
-  action == "base.read" || action == "base.refresh.read" ||
+  action == "base.read" || action == "base.config.read" || action == "base.refresh.read" ||
   action == "route-user.read" || action == "user.read" || action == "token.read" ||
   action == "account.token.read" || action == "account.preference.read" ||
   action == "setting.read" || action == "license.read" ||

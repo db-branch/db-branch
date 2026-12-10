@@ -329,6 +329,9 @@ func (c *clusterRuntime) importSingleBases(ctx context.Context, bases []domain.B
 		if !b.Anonymous.Inherits() && (!exists || cur.Anonymous.Inherits()) {
 			record("base anonymous "+b.Name.String(), c.store.SetBaseAnonymous(ctx, b.Name, b.Anonymous))
 		}
+		if b.ConfigOverride != "" && (!exists || cur.ConfigOverride == "") {
+			record("base config "+b.Name.String(), c.store.SetBaseConfig(ctx, b.Name, b.ConfigOverride))
+		}
 		if b.ReplicaNodes != nil && (!exists || cur.ReplicaNodes == nil) {
 			record("base replica_nodes "+b.Name.String(), c.store.SetBaseReplicaNodes(ctx, b.Name, b.ReplicaNodes))
 		}

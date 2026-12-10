@@ -69,6 +69,7 @@ inductive Endpoint where
   | userDelete
   | branchList
   | branchGet
+  | branchConfigRead
   | branchDSN
   | branchQuery
   | branchCreate
@@ -93,6 +94,8 @@ inductive Endpoint where
   | baseDescribe
   | baseReplicas
   | basePatchAnonymous
+  | baseConfigRead
+  | baseConfigWrite
   | baseDelete
   | baseSnapshot
   | baseMask

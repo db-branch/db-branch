@@ -180,6 +180,7 @@ func (s *Service) buildBase(ctx context.Context, srv domain.DBServer, base *doma
 	if err != nil {
 		return err
 	}
+	spec.BaseConfig = base.ConfigOverride
 	report.report("initializing")
 	if err := srv.Initialize(ctx, spec); err != nil {
 		return err
@@ -295,6 +296,9 @@ func (s *Service) baseServer(ctx context.Context, base domain.Base) (domain.DBSe
 		return nil, domain.Server{}, err
 	}
 	spec, err := s.spec(ctx, baseServerID(base.Name), s.baseDataset(base.Name), base.Runtime, base.Port)
+	if err == nil {
+		spec.BaseConfig = base.ConfigOverride
+	}
 	return srv, spec, err
 }
 

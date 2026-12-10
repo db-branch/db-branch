@@ -208,3 +208,10 @@ func (f *failingStore) SetBaseAnonymous(ctx context.Context, n domain.Name, l do
 	}
 	return f.Store.SetBaseAnonymous(ctx, n, l)
 }
+
+func (f *failingStore) SetBaseConfig(ctx context.Context, n domain.Name, cfg string) error {
+	if f.failOn == "set-config" {
+		return errStore
+	}
+	return f.Store.SetBaseConfig(ctx, n, cfg)
+}
