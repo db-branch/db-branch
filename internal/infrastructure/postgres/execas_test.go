@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/infrastructure/postgres"
 )
 
 // fakeDB plays the connections init SQL goes through.
@@ -107,6 +108,47 @@ func TestExecAs_失敗はデータベース名を付けて返す(t *testing.T) {
 	db.openErr = errors.New("no connection")
 	if err := f.srv.ExecAs(ctx, f.spec, "feature-x", "pw1", "SELECT 1"); err == nil || !strings.Contains(err.Error(), "no connection") {
 		t.Errorf("open: %v", err)
+	}
+}
+
+func TestFlushCheckpoint_ローカルスーパーユーザーでCHECKPOINTを実行する(t *testing.T) {
+	var _ domain.LiveCheckpointer = (*postgres.Server)(nil)
+
+	f := newFixture(t)
+	db := useFakeDB(f)
+	if err := f.srv.FlushCheckpoint(ctx, f.spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.dsns) != 1 || len(db.queries) != 1 {
+		t.Fatalf("dsns %q queries %q", db.dsns, db.queries)
+	}
+	for _, want := range []string{
+		"host='/run/db-branch-postgres/base-prod'",
+		"port=40001",
+		"user='postgres'",
+		"dbname='postgres'",
+		"options=",
+		"statement_timeout=0",
+	} {
+		if !strings.Contains(db.dsns[0], want) {
+			t.Errorf("dsn = %q, want %q", db.dsns[0], want)
+		}
+	}
+	if db.queries[0] != "CHECKPOINT;" {
+		t.Errorf("query = %q, want CHECKPOINT;", db.queries[0])
+	}
+	if f.sys.called("psql") {
+		t.Errorf("psql must not run: %q", f.sys.calls)
+	}
+
+	db.failOn = "CHECKPOINT"
+	if err := f.srv.FlushCheckpoint(ctx, f.spec); err == nil {
+		t.Error("expected error on CHECKPOINT failure")
+	}
+	db.failOn = ""
+	db.openErr = errors.New("connection refused")
+	if err := f.srv.FlushCheckpoint(ctx, f.spec); err == nil {
+		t.Error("expected error on Open failure")
 	}
 }
 

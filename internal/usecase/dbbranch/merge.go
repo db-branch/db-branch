@@ -548,6 +548,9 @@ func (s *Service) runCloneDiff(
 	}()
 
 	report.report("snapshotting")
+	if req.DryRun && br.Status == domain.BranchReady {
+		s.flushCheckpoint(ctx, br, liveLine.Dataset)
+	}
 	liveSnapName := "merge-live-" + shortID
 	liveSnap := domain.Snapshot{Dataset: liveLine.Dataset, Name: liveSnapName}
 	if err := s.Storage.Snapshot(ctx, liveSnap); err != nil {

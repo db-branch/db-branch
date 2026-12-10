@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **PostgreSQL `CHECKPOINT` before live snapshots**: `branch checkpoint`, live `branch fork`, and live `branch merge --dry-run` now issue a best-effort `CHECKPOINT;` on running PostgreSQL branches (30s timeout; failures or timeouts log a warning and proceed with the snapshot so checkpoint saving never breaks), cutting post-write restore WAL replay time (~8.2s → ~2.7s in cluster benchmarks). MySQL and MariaDB are unchanged.
+
 ## [0.5.2] - 2026-12-10
 
 Per-engine placement memory budgets with `MemAvailable` guard, lightweight MySQL/MariaDB branch defaults, performance benchmarks and node sizing guide, and developer refactoring/linting updates.

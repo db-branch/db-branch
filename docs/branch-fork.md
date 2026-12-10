@@ -177,7 +177,7 @@ POST /v1/branches/feature-x/fork
 
 ### 4.2 整合性の取り方（ZFS スナップショットと DB エンジン）
 
-- **既定は無停止（クラッシュコンシステント）、`--clean` で正常停止を選択可能**: MySQL（InnoDB redo ログ）および PostgreSQL（`pg_wal`）はデータディレクトリと同一の ZFS データセット内にログを保持するため、ZFS の原子的スナップショットから安全にクラッシュリカバリできる。`LiveFreeze` を宣言する外部エンジンでは `withLiveFreeze` で静止点を取る。
+- **既定は無停止（クラッシュコンシステント）、`--clean` で正常停止を選択可能**: MySQL（InnoDB redo ログ）および PostgreSQL（`pg_wal`）はデータディレクトリと同一の ZFS データセット内にログを保持するため、ZFS の原子的スナップショットから安全にクラッシュリカバリできる。PostgreSQL の稼働中フォークではスナップショット直前にベストエフォートで `CHECKPOINT;`（30 秒タイムアウト、失敗時は警告ログのみで続行）を実行し、子ブランチ起動時の WAL 再生を短縮する。`LiveFreeze` を宣言する外部エンジンでは `withLiveFreeze` で静止点を取る。
 - **エンジン別のクローン後処理**:
   - **MySQL**: `PrepareClone` で `*.pid`・`auto.cnf`・古い `error.log` を削除。`CreateUser` は `CREATE USER IF NOT EXISTS` + `ALTER USER`（8.4 非 LegacyAuth / 9.x は `caching_sha2_password`）+ `clientPrivileges` + `partial_revokes`（8.0.16+ で `mysql.*` 剥奪）を適用。続けて `DropUser` で親ブランチ名およびレガシー `'branch'@'%'` のログインを除去し、親の認証情報による `private` / 所有者境界の迂回を防ぐ。`child.Record == true` の場合は `@reset` 取得前に `ResetCloneHistory`（8.4+ は `RESET BINARY LOGS AND GTIDS`、それ未満は `RESET MASTER`）で親由来の binlog / GTID をクリアする。
   - **PostgreSQL**: `PrepareClone` で `postmaster.pid`・`postmaster.opts` を削除。`CreateUser` は `NOSUPERUSER` + `OwnerRole`（`db_branch_owner`）所属 + `ownObjects` を適用。続けて `DropUser` で親ブランチ名およびレガシー `branch` ロールの残存所有物を `db_branch_owner` へ移譲・権限剥奪した上で `DROP ROLE` する。
