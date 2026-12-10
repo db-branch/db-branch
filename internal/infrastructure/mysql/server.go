@@ -62,8 +62,23 @@ type Server struct {
 	// its data dictionary (default 15 minutes).
 	UpgradeTimeout time.Duration
 
-	optCacheMu sync.Mutex
-	optCache   map[string]map[string]bool
+	optCache *optionCache
+}
+
+type optionCache struct {
+	mu    sync.Mutex
+	byBin map[string]map[string]bool
+}
+
+var initOptCacheMu sync.Mutex
+
+func (m *Server) getOptCache() *optionCache {
+	initOptCacheMu.Lock()
+	defer initOptCacheMu.Unlock()
+	if m.optCache == nil {
+		m.optCache = &optionCache{byBin: map[string]map[string]bool{}}
+	}
+	return m.optCache
 }
 
 var (
@@ -456,14 +471,13 @@ func stripMySQLTogglePrefixLocal(k string) string {
 
 func (m *Server) knownOptions(ctx context.Context, s domain.Server) (map[string]bool, error) {
 	binPath := m.bin(s, "mysqld")
-	m.optCacheMu.Lock()
-	if m.optCache != nil {
-		if cached, ok := m.optCache[binPath]; ok {
-			m.optCacheMu.Unlock()
-			return cached, nil
-		}
+	cache := m.getOptCache()
+	cache.mu.Lock()
+	cached, ok := cache.byBin[binPath]
+	cache.mu.Unlock()
+	if ok {
+		return cached, nil
 	}
-	m.optCacheMu.Unlock()
 
 	out, err := m.Run.Run(ctx, binPath, "--no-defaults", "--user=db-branch", "--help", "--verbose")
 	if err != nil {
@@ -473,12 +487,9 @@ func (m *Server) knownOptions(ctx context.Context, s domain.Server) (map[string]
 	if len(opts) == 0 {
 		return nil, fmt.Errorf("no options parsed from %s --help --verbose", filepath.Base(binPath))
 	}
-	m.optCacheMu.Lock()
-	if m.optCache == nil {
-		m.optCache = map[string]map[string]bool{}
-	}
-	m.optCache[binPath] = opts
-	m.optCacheMu.Unlock()
+	cache.mu.Lock()
+	cache.byBin[binPath] = opts
+	cache.mu.Unlock()
 	return opts, nil
 }
 
