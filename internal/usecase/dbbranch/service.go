@@ -152,11 +152,12 @@ type Service struct {
 	refreshMu sync.Mutex
 	running   map[domain.Name]bool
 
-	// limits guards MemoryMB, Ports, overheadsMap, mysqlProfileName and mysqlPerfSchemaOn, which settings change at runtime.
+	// limits guards MemoryMB, Ports, overheadsMap, mysqlProfileName, mysqlPerfSchemaOn, and engineConfigs, which settings change at runtime.
 	limits            sync.RWMutex
 	overheadsMap      map[domain.Engine]int
 	mysqlProfileName  string
 	mysqlPerfSchemaOn bool
+	engineConfigs     map[domain.Engine]string
 	// replicating keeps one Replicate at a time.
 	replicating sync.Mutex
 	// mu serializes check-and-reserve steps (names, ports, status changes).
@@ -310,6 +311,8 @@ func (s *Service) spec(ctx context.Context, id, dataset string, rt domain.Runtim
 	return domain.Server{
 		ID: id, Runtime: rt, DataDir: info.Mountpoint, Port: port,
 		MemoryMB: s.memory(), MySQLProfile: s.mysqlProfile(), PerformanceSchema: s.mysqlPerfSchema(),
+		EngineConfig:     s.EngineConfig(rt.Engine),
+		OnConfigWarnings: s.warnConfig(id),
 	}, nil
 }
 
@@ -319,6 +322,9 @@ func (s *Service) branchSpec(ctx context.Context, br domain.Branch, dataset stri
 	spec, err := s.spec(ctx, branchServerID(br.Name), dataset, br.Runtime, br.Port)
 	if err != nil {
 		return spec, err
+	}
+	if base, berr := s.Store.GetBase(ctx, br.Base); berr == nil {
+		spec.BaseConfig = base.ConfigOverride
 	}
 	spec.Maintenance, spec.LegacyAuth = maintenance, br.LegacyAuth
 	if s.ServerOptions == nil {

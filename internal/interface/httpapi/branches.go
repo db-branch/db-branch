@@ -73,6 +73,8 @@ type branchJSON struct {
 	StatsUpdating bool `json:"stats_updating,omitempty"`
 	// StatsWarning holds a warning if background statistics collection failed.
 	StatsWarning *string `json:"stats_warning,omitempty"`
+	// ConfigWarnings holds non-fatal warnings when module options shadow overrides.
+	ConfigWarnings []string `json:"config_warnings,omitempty"`
 }
 
 func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -163,7 +165,30 @@ func (s *Server) getBranch(w http.ResponseWriter, r *http.Request, svc Branches,
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.branchView(r.Context(), svc, b))
+	v := s.branchView(r.Context(), svc, b)
+	if domain.SupportsConfigOverride(b.Runtime.Engine) && !s.remote(b.Node) {
+		if view, verr := svc.InspectBranchConfig(r.Context(), n); verr == nil && len(view.Warnings) > 0 {
+			v.ConfigWarnings = view.Warnings
+		}
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) getBranchConfig(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	b, err := svc.GetBranch(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.forward(w, r, b.Node) {
+		return
+	}
+	view, err := svc.InspectBranchConfig(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {

@@ -627,6 +627,37 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+  /v1/branches/{name}/config:
+    get:
+      tags: [branches]
+      operationId: getBranchConfig
+      summary: Inspect a branch's effective database config
+      x-dbb-action: branch.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Returns the effective layered database configuration for the branch (fixed, profile, engine default override, base override, and module lines) along with any warnings.
+
+        **Action:** `branch.read`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - {$ref: '#/components/parameters/BranchName'}
+      responses:
+        '200':
+          description: The branch's effective configuration.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfigView'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'feature_not_supported: the branch engine does not support config overrides.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/branches/{name}/dsn:
     get:
       tags: [branches]
@@ -1316,6 +1347,78 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404':
           description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/bases/{name}/config:
+    get:
+      tags: [bases]
+      operationId: getBaseConfig
+      summary: Inspect a base's database config override and effective settings
+      x-dbb-action: base.config.read
+      x-dbb-token-scopes: [full]
+      description: |-
+        Returns the base's config override fragment, the engine-wide default override, and the resulting effective configuration with source layer labels.
+
+        **Action:** `base.config.read`. Needs a console session of an admin, the local socket, or a `full` token.
+      parameters:
+        - {$ref: '#/components/parameters/BaseName'}
+      responses:
+        '200':
+          description: The base's config override and effective settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfigView'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'feature_not_supported: the base engine does not support config overrides.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+    put:
+      tags: [bases]
+      operationId: putBaseConfig
+      summary: Set or clear a base's database config override
+      x-dbb-action: base.config
+      x-dbb-token-scopes: [full]
+      description: |-
+        Validates and saves the base's config override fragment (empty string clears it). Applies to the base server and all branches created or forked from it on their next server start.
+
+        **Action:** `base.config`. Needs a console session of an admin, the local socket, or a `full` token.
+      parameters:
+        - {$ref: '#/components/parameters/BaseName'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PutBaseConfig'}
+      responses:
+        '200':
+          description: The updated base config override and effective settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConfigView'}
+        '400':
+          description: 'invalid_request: invalid syntax, forbidden key, duplicate key, or rejected by the database binary.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'feature_not_supported: the base engine does not support config overrides.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -4452,6 +4555,10 @@ components:
         stats_warning:
           type: [string, 'null']
           description: Warning message if background optimizer statistics collection failed after a PostgreSQL major upgrade.
+        config_warnings:
+          type: array
+          items: {type: string}
+          description: Non-fatal warnings when module options shadow configured database overrides.
       required:
         - name
         - id
@@ -4994,6 +5101,9 @@ components:
             - {$ref: '#/components/schemas/OperationRef'}
             - {type: 'null'}
         anonymous: {$ref: '#/components/schemas/AnonymousLimits'}
+        config_override:
+          type: string
+          description: Per-base database configuration override fragment inherited by branches created or forked from this base.
         can:
           type: object
           additionalProperties: {type: boolean}
@@ -5968,6 +6078,10 @@ components:
         settings:
           type: array
           items: {$ref: '#/components/schemas/Setting'}
+        notice: {type: string}
+        warnings:
+          type: array
+          items: {type: string}
       required: [scope, title, settings]
       example:
         scope: core
@@ -6001,6 +6115,38 @@ components:
       additionalProperties: false
       example:
         values: {branch.default_ttl: 72h, backup.interval: 12h}
+    PutBaseConfig:
+      type: object
+      properties:
+        config_override:
+          type: string
+          description: Config lines for [mysqld] or postgresql.conf (empty string clears the override).
+      required: [config_override]
+      additionalProperties: false
+    ConfigEntry:
+      type: object
+      properties:
+        key: {type: string}
+        value: {type: string}
+        line: {type: string}
+        layer: {type: string, enum: [fixed, profile, engine, base, module]}
+        line_num: {type: integer}
+      required: [key, value, line, layer]
+    ConfigView:
+      type: object
+      properties:
+        engine: {$ref: '#/components/schemas/Engine'}
+        runtime: {$ref: '#/components/schemas/RuntimeRef'}
+        engine_override: {type: string}
+        base_override: {type: string}
+        effective:
+          type: array
+          items: {$ref: '#/components/schemas/ConfigEntry'}
+        warnings:
+          type: array
+          items: {type: string}
+        notice: {type: string}
+      required: [engine, runtime, engine_override, base_override, effective]
     ModuleAssetSpec:
       type: object
       properties:

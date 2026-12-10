@@ -21,6 +21,8 @@ export function ScopeForm({ scope, bare }: { scope: SettingScope; bare?: boolean
   const [cleared, setCleared] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   // secret_set is part of the key: saving a secret changes only that.
   const key = JSON.stringify([initial, scope.settings.map((s) => !!s.secret_set)]);
   useEffect(() => {
@@ -33,14 +35,18 @@ export function ScopeForm({ scope, bare }: { scope: SettingScope; bare?: boolean
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      await api.putSettings(scope.scope, change.values, change.clear);
+      const res = await api.putSettings(scope.scope, change.values, change.clear);
       setCleared([]);
       // A saved secret is not kept in the field (it is write-only).
       setValues((v) => ({ ...v, ...Object.fromEntries(scope.settings.filter((s) => s.type === "secret").map((s) => [s.key, ""])) }));
       setError(null);
+      setNotice(res?.notice ?? null);
+      setWarnings(res?.warnings ?? []);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
+      setNotice(null);
+      setWarnings([]);
       setError(err);
     }
   };
@@ -99,6 +105,12 @@ export function ScopeForm({ scope, bare }: { scope: SettingScope; bare?: boolean
         ),
       )}
       <ErrorLine error={error} />
+      {notice && <p className="muted small">{t(notice)}</p>}
+      {warnings.map((w, i) => (
+        <p key={i} className="reason warn">
+          {w}
+        </p>
+      ))}
       <div className="form-actions">
         {saved && <span className="muted">{t("Saved")}</span>}
         <button className="primary" disabled={!dirty}>

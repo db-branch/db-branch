@@ -46,7 +46,11 @@ type fakeBranches struct {
 	cps   []domain.Checkpoint
 	cpErr error
 	// graph is the line structure CheckpointGraph answers.
-	graph domain.Graph
+	graph          domain.Graph
+	engineConfigs  map[domain.Engine]string
+	engineWarnings map[domain.Engine][]string
+	baseWarnings   map[string][]string
+	branchExtra    map[string][]string
 	// lastCreate is the latest CreateBranch request.
 	lastCreate dbbranch.CreateBranchRequest
 	// lastFork is the latest ForkBranch request; forkErr fails ValidateFork/ForkBranch.
@@ -889,6 +893,90 @@ func (f *fakeBranches) SetAnonymous(_ context.Context, n domain.Name, l domain.A
 	b.Anonymous = l
 	f.bases[n.String()] = b
 	return b, nil
+}
+
+func (f *fakeBranches) ValidateEngineConfig(_ context.Context, engine domain.Engine, raw string) ([]string, error) {
+	if _, err := domain.ParseAndValidateConfigOverride(engine, raw); err != nil {
+		return nil, err
+	}
+	return f.engineWarnings[engine], nil
+}
+
+func (f *fakeBranches) SetBaseConfig(_ context.Context, n domain.Name, raw string) (dbbranch.BaseConfigResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.bases[n.String()]
+	if !ok {
+		return dbbranch.BaseConfigResult{}, domain.ErrNotFound
+	}
+	if f.fail != nil {
+		return dbbranch.BaseConfigResult{}, f.fail
+	}
+	if err := domain.MustSupportConfigOverride(b.Runtime.Engine); err != nil {
+		return dbbranch.BaseConfigResult{}, err
+	}
+	if _, err := domain.ParseAndValidateConfigOverride(b.Runtime.Engine, raw); err != nil {
+		return dbbranch.BaseConfigResult{}, err
+	}
+	norm, err := domain.NormalizeConfigOverrideText(raw)
+	if err != nil {
+		return dbbranch.BaseConfigResult{}, err
+	}
+	b.ConfigOverride = norm
+	f.bases[n.String()] = b
+	return dbbranch.BaseConfigResult{Base: b, Warnings: f.baseWarnings[n.String()]}, nil
+}
+
+func (f *fakeBranches) InspectBaseConfig(_ context.Context, n domain.Name) (dbbranch.ConfigView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.bases[n.String()]
+	if !ok {
+		return dbbranch.ConfigView{}, domain.ErrNotFound
+	}
+	if err := domain.MustSupportConfigOverride(b.Runtime.Engine); err != nil {
+		return dbbranch.ConfigView{}, err
+	}
+	eng := f.engineConfigs[b.Runtime.Engine]
+	layered := domain.LayerConfigOverrides(b.Runtime.Engine, eng, b.ConfigOverride, nil)
+	return dbbranch.ConfigView{
+		Engine:         b.Runtime.Engine,
+		Runtime:        b.Runtime.String(),
+		EngineOverride: eng,
+		BaseOverride:   b.ConfigOverride,
+		Effective:      domain.MergeEffectiveEntries(b.Runtime.Engine, layered.Entries),
+		Warnings:       mergeStrings(layered.Warnings, f.baseWarnings[n.String()]),
+	}, nil
+}
+
+func (f *fakeBranches) InspectBranchConfig(_ context.Context, n domain.Name) (dbbranch.ConfigView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	br, ok := f.branches[n.String()]
+	if !ok {
+		return dbbranch.ConfigView{}, domain.ErrNotFound
+	}
+	if err := domain.MustSupportConfigOverride(br.Runtime.Engine); err != nil {
+		return dbbranch.ConfigView{}, err
+	}
+	eng := f.engineConfigs[br.Runtime.Engine]
+	var baseCfg string
+	if b, bok := f.bases[br.Base.String()]; bok {
+		baseCfg = b.ConfigOverride
+	}
+	layered := domain.LayerConfigOverrides(br.Runtime.Engine, eng, baseCfg, f.branchExtra[n.String()])
+	return dbbranch.ConfigView{
+		Engine:         br.Runtime.Engine,
+		Runtime:        br.Runtime.String(),
+		EngineOverride: eng,
+		BaseOverride:   baseCfg,
+		Effective:      domain.MergeEffectiveEntries(br.Runtime.Engine, layered.Entries),
+		Warnings:       layered.Warnings,
+	}, nil
+}
+
+func mergeStrings(a, b []string) []string {
+	return append(append([]string(nil), a...), b...)
 }
 
 func TestPauseとResume_状態を確かめてから受け付ける(t *testing.T) {

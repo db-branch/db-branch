@@ -367,6 +367,12 @@ export const ja: Record<string, string> = {
   "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile.": "稼働中の MySQL ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。空にすると branch.mysql_profile に応じた既定値を使います。",
   "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile.": "稼働中の MariaDB ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。空にすると branch.mysql_profile に応じた既定値を使います。",
   "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches.": "稼働中の PostgreSQL ブランチ 1 つあたりの shared_buffers 以外の見積もりメモリ (共有メモリの案分とバックエンド) です。配置時に branch.memory_mb へ足されます。",
+  "Extra [mysqld] key=value lines applied after profile settings for MySQL servers started from now on. Forbidden keys (paths, ports, security options) are rejected.":
+    "これから起動する MySQL サーバーにプロファイル設定のあとへ追加する [mysqld] の key=value 行です。パスやポート、セキュリティ関連の禁止キーは拒否されます。",
+  "Extra [mysqld] key=value lines applied after profile settings for MariaDB servers started from now on. Forbidden keys (paths, ports, security options) are rejected.":
+    "これから起動する MariaDB サーバーにプロファイル設定のあとへ追加する [mysqld] の key=value 行です。パスやポート、セキュリティ関連の禁止キーは拒否されます。",
+  "Extra postgresql.conf key = value lines applied for PostgreSQL servers started from now on. Forbidden keys (paths, ports, preload libraries, commands) are rejected.":
+    "これから起動する PostgreSQL サーバーに追加する postgresql.conf の key = value 行です。パスやポート、preload ライブラリ、外部コマンド等の禁止キーは拒否されます。",
   "Expiry for branches created without one, e.g. 72h. Empty: no expiry.": "期限を指定せずに作ったブランチの有効期限です（例：72h）。空にすると期限なし。",
   "How long a console login lasts without use.": "操作がないままコンソールのログインが続く時間です。",
   "Unlocks the paid modules below. Every node gets it.": "下の有償モジュールを使えるようにします。全ノードに配られます。",
@@ -760,4 +766,11 @@ export const ja: Record<string, string> = {
   "Connect with a client for this engine using the URL or credentials.": "このエンジン用のクライアントで上記の URL または接続情報を使って接続してください。",
   "Some nodes cannot hold copies of this base and cannot run its branches (see each skipped node's reason).":
     "一部のノードはこの Base の複製を保持できないため、Branch を起動できません（skipped の理由を参照してください）。",
+
+  // Database config override UI
+  "No effective configuration entries.": "有効な設定項目はありません。",
+  "Per-base configuration overrides inherit to every branch forked or cloned from this base. Layer precedence: fixed < profile < engine < base < module.":
+    "この Base に対する設定の上書きは、この Base から作成または Fork されるすべての Branch に引き継がれます。適用順: fixed < profile < engine < base < module。",
+  "Changes apply from the next server start (restarted, resumed, restored, forked, or upgraded branches and bases).":
+    "変更は次のサーバー起動時から反映されます（再起動、再開、復元、Fork、アップグレードされた Branch や Base に適用されます）。",
 };

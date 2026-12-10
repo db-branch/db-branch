@@ -65,6 +65,7 @@ def Endpoint.toString : Endpoint → String
   | .userDelete             => "user_delete"
   | .branchList             => "branch_list"
   | .branchGet              => "branch_get"
+  | .branchConfigRead       => "branch_config_read"
   | .branchDSN              => "branch_dsn"
   | .branchQuery            => "branch_query"
   | .branchCreate           => "branch_create"
@@ -88,6 +89,8 @@ def Endpoint.toString : Endpoint → String
   | .baseSample             => "base_sample"
   | .baseDescribe           => "base_describe"
   | .baseReplicas           => "base_replicas"
+  | .baseConfigRead         => "base_config_read"
+  | .baseConfigWrite        => "base_config_write"
   | .basePatchAnonymous     => "base_patch_anonymous"
   | .baseDelete             => "base_delete"
   | .baseSnapshot           => "base_snapshot"
@@ -184,12 +187,12 @@ def allEndpoints : List Endpoint :=
   [ .healthz, .readyz, .tlsPem, .authMethods
   , .authLogin, .authSession, .authLogout, .authPassword, .authReset
   , .userList, .userCreate, .userGet, .userPatch, .userResetPassword, .userDelete
-  , .branchList, .branchGet, .branchDSN, .branchQuery, .branchCreate
+  , .branchList, .branchGet, .branchConfigRead, .branchDSN, .branchQuery, .branchCreate
   , .branchReset, .branchDelete, .branchExtend, .branchPause, .branchResume
   , .branchCheckpointRead, .branchCheckpointCreate, .branchCheckpointDelete
   , .branchRestore, .branchUpgrade, .branchFork, .branchMerge, .branchRecreate
   , .baseList, .baseGet, .basePublic, .baseCreate, .baseSample, .baseDescribe, .baseReplicas
-  , .basePatchAnonymous, .baseDelete, .baseSnapshot, .baseMask, .baseStart, .baseStop
+  , .basePatchAnonymous, .baseConfigRead, .baseConfigWrite, .baseDelete, .baseSnapshot, .baseMask, .baseStart, .baseStop
   , .baseSQL, .baseLoadPath, .baseLoadUpload, .baseRefreshRead, .baseRefreshWrite
   , .baseRefreshDelete, .baseRefreshRun, .uploadCreate, .uploadRoom
   , .baseSnapshotPatch, .baseSnapshotDelete

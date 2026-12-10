@@ -552,6 +552,8 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodPost, "/v1/branches/" + branch + "/merge", map[string]any{"checkpoint": "cp1"}
 	case "branch_recreate":
 		return http.MethodPost, "/v1/branches/" + branch + "/recreate", nil
+	case "branch_config_read":
+		return http.MethodGet, "/v1/branches/" + branch + "/config", nil
 	case "base_list":
 		return http.MethodGet, "/v1/bases", nil
 	case "base_get":
@@ -568,6 +570,10 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodPut, "/v1/bases/prod/replicas", map[string]any{"nodes": []string{}}
 	case "base_patch_anonymous":
 		return http.MethodPatch, "/v1/bases/prod/anonymous", map[string]any{}
+	case "base_config_read":
+		return http.MethodGet, "/v1/bases/prod/config", nil
+	case "base_config_write":
+		return http.MethodPut, "/v1/bases/prod/config", map[string]any{"config_override": ""}
 	case "base_delete":
 		return http.MethodDelete, "/v1/bases/missing", nil
 	case "base_snapshot":

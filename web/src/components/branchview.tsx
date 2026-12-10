@@ -76,6 +76,11 @@ export function BranchView({
       </header>
       {b.status_reason && <p className="reason"><ErrorText error={serverError(b.status_reason)} /></p>}
       {b.stats_warning && <p className="reason warn">{b.stats_warning}</p>}
+      {b.config_warnings?.map((w, i) => (
+        <p key={i} className="reason warn">
+          {w}
+        </p>
+      ))}
       <dl className="branch-facts">
         <dt>{t("Base")}</dt>
         <dd className="mono" title={`snapshot ${b.snapshot}`}>

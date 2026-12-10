@@ -75,6 +75,10 @@ type Base struct {
 	// this base (zero: inherit the cluster-wide settings). Stores keep it
 	// across PutBase; only SetBaseAnonymous changes it.
 	Anonymous AnonymousLimits `json:"anonymous,omitzero"`
+	// ConfigOverride is the per-base database config override fragment
+	// (lines for my.cnf [mysqld] or postgresql.conf). Stores keep it across
+	// PutBase; only SetBaseConfig changes it.
+	ConfigOverride string `json:"config_override,omitempty"`
 }
 
 // LatestSnapshot returns the newest snapshot.
@@ -423,6 +427,8 @@ type Store interface {
 	SetBaseReplicaNodes(ctx context.Context, base Name, nodes *[]string) error
 	// SetBaseAnonymous sets Base.Anonymous (the zero value: inherit).
 	SetBaseAnonymous(ctx context.Context, base Name, l AnonymousLimits) error
+	// SetBaseConfig sets Base.ConfigOverride (empty clears it).
+	SetBaseConfig(ctx context.Context, base Name, config string) error
 	// InsertBase stores a new base, or fails with ErrAlreadyExists.
 	InsertBase(ctx context.Context, b Base) error
 	DeleteBase(ctx context.Context, name Name) error
@@ -468,8 +474,16 @@ type Server struct {
 	PerformanceSchema bool
 	// Extra are further lines for the server's configuration file, from a
 	// module (ext.ServerOptioner). MySQL: the [mysqld] section of my.cnf.
-	// PostgreSQL ignores them for now.
+	// PostgreSQL: written to db-branch.override.conf after user overrides.
 	Extra []string
+	// EngineConfig is the cluster-wide default config override fragment for
+	// the server's engine.
+	EngineConfig string
+	// BaseConfig is the per-base config override fragment.
+	BaseConfig string
+	// OnConfigWarnings receives non-fatal config override warnings (such as
+	// an engine/base key shadowed by a module line or adapted for the series).
+	OnConfigWarnings func([]string)
 	// LegacyAuth loads MySQL 8.4's mysql_native_password plugin (ignored elsewhere).
 	LegacyAuth bool
 	// Maintenance starts the server for work on its data only (a module

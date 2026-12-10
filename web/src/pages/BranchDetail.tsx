@@ -17,7 +17,25 @@ import { showCheckpoints } from "../lib/checkpoints";
 import { useLive, useNow } from "../lib/live";
 import { t } from "../lib/i18n";
 import { ADMIN } from "../lib/nav";
+import { EffectiveConfigTable } from "./BaseConfig";
 import { DeleteBranch } from "./Branches";
+
+function BranchConfigPanel({ name }: { name: string }) {
+  const { data: view, error } = useLive(() => api.getBranchConfig(name), ["branch", "base", "setting"]);
+  if (error) return <ErrorLine error={error} />;
+  if (!view) return null;
+  const warnings = view.warnings ?? [];
+  return (
+    <>
+      {warnings.map((w, i) => (
+        <p key={i} className="reason warn">
+          {w}
+        </p>
+      ))}
+      <EffectiveConfigTable entries={view.effective} />
+    </>
+  );
+}
 
 export function ResetBranch({ branch, onClose, onConfirm }: { branch: Branch; onClose: () => void; onConfirm: () => void }) {
   return (
@@ -130,6 +148,13 @@ export function BranchDetail({ name }: { name: string }) {
         ) : (
           <UpgradePanel branch={b} ready={ready} allow={can} onChange={() => undefined} />
         ),
+    });
+  }
+  if (["mysql", "mariadb", "postgres"].includes(engine)) {
+    sections.push({
+      id: "config",
+      title: "Configuration",
+      body: <BranchConfigPanel name={b.name} />,
     });
   }
   const resetHandlers = createResetHandlers(b.name, setResetting, run);

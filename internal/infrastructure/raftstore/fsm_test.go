@@ -425,6 +425,55 @@ func TestFSM_匿名の上限はコマンドで保存されput_baseで消えず�
 	}
 }
 
+func TestFSM_BaseConfigOverrideの保存とPutBaseでの維持とスナップショット復元(t *testing.T) {
+	f := raftstore.NewFSM()
+	apply(t, f, raftstore.PutBase(domain.Base{Name: name("p"), Node: "n1"}))
+	cmd := raftstore.SetBaseConfig(name("p"), "max_connections=300\n")
+	data, err := cmd.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := raftstore.DecodeCommand(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Op != "set_base_config" || back.Needs() != domain.ProtocolDBConfigOverride {
+		t.Errorf("op %q needs protocol %d, want %d", back.Op, back.Needs(), domain.ProtocolDBConfigOverride)
+	}
+	apply(t, f, back)
+	if b := f.State().Bases["p"]; b.ConfigOverride != "max_connections=300\n" {
+		t.Fatalf("ConfigOverride = %q", b.ConfigOverride)
+	}
+	// PutBase from an older read must preserve ConfigOverride.
+	apply(t, f, raftstore.PutBase(domain.Base{Name: name("p"), Node: "n1", Status: domain.BaseReady}))
+	if b := f.State().Bases["p"]; b.ConfigOverride != "max_connections=300\n" || b.Status != domain.BaseReady {
+		t.Errorf("put_base lost config_override: %+v", b)
+	}
+	// Snapshot/restore preserves ConfigOverride.
+	snap, _ := f.Snapshot()
+	var buf bytes.Buffer
+	if err := snap.Persist(&sink{Buffer: &buf}); err != nil {
+		t.Fatal(err)
+	}
+	g := raftstore.NewFSM()
+	if err := g.Restore(io.NopCloser(&buf)); err != nil || g.State().Bases["p"].ConfigOverride != "max_connections=300\n" {
+		t.Errorf("restore: %v %q", err, g.State().Bases["p"].ConfigOverride)
+	}
+	// Clearing sets it back to empty.
+	apply(t, f, raftstore.SetBaseConfig(name("p"), ""))
+	if f.State().Bases["p"].ConfigOverride != "" {
+		t.Errorf("expected cleared config_override, got %q", f.State().Bases["p"].ConfigOverride)
+	}
+	// InsertBase does not carry ConfigOverride.
+	apply(t, f, raftstore.InsertBase(domain.Base{Name: name("q"), ConfigOverride: "max_connections=999"}))
+	if f.State().Bases["q"].ConfigOverride != "" {
+		t.Error("insert_base must not carry config_override")
+	}
+	if res := f.Apply(&raft.Log{Data: mustEncode(raftstore.SetBaseConfig(name("gone"), "max_connections=100"))}); res == nil {
+		t.Error("config of a missing base: want error")
+	}
+}
+
 func TestFSM_ノードのシステム情報とスナップショットの作成元ディストリビューションを保持する(t *testing.T) {
 	// Both travel inside put_node and put_base: no new command, no Protocol bump.
 	f := raftstore.NewFSM()

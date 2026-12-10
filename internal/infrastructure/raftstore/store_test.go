@@ -844,6 +844,23 @@ func TestStore_匿名の上限は全ノードが新しい版になるまで書�
 	}
 }
 
+func TestStore_ベース設定の上書きは全ノードが新しい版になるまで書かれない(t *testing.T) {
+	c := newCluster(t, 1)
+	l := c.leader(t)
+	_ = l.PutNode(ctx, domain.Node{Name: "old", Protocol: domain.ProtocolMCPOAuth})
+	_ = l.PutBase(ctx, domain.Base{Name: name("p")})
+	if err := l.SetBaseConfig(ctx, name("p"), "max_connections=300"); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Errorf("set_base_config with old protocol node: %v", err)
+	}
+	_ = l.PutNode(ctx, domain.Node{Name: "old", Protocol: raftstore.Protocol})
+	if err := l.SetBaseConfig(ctx, name("p"), "max_connections=300"); err != nil {
+		t.Fatalf("after upgrade: %v", err)
+	}
+	if b, _ := l.GetBase(ctx, name("p")); b.ConfigOverride != "max_connections=300" {
+		t.Errorf("ConfigOverride = %q", b.ConfigOverride)
+	}
+}
+
 func TestStore_クラスタのユーザーidは最初の記録が残り全メンバーが新版になるまで書かれない(t *testing.T) {
 	c := newCluster(t, 1)
 	l := c.leader(t)

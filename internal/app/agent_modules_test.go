@@ -1203,3 +1203,57 @@ func TestWireModulesAndSettings_Configure失敗後に元の設定へ戻しても
 		t.Fatalf("after reverting to biz-key, licensed = false, problems = %v", problems.all())
 	}
 }
+
+func TestWireModulesAndSettings_エンジン既定設定の検証と同期が動く(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	svc := &dbbranch.Service{Store: st}
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	wCtx, wCancel := context.WithCancel(ctx)
+	defer wCancel()
+	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+
+	// Forbidden key in engine setting must be rejected with ErrInvalid.
+	for _, tc := range []struct {
+		key string
+		val string
+	}{
+		{"config.mysql", "port = 3307"},
+		{"config.mariadb", "datadir = /tmp/x"},
+		{"config.postgres", "shared_preload_libraries = 'evil'"},
+	} {
+		err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{tc.key: tc.val})
+		if !errors.Is(err, settings.ErrInvalid) {
+			t.Errorf("Put(%s=%q) = %v, want ErrInvalid", tc.key, tc.val, err)
+		}
+	}
+
+	// Valid engine settings must succeed and sync into svc.EngineConfig on SyncSettings().
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{
+		"config.mysql":    "sql_mode = STRICT_TRANS_TABLES",
+		"config.mariadb":  "max_connections = 200",
+		"config.postgres": "work_mem = '32MB'",
+	}); err != nil {
+		t.Fatalf("Put valid engine configs: %v", err)
+	}
+	srv.SyncSettings()
+
+	if got := svc.EngineConfig(domain.MySQL); got != "sql_mode = STRICT_TRANS_TABLES" {
+		t.Errorf("EngineConfig(mysql) = %q", got)
+	}
+	if got := svc.EngineConfig(domain.MariaDB); got != "max_connections = 200" {
+		t.Errorf("EngineConfig(mariadb) = %q", got)
+	}
+	if got := svc.EngineConfig(domain.Postgres); got != "work_mem = '32MB'" {
+		t.Errorf("EngineConfig(postgres) = %q", got)
+	}
+}
+

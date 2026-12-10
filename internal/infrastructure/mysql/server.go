@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -59,12 +61,32 @@ type Server struct {
 	// UpgradeTimeout is how long a start may take when the server upgrades
 	// its data dictionary (default 15 minutes).
 	UpgradeTimeout time.Duration
+
+	optCache *optionCache
+}
+
+type optionCache struct {
+	mu    sync.Mutex
+	byBin map[string]map[string]bool
+}
+
+var initOptCacheMu sync.Mutex
+
+func (m *Server) getOptCache() *optionCache {
+	initOptCacheMu.Lock()
+	defer initOptCacheMu.Unlock()
+	if m.optCache == nil {
+		m.optCache = &optionCache{byBin: map[string]map[string]bool{}}
+	}
+	return m.optCache
 }
 
 var (
 	_ domain.DBServer             = (*Server)(nil)
 	_ domain.CloneHistoryResetter = (*Server)(nil)
 	_ domain.CloneUserCleaner     = (*Server)(nil)
+	_ domain.ConfigValidator      = (*Server)(nil)
+	_ domain.ConfigInspector      = (*Server)(nil)
 )
 
 func (m *Server) dir(s domain.Server) string          { return filepath.Join(m.StateRoot, s.ID) }
@@ -182,7 +204,10 @@ func (m *Server) writeConfig(s domain.Server) error {
 			return err
 		}
 	}
-	cnf, _ := m.config(s)
+	cnf, _, warnings := m.buildConfig(s)
+	if len(warnings) > 0 && s.OnConfigWarnings != nil {
+		s.OnConfigWarnings(warnings)
+	}
 	if err := fsutil.WriteFresh(m.cnf(s), []byte(cnf), 0o640); err != nil {
 		return err
 	}
@@ -228,14 +253,50 @@ func (m *Server) chownConfig(paths ...string) error {
 // config renders the instance's my.cnf for the server's runtime. Options the
 // runtime no longer knows are dropped or renamed (notes says which).
 func (m *Server) config(s domain.Server) (cnf string, notes []string) {
+	cnf, _, notes = m.buildConfig(s)
+	return cnf, notes
+}
+
+// InspectConfig renders the layered configuration entries and warnings for s.
+func (m *Server) InspectConfig(_ context.Context, s domain.Server) domain.EffectiveConfig {
+	_, entries, warnings := m.buildConfig(s)
+	return domain.EffectiveConfig{
+		Entries:  domain.MergeEffectiveEntries(s.Runtime.Engine, entries),
+		Warnings: warnings,
+	}
+}
+
+func (m *Server) buildConfig(s domain.Server) (cnf string, entries []domain.ConfigEntry, warnings []string) {
+	fixed := m.fixedConfigEntries(s)
+	profile := m.profileConfigEntries(s)
+	layered := domain.LayerConfigOverrides(s.Runtime.Engine, s.EngineConfig, s.BaseConfig, s.Extra)
+	warnings = append(warnings, layered.Warnings...)
+	over := layered.Entries
+	if !isMariaDB(s) {
+		var notes []string
+		over, notes = adaptConfigEntries(domain.MySQLSeries(s.Runtime.Version), over)
+		warnings = append(warnings, notes...)
+	}
+	entries = append(entries, fixed...)
+	entries = append(entries, profile...)
+	entries = append(entries, over...)
+	lines := []string{
+		"# Written by db-branch. Changes are overwritten.",
+		"[mysqld]",
+	}
+	for _, e := range entries {
+		lines = append(lines, e.Line)
+	}
+	return strings.Join(append(lines, ""), "\n"), entries, warnings
+}
+
+func (m *Server) fixedConfigEntries(s domain.Server) []domain.ConfigEntry {
 	securePriv := "secure_file_priv=NULL"
 	if isMariaDB(s) {
 		// MariaDB interprets "NULL" literally as a directory path and exits.
 		securePriv = "secure_file_priv=" + m.secureDir(s)
 	}
-	lines := []string{
-		"# Written by db-branch. Changes are overwritten.",
-		"[mysqld]",
+	raw := []string{
 		"basedir=" + m.RuntimeDir(s.Runtime),
 		"datadir=" + s.DataDir,
 		fmt.Sprintf("port=%d", s.Port),
@@ -244,40 +305,213 @@ func (m *Server) config(s domain.Server) (cnf string, notes []string) {
 		"pid-file=" + filepath.Join(m.RunRoot, s.ID, "mysqld.pid"),
 		"log-error=" + m.errLog(s),
 		"skip-name-resolve",
-		// No file import or export through SQL, whatever a login may do.
 		securePriv,
 		"local_infile=OFF",
 		fmt.Sprintf("innodb_buffer_pool_size=%dM", s.MemoryMB),
-		// ZFS is copy-on-write: torn pages cannot happen, so doublewrite only costs writes.
 		"innodb_doublewrite=OFF",
 		"innodb_flush_neighbors=0",
-		perfSchemaLine(s.PerformanceSchema),
-	}
-	series := domain.MySQLSeries(s.Runtime.Version)
-	if s.MySQLProfile != domain.MySQLProfileStandard {
-		lines = append(lines, lightConfigLines(s, series)...)
 	}
 	if s.Maintenance {
-		// Work on the data only (a module replaying changes): no network.
-		lines = append(lines, "skip-networking")
+		raw = append(raw, "skip-networking")
 	}
-	extra := s.Extra
 	if !isMariaDB(s) {
+		series := domain.MySQLSeries(s.Runtime.Version)
 		if seriesAtLeast(series, "8.0") {
-			// The X plugin exists from 8.0; 5.x does not know the option and refuses to start.
-			lines = append(lines, "mysqlx=OFF")
+			raw = append(raw, "mysqlx=OFF")
 		}
 		if partialRevokes(s.Runtime.Version) {
-			// Branch logins are kept out of the mysql schema (see CreateUser).
-			lines = append(lines, "partial_revokes=ON")
+			raw = append(raw, "partial_revokes=ON")
 		}
 		if s.LegacyAuth && series == "8.4" {
-			// 8.4 ships mysql_native_password disabled; 8.0 has it, 9.0 removed it.
-			lines = append(lines, "mysql_native_password=ON")
+			raw = append(raw, "mysql_native_password=ON")
 		}
-		extra, notes = adaptOptions(series, s.Extra)
 	}
-	return strings.Join(append(lines, append(extra, "")...), "\n"), notes
+	return rawLinesToEntries(raw, domain.ConfigLayerFixed)
+}
+
+func (m *Server) profileConfigEntries(s domain.Server) []domain.ConfigEntry {
+	raw := []string{perfSchemaLine(s.PerformanceSchema)}
+	if s.MySQLProfile != domain.MySQLProfileStandard {
+		raw = append(raw, lightConfigLines(s, domain.MySQLSeries(s.Runtime.Version))...)
+	}
+	return rawLinesToEntries(raw, domain.ConfigLayerProfile)
+}
+
+func rawLinesToEntries(lines []string, layer string) []domain.ConfigEntry {
+	entries := make([]domain.ConfigEntry, 0, len(lines))
+	for _, l := range lines {
+		k, v, hasEq := strings.Cut(l, "=")
+		val := ""
+		if hasEq {
+			val = v
+		}
+		entries = append(entries, domain.ConfigEntry{
+			Key:   domain.CanonicalMySQLKey(k),
+			Value: val,
+			Line:  l,
+			Layer: layer,
+		})
+	}
+	return entries
+}
+
+// ValidateConfig checks whether s's configuration is accepted by the target
+// mysqld/mariadbd binary without starting a server.
+func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
+	tmpDir, err := os.MkdirTemp("", "dbb-mysql-validate-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	_ = os.Chmod(tmpDir, 0o755)
+	checkSpec := s
+	checkSpec.ID = "validate"
+	checkSpec.DataDir = tmpDir
+	if checkSpec.Port == 0 {
+		checkSpec.Port = 3306
+	}
+	if checkSpec.MemoryMB == 0 {
+		checkSpec.MemoryMB = 128
+	}
+	cnf, entries, _ := m.buildConfig(checkSpec)
+	if err := m.validateExactOptions(ctx, checkSpec); err != nil {
+		return err
+	}
+	var kept []string
+	for _, l := range strings.Split(cnf, "\n") {
+		switch {
+		case strings.HasPrefix(l, "log-error="):
+			// Skip log-error so validation writes no log file into StateRoot.
+		case strings.HasPrefix(l, "secure_file_priv=") && isMariaDB(checkSpec):
+			kept = append(kept, "secure_file_priv="+tmpDir)
+		default:
+			kept = append(kept, l)
+		}
+	}
+	file := filepath.Join(tmpDir, "my.cnf")
+	if err := os.WriteFile(file, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		return err
+	}
+	args := m.validateConfigArgs(checkSpec, file)
+	if out, err := m.Run.Run(ctx, m.bin(checkSpec, "mysqld"), args...); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		baseErr := fmt.Errorf("%w: %s", domain.ErrInvalidConfigOverride, detail)
+		return domain.FormatConfigFailureError(entries, baseErr)
+	}
+	return nil
+}
+
+func (m *Server) validateConfigArgs(s domain.Server, file string) []string {
+	if isMariaDB(s) || !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "8.0") {
+		return []string{"--defaults-file=" + file, "--user=db-branch", "--help", "--verbose"}
+	}
+	return []string{"--defaults-file=" + file, "--validate-config", "--user=db-branch"}
+}
+
+var (
+	mysqlHelpOptionRE = regexp.MustCompile(`^\s+(?:-[a-zA-Z0-9?],\s+)?--([a-zA-Z][a-zA-Z0-9_-]*)`)
+	mysqlHelpVarRE    = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]+)(?:\s{2,}|\t)`)
+)
+
+func (m *Server) validateExactOptions(ctx context.Context, s domain.Server) error {
+	pre := domain.LayerConfigOverrides(s.Runtime.Engine, s.EngineConfig, s.BaseConfig, nil).Entries
+	if len(pre) == 0 || m.Run == nil {
+		return nil
+	}
+	known, err := m.knownOptions(ctx, s)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrInvalidConfigOverride, err)
+	}
+	adapted := pre
+	if !isMariaDB(s) {
+		adapted, _ = adaptConfigEntries(domain.MySQLSeries(s.Runtime.Version), pre)
+	}
+	type layerLine struct {
+		layer string
+		line  int
+	}
+	adaptedByPos := make(map[layerLine][]string, len(adapted))
+	for _, ae := range adapted {
+		k := layerLine{layer: ae.Layer, line: ae.LineNum}
+		adaptedByPos[k] = append(adaptedByPos[k], ae.Key)
+	}
+	for _, e := range pre {
+		candidates := []string{e.Key, stripMySQLTogglePrefixLocal(e.Key)}
+		for _, ak := range adaptedByPos[layerLine{layer: e.Layer, line: e.LineNum}] {
+			candidates = append(candidates, ak, stripMySQLTogglePrefixLocal(ak))
+		}
+		if !anyKnownOption(known, candidates) {
+			return fmt.Errorf("config override error in %s layer (line %d: %s): %w: unknown or abbreviated option %q",
+				e.Layer, e.LineNum, e.Line, domain.ErrInvalidConfigOverride, e.Key)
+		}
+	}
+	return nil
+}
+
+func anyKnownOption(known map[string]bool, candidates []string) bool {
+	for _, c := range candidates {
+		if known[c] {
+			return true
+		}
+	}
+	return false
+}
+
+func stripMySQLTogglePrefixLocal(k string) string {
+	for _, p := range []string{"skip_", "disable_", "enable_"} {
+		if strings.HasPrefix(k, p) {
+			return strings.TrimPrefix(k, p)
+		}
+	}
+	return k
+}
+
+func (m *Server) knownOptions(ctx context.Context, s domain.Server) (map[string]bool, error) {
+	binPath := m.bin(s, "mysqld")
+	cache := m.getOptCache()
+	cache.mu.Lock()
+	cached, ok := cache.byBin[binPath]
+	cache.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+
+	out, err := m.Run.Run(ctx, binPath, "--no-defaults", "--user=db-branch", "--help", "--verbose")
+	if err != nil {
+		return nil, fmt.Errorf("list %s options: %w", filepath.Base(binPath), err)
+	}
+	opts := parseMySQLHelpOptions(string(out))
+	if len(opts) == 0 {
+		return nil, fmt.Errorf("no options parsed from %s --help --verbose", filepath.Base(binPath))
+	}
+	cache.mu.Lock()
+	cache.byBin[binPath] = opts
+	cache.mu.Unlock()
+	return opts, nil
+}
+
+func parseMySQLHelpOptions(out string) map[string]bool {
+	opts := map[string]bool{}
+	inVars := false
+	for _, line := range strings.Split(out, "\n") {
+		if m := mysqlHelpOptionRE.FindStringSubmatch(line); len(m) == 2 {
+			opts[domain.CanonicalMySQLKey(m[1])] = true
+			continue
+		}
+		if strings.HasPrefix(line, "---") && strings.Contains(line, "----") {
+			inVars = true
+			continue
+		}
+		if inVars {
+			if m := mysqlHelpVarRE.FindStringSubmatch(line); len(m) == 2 {
+				opts[domain.CanonicalMySQLKey(m[1])] = true
+			}
+		}
+	}
+	return opts
 }
 
 func perfSchemaLine(on bool) string {
@@ -400,7 +634,12 @@ func (m *Server) start(ctx context.Context, s domain.Server, timeout time.Durati
 			logCtx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			out := m.startOutput(logCtx, s, offset, 2048)
 			lcancel()
-			return domain.StartFailure(s.ID, out)
+			err := domain.StartFailure(s.ID, out)
+			if s.EngineConfig != "" || s.BaseConfig != "" {
+				_, entries, _ := m.buildConfig(s)
+				err = domain.FormatConfigFailureError(entries, err)
+			}
+			return err
 		}
 		if err := retry.Sleep(waitCtx, m.PollInterval); err != nil {
 			return m.abortStart(ctx, s, offset, timeout)

@@ -32,6 +32,8 @@ export type Branch = {
   // stats_updating is true while background optimizer statistics update after a PostgreSQL major upgrade.
   stats_updating?: boolean;
   stats_warning?: string | null;
+  // config_warnings holds non-fatal warnings when module options shadow overrides.
+  config_warnings?: string[];
 };
 
 // ownerLabel returns the human-readable owner label, falling back to owner id.
@@ -117,8 +119,28 @@ export type Base = {
   description: string;
   // anonymous: what people without an account may do with the base besides the cluster-wide limits; null inherits those.
   anonymous?: { max_branches: number | null; max_ttl: string | null };
+  // config_override is the per-base database configuration override fragment.
+  config_override?: string;
   // can: what the caller may do on this base (per-base rights); absent on older servers.
   can?: Record<string, boolean>;
+};
+
+export type ConfigEntry = {
+  key: string;
+  value: string;
+  line: string;
+  layer: "fixed" | "profile" | "engine" | "base" | "module" | string;
+  line_num?: number;
+};
+
+export type ConfigView = {
+  engine: string;
+  runtime: string;
+  engine_override: string;
+  base_override: string;
+  effective: ConfigEntry[];
+  warnings?: string[];
+  notice?: string;
 };
 
 // PublicBase is a base anyone may branch from, with what may be done now: the limits in force (the stricter of the base's and the cluster's), the anonymous branches it has and how many more fit.
@@ -392,7 +414,7 @@ export type Setting = {
   // translations: a module's own label and help in other languages.
   translations?: Record<string, { label?: string; help?: string }>;
 };
-export type SettingScope = { scope: string; title: string; settings: Setting[] };
+export type SettingScope = { scope: string; title: string; settings: Setting[]; notice?: string; warnings?: string[] };
 import type { Renewal } from "./lib/license";
 import { finishSignOut, rememberSSO } from "./lib/sso";
 import type { Seats } from "./lib/seats";
@@ -692,6 +714,9 @@ export const api = {
   clearBaseRefresh: (name: string) => call<void>("DELETE", `/v1/bases/${name}/refresh`),
   runBaseRefresh: (name: string) => call<Operation>("POST", `/v1/bases/${name}/refresh/run`),
   setBaseReplicas: (name: string, replicaNodes: string[] | null) => call<Base>("PUT", `/v1/bases/${name}/replicas`, { replica_nodes: replicaNodes }),
+  getBaseConfig: (name: string) => call<ConfigView>("GET", `/v1/bases/${encodeURIComponent(name)}/config`),
+  putBaseConfig: (name: string, config_override: string) => call<ConfigView>("PUT", `/v1/bases/${encodeURIComponent(name)}/config`, { config_override }),
+  getBranchConfig: (name: string) => call<ConfigView>("GET", `/v1/branches/${encodeURIComponent(name)}/config`),
   deleteSnapshot: (name: string, snapshot: string) => call<void>("DELETE", `/v1/bases/${name}/snapshots/${snapshot}`),
 
   runtimes: () => call<{ items: Runtime[] }>("GET", "/v1/runtimes").then((r) => r.items),

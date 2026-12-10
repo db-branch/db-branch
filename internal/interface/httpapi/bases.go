@@ -51,6 +51,8 @@ type baseJSON struct {
 	// Anonymous is what callers without a login may do with the base, on top
 	// of the cluster-wide settings; null fields inherit those.
 	Anonymous anonymousJSON `json:"anonymous"`
+	// ConfigOverride is the per-base database config override fragment.
+	ConfigOverride string `json:"config_override,omitempty"`
 	// Can says which base actions the caller may do on this base (the
 	// authorizer is asked with the base's name, so per-base rights show).
 	// Absent in events, which carry no caller.
@@ -170,7 +172,8 @@ func statusNodes(st ClusterStatus) []domain.Node {
 
 // baseActions are the per-base actions the console decides buttons by.
 var baseActions = []string{"base.snapshot", "base.load", "base.delete", "base.describe", "base.publish", "base.sql",
-	"base.start", "base.stop", "base.refresh", "base.refresh.read", "base.snapshot.delete", "base.snapshot_delete", "base.replicas"}
+	"base.start", "base.stop", "base.refresh", "base.refresh.read", "base.snapshot.delete", "base.snapshot_delete", "base.replicas",
+	"base.config.read", "base.config"}
 
 // baseViewFor is baseView with the caller's rights on the base.
 func (s *Server) baseViewFor(r *http.Request, b domain.Base) baseJSON {
@@ -188,6 +191,7 @@ func (s *Server) baseView(ctx context.Context, b domain.Base) baseJSON {
 		Name: b.Name.String(), Runtime: b.Runtime.String(), Status: string(b.Status), StatusReason: optString(b.Error),
 		Node: s.nodeOf(b.Node), Port: b.Port, CreatedAt: ts(b.CreatedAt), Snapshots: []snapshotJSON{},
 		Replicas: map[string][]string{}, Description: b.Description, Anonymous: anonymousView(b.Anonymous),
+		ConfigOverride: b.ConfigOverride,
 	}
 	for snap, nodes := range b.Replicas {
 		v.Replicas[snap] = nodes
@@ -703,4 +707,68 @@ func (s *Server) patchAnonymous(w http.ResponseWriter, r *http.Request, svc Bran
 	}
 	s.publishBase(r.Context(), svc, n)
 	writeJSON(w, http.StatusOK, s.baseViewFor(r, b))
+}
+
+type configViewJSON struct {
+	dbbranch.ConfigView
+	Notice string `json:"notice,omitempty"`
+}
+
+func (s *Server) getBaseConfig(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	if s.forwardBase(w, r, svc, n) {
+		return
+	}
+	view, err := svc.InspectBaseConfig(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, configViewJSON{ConfigView: view})
+}
+
+func (s *Server) putBaseConfig(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	if !s.requireClusterProtocol(w, r, domain.ProtocolDBConfigOverride, "Per-base config overrides") {
+		return
+	}
+	if s.forwardBase(w, r, svc, n) {
+		return
+	}
+	var in struct {
+		ConfigOverride *string `json:"config_override"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.ConfigOverride == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "config_override is required")
+		return
+	}
+	res, err := svc.SetBaseConfig(r.Context(), n, *in.ConfigOverride)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	view, err := svc.InspectBaseConfig(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	view.Warnings = mergeUniqueStrings(view.Warnings, res.Warnings)
+	s.publishBase(r.Context(), svc, n)
+	writeJSON(w, http.StatusOK, configViewJSON{
+		ConfigView: view,
+		Notice:     domain.ConfigOverrideRestartNotice,
+	})
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range append(append([]string(nil), a...), b...) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }

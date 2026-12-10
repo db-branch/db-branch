@@ -127,6 +127,10 @@ describe("BranchView", () => {
     expect(h).toContain("Updating stats");
     expect(h).toContain("vacuumdb warning");
   });
+  it("shows config_warnings when present", () => {
+    const h = view(branch({ config_warnings: ["sql_mode overridden by module"] }));
+    expect(h).toContain("sql_mode overridden by module");
+  });
 });
 
 describe("TestBranchView_Extend1hが残り72hを短縮せず加算する", () => {

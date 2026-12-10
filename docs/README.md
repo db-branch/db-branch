@@ -12,6 +12,7 @@ The documents in this directory are written in **Japanese**. English user docume
 | [branch-fork.md](branch-fork.md) | Branch forking: cloning an existing running or paused branch (or one of its checkpoints) into a new independent child branch |
 | [branch-merge.md](branch-merge.md) | Branch line merging: logical 3-way merge of row and schema changes from a past history line (or checkpoint) into the live line within a single branch |
 | [resource-limits.md](resource-limits.md) | Resource limits: ZFS `refquota`, per-user branch caps, max TTL, pool free-space guard, memory budgets, refresh dump caps |
+| [config-override.md](config-override.md) | Database configuration overrides: cluster-wide engine defaults, per-base overrides inherited by branches, layer precedence, forbidden keys, and dry-run validation |
 | [performance.md](performance.md) | Performance benchmarks: creation latency, ZFS ARC sharing vs btrfs, `recordsize=16K` vs `128K`, InnoDB BP vs ARC sizing, and node capacity |
 | [cluster-plan.md](cluster-plan.md) | Implementation plan for clustering: ports, steps and the verification done at each step |
 | [mixed-os.md](mixed-os.md) | Running nodes of different distributions in one cluster: what each node reports and why PostgreSQL branches stay on the distribution their base was made on |

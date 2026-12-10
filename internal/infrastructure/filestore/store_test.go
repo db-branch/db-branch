@@ -461,6 +461,28 @@ func TestAnonymous_匿名の上限はベースの更新でも残り継承に戻�
 	}
 }
 
+func TestBaseConfig_ベース設定の上書きはPutBaseでも残りクリアもできる(t *testing.T) {
+	s, _ := newStore(t)
+	_ = s.PutBase(ctx, domain.Base{Name: name("p")})
+	if err := s.SetBaseConfig(ctx, name("p"), "work_mem = 64MB\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.PutBase(ctx, domain.Base{Name: name("p"), Status: domain.BaseReady})
+	b, _ := s.GetBase(ctx, name("p"))
+	if b.ConfigOverride != "work_mem = 64MB\n" || b.Status != domain.BaseReady {
+		t.Errorf("config_override lost: %+v", b)
+	}
+	if err := s.SetBaseConfig(ctx, name("p"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = s.GetBase(ctx, name("p")); b.ConfigOverride != "" {
+		t.Errorf("expected cleared config_override, got %q", b.ConfigOverride)
+	}
+	if !errors.Is(s.SetBaseConfig(ctx, name("nope"), "work_mem = 32MB"), domain.ErrNotFound) {
+		t.Error("missing base: want ErrNotFound")
+	}
+}
+
 func TestPutBranch_記録の有無は作成時に決まり後から書き換えても変わらない(t *testing.T) {
 	s, _ := newStore(t)
 	for _, tc := range []struct {
