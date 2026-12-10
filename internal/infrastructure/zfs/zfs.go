@@ -35,8 +35,9 @@ type Driver struct {
 }
 
 var (
-	_ domain.Storage         = (*Driver)(nil)
-	_ domain.SnapshotStreams = (*Driver)(nil)
+	_ domain.Storage               = (*Driver)(nil)
+	_ domain.SnapshotStreams       = (*Driver)(nil)
+	_ domain.DatasetPropertyReader = (*Driver)(nil)
 )
 
 // New returns a Driver that runs zfs through r.
@@ -183,6 +184,21 @@ func (d *Driver) Info(ctx context.Context, dataset string) (domain.DatasetInfo, 
 		return domain.DatasetInfo{}, fmt.Errorf("zfs get %s: referenced: %w", dataset, err)
 	}
 	return domain.DatasetInfo{Mountpoint: fields[0], Used: used, Referenced: referenced}, nil
+}
+
+// DatasetProperty returns the effective value of a single ZFS property on dataset.
+func (d *Driver) DatasetProperty(ctx context.Context, dataset, prop string) (string, error) {
+	if err := checkDataset(dataset); err != nil {
+		return "", err
+	}
+	if !propPattern.MatchString(prop) {
+		return "", fmt.Errorf("%w: property %q", ErrInvalidDataset, prop)
+	}
+	out, err := d.zfs(ctx, "get", "-H", "-o", "value", prop, dataset)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // Usage returns the space used by each direct child of parent, by its last

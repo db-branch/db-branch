@@ -119,6 +119,9 @@ type Service struct {
 	// FreezeTimeout bounds a provider's PreFreeze for a live checkpoint
 	// (0: 5 seconds). PostFreeze is not bounded by the caller's context.
 	FreezeTimeout time.Duration
+	// CheckpointFlushTimeout bounds a PostgreSQL CHECKPOINT before taking a
+	// live ZFS snapshot (0: 30 seconds).
+	CheckpointFlushTimeout time.Duration
 	// Dumper dumps source databases for scheduled refreshes. Nil: none.
 	Dumper domain.SourceDumper
 	// Merger performs 3-way logical schema/row diff and apply for `branch merge`.
@@ -445,7 +448,7 @@ func (s *Service) reservePorts(ctx context.Context, count int) ([]int, func(), e
 func (s *Service) snapshotName() string { return "s" + s.Clock().UTC().Format("20060102150405") }
 
 // DatasetProperties apply to <pool>/db-branch and are inherited by every base and branch.
-// recordsize matches the 16K InnoDB page (and suits PostgreSQL better than 8K for compression).
+// recordsize=16K matches the 16K InnoDB page; PostgreSQL overrides it to 8K for new bases.
 var DatasetProperties = map[string]string{
 	"compression": "lz4",
 	"atime":       "off",

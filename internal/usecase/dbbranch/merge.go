@@ -548,6 +548,9 @@ func (s *Service) runCloneDiff(
 	}()
 
 	report.report("snapshotting")
+	if req.DryRun && br.Status == domain.BranchReady {
+		s.flushCheckpoint(ctx, br, liveLine.Dataset)
+	}
 	liveSnapName := "merge-live-" + shortID
 	liveSnap := domain.Snapshot{Dataset: liveLine.Dataset, Name: liveSnapName}
 	if err := s.Storage.Snapshot(ctx, liveSnap); err != nil {
@@ -596,7 +599,7 @@ func (s *Service) runCloneDiff(
 			return domain.AdminAccess{}, err
 		}
 		tempClones = append(tempClones, ds)
-		if err := s.applyEngineProps(ctx, rt, ds); err != nil {
+		if err := s.applyEngineProps(ctx, rt, origin.Dataset, ds); err != nil {
 			return domain.AdminAccess{}, err
 		}
 		if err := s.Lineage.SetProps(ctx, ds, map[string]string{"canmount": "on"}); err != nil {

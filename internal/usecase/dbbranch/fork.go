@@ -206,7 +206,7 @@ func (s *Service) ForkBranch(ctx context.Context, req ForkBranchRequest, report 
 			return domain.Branch{}, err
 		}
 	}
-	if err := s.finishClonedBranch(ctx, &child, req.InitSQL, report); err != nil {
+	if err := s.finishClonedBranch(ctx, &child, plan.sourceDS, req.InitSQL, report); err != nil {
 		return child, s.fail(ctx, child, err)
 	}
 	child.Status = domain.BranchReady
@@ -274,6 +274,7 @@ func (s *Service) beginFork(ctx context.Context, req ForkBranchRequest, report R
 		report.report("snapshotting")
 		snapTaken := false
 		take := func() error {
+			s.flushCheckpoint(ctx, plan.parent, plan.sourceDS)
 			if err := s.Storage.Snapshot(ctx, snap); err != nil {
 				return err
 			}

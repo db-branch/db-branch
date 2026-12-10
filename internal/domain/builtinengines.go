@@ -23,10 +23,14 @@ func NewBuiltinRuntimes() *RuntimeRegistry {
 	return r
 }
 
-// The datasets of both engines inherit these from <pool>/db-branch: the
-// 16K InnoDB page (also better than 8K for PostgreSQL's compression).
+// MySQL and MariaDB match the 16K InnoDB page inherited from <pool>/db-branch;
+// PostgreSQL uses an 8K page so it overrides recordsize to 8K.
 func builtinZFSProps() map[string]string {
 	return map[string]string{"recordsize": "16K", "compression": "lz4"}
+}
+
+func postgresZFSProps() map[string]string {
+	return map[string]string{"recordsize": "8K", "compression": "lz4"}
 }
 
 func mysqlSpec() EngineSpec {
@@ -67,7 +71,7 @@ func postgresSpec() EngineSpec {
 		DisplayName:      "PostgreSQL",
 		CollationBound:   true,
 		MemoryOverheadMB: DefaultPostgresOverheadMB,
-		ZFSProps:         builtinZFSProps(),
+		ZFSProps:         postgresZFSProps(),
 		Protocols:      []ProtocolPort{{Name: "postgres", Primary: true}},
 		Capabilities: RuntimeCaps{
 			Query: true, Checkpoints: true, Upgrade: true,

@@ -206,33 +206,50 @@ func (s *Service) buildBranch(ctx context.Context, br *domain.Branch, initSQL st
 		return err
 	}
 	ds := s.branchDataset(br.Name)
+	originDS := s.sourceDataset(base)
 	report.report("cloning")
-	if err := s.Storage.Clone(ctx, domain.Snapshot{Dataset: s.sourceDataset(base), Name: br.Snapshot}, ds); err != nil {
+	if err := s.Storage.Clone(ctx, domain.Snapshot{Dataset: originDS, Name: br.Snapshot}, ds); err != nil {
 		return err
 	}
-	return s.finishClonedBranch(ctx, br, initSQL, report)
+	return s.finishClonedBranch(ctx, br, originDS, initSQL, report)
 }
 
-func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, initSQL string, report Reporter) error {
-	srv, err := s.server(br.Runtime)
+func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, originDS, initSQL string, report Reporter) error {
+	srv, spec, ds, err := s.prepareClonedBranch(ctx, br, originDS)
 	if err != nil {
 		return err
+	}
+	if err := s.initClonedBranch(ctx, br, srv, spec, ds, initSQL, report); err != nil {
+		return err
+	}
+	report.report("starting")
+	return srv.Start(ctx, spec)
+}
+
+func (s *Service) prepareClonedBranch(ctx context.Context, br *domain.Branch, originDS string) (domain.DBServer, domain.Server, string, error) {
+	srv, err := s.server(br.Runtime)
+	if err != nil {
+		return nil, domain.Server{}, "", err
 	}
 	ds := s.branchDataset(br.Name)
 	// A clone takes the properties of its new parent, not of its origin.
-	if err := s.applyEngineProps(ctx, br.Runtime, ds); err != nil {
-		return err
+	if err := s.applyEngineProps(ctx, br.Runtime, originDS, ds); err != nil {
+		return nil, domain.Server{}, "", err
 	}
 	if err := s.applyQuota(ctx, ds); err != nil {
-		return err
+		return nil, domain.Server{}, "", err
 	}
 	spec, err := s.branchSpec(ctx, *br, ds, false, true)
 	if err != nil {
-		return err
+		return nil, domain.Server{}, "", err
 	}
 	if err := srv.PrepareClone(ctx, spec); err != nil {
-		return err
+		return nil, domain.Server{}, "", err
 	}
+	return srv, spec, ds, nil
+}
+
+func (s *Service) initClonedBranch(ctx context.Context, br *domain.Branch, srv domain.DBServer, spec domain.Server, ds, initSQL string, report Reporter) error {
 	started := false
 	defer func() {
 		if started {
@@ -248,10 +265,8 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 	if err := srv.CreateUser(ctx, spec, br.User, br.Password); err != nil {
 		return err
 	}
-	if br.ParentBranch != (domain.Name{}) {
-		if err := s.dropInheritedUsers(ctx, *br, srv, spec); err != nil {
-			return err
-		}
+	if err := s.dropForkInheritedUsers(ctx, br, srv, spec); err != nil {
+		return err
 	}
 	if initSQL != "" {
 		// As the branch login, not the admin: the SQL comes from whoever asked for the branch.
@@ -259,30 +274,46 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 			return fmt.Errorf("init sql: %w", err)
 		}
 	}
-	if br.ParentBranch != (domain.Name{}) && br.Record {
-		if hr, ok := srv.(domain.CloneHistoryResetter); ok {
-			if err := hr.ResetCloneHistory(ctx, spec); err != nil {
-				return fmt.Errorf("reset clone history: %w", err)
-			}
-		}
+	if err := s.resetForkCloneHistory(ctx, br, srv, spec); err != nil {
+		return err
 	}
 	report.report("stopping")
 	if err := srv.Stop(ctx, spec, domain.StopClean); err != nil {
 		return err
 	}
 	started = false
+	return s.takeResetSnapshot(ctx, br, ds, report)
+}
+
+func (s *Service) dropForkInheritedUsers(ctx context.Context, br *domain.Branch, srv domain.DBServer, spec domain.Server) error {
+	if br.ParentBranch == (domain.Name{}) {
+		return nil
+	}
+	return s.dropInheritedUsers(ctx, *br, srv, spec)
+}
+
+func (s *Service) resetForkCloneHistory(ctx context.Context, br *domain.Branch, srv domain.DBServer, spec domain.Server) error {
+	if br.ParentBranch == (domain.Name{}) || !br.Record {
+		return nil
+	}
+	if hr, ok := srv.(domain.CloneHistoryResetter); ok {
+		if err := hr.ResetCloneHistory(ctx, spec); err != nil {
+			return fmt.Errorf("reset clone history: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) takeResetSnapshot(ctx context.Context, br *domain.Branch, ds string, report Reporter) error {
 	report.report("snapshotting")
 	resetSnap := domain.Snapshot{Dataset: ds, Name: ResetSnapshot}
 	if err := s.Storage.Snapshot(ctx, resetSnap); err != nil {
 		return err
 	}
 	if br.ParentBranch != (domain.Name{}) && s.Lineage != nil && br.Runtime != (domain.RuntimeRef{}) {
-		if err := s.Lineage.SetProps(ctx, resetSnap.String(), map[string]string{domain.PropRuntime: domain.RuntimeProp(br.Runtime)}); err != nil {
-			return err
-		}
+		return s.Lineage.SetProps(ctx, resetSnap.String(), map[string]string{domain.PropRuntime: domain.RuntimeProp(br.Runtime)})
 	}
-	report.report("starting")
-	return srv.Start(ctx, spec)
+	return nil
 }
 
 func (s *Service) stopBranchImmediate(ctx context.Context, br domain.Branch) error {

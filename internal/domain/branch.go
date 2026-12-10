@@ -509,6 +509,13 @@ type CloneUserCleaner interface {
 	DropUser(ctx context.Context, s Server, user string) error
 }
 
+// LiveCheckpointer is an optional DBServer capability that flushes dirty pages
+// to disk (for example PostgreSQL CHECKPOINT) immediately before taking a live
+// ZFS snapshot, so restoring from that snapshot replays minimal WAL.
+type LiveCheckpointer interface {
+	FlushCheckpoint(ctx context.Context, s Server) error
+}
+
 type DBServer interface {
 	// Initialize creates an empty data directory with a passwordless local admin.
 	Initialize(ctx context.Context, s Server) error
