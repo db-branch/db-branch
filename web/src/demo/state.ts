@@ -230,6 +230,27 @@ export function seed(now: number): State {
             "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches.",
           ),
           iv(
+            "config.mysql",
+            "MySQL config override",
+            "text",
+            "",
+            "Extra [mysqld] key=value lines applied after profile settings for MySQL servers started from now on. Forbidden keys (paths, ports, security options) are rejected.",
+          ),
+          iv(
+            "config.mariadb",
+            "MariaDB config override",
+            "text",
+            "",
+            "Extra [mysqld] key=value lines applied after profile settings for MariaDB servers started from now on. Forbidden keys (paths, ports, security options) are rejected.",
+          ),
+          iv(
+            "config.postgres",
+            "PostgreSQL config override",
+            "text",
+            "",
+            "Extra postgresql.conf key = value lines applied for PostgreSQL servers started from now on. Forbidden keys (paths, ports, preload libraries, commands) are rejected.",
+          ),
+          iv(
             "branch.max_checkpoints",
             "Checkpoints per branch",
             "int",

@@ -134,7 +134,7 @@ func (a *App) branchCommand() *cobra.Command {
 	upgrade := a.upgradeCommand(&noWait)
 	upgrade.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
 	merge := a.mergeCommand(&noWait)
-	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge)
+	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge, a.branchConfigCommand())
 	return cmd
 }
 

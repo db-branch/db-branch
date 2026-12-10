@@ -16,6 +16,7 @@ import { useLive, useNow } from "../lib/live";
 import { t } from "../lib/i18n";
 import { RefreshCard } from "./BaseRefresh";
 import { AnonymousCard } from "./BaseAnonymous";
+import { ConfigCard } from "./BaseConfig";
 import { ReplicasCard } from "./BaseReplicas";
 import { DumpPicker, DumpSource, dumpProblem, Progress, useDumpSender } from "../components/dumppicker";
 import { pickSampleRuntime, sampleRuntimeLabel, type SampleEngine } from "../lib/sample";
@@ -401,6 +402,8 @@ export function BaseBody({
         <ReplicasCard base={base} />
 
         <RefreshCard base={base} />
+
+        <ConfigCard base={base} />
 
         <h3>
           Snapshots <span className="muted">{base.snapshots.length}</span>

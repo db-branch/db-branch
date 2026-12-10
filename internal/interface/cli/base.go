@@ -197,6 +197,7 @@ func (a *App) baseCommand() *cobra.Command {
 		a.baseRefreshCommand(),
 		a.baseReplicasCommand(),
 		a.baseAnonymousCommand(),
+		a.baseConfigCommand(),
 	)
 	return cmd
 }

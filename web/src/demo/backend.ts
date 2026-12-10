@@ -47,8 +47,8 @@ const ANON_TTL = 4 * 3600e3;
 const DAY = 24 * 3600e3;
 const CHECKPOINT_NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const MAX_CHECKPOINT_NAME = 40;
-const CONSOLE_ACTIONS = ["base.read", "base.create", "base.delete", "base.load", "base.snapshot", "base.publish", "base.refresh", "base.refresh.read", "runtime.install", "cluster.read", "setting.write", "module.install", "token.write", "backup.read", "route-user.write", "update.read", "update.check", "update.apply", "branch.read", "branch.create", "branch.connect", "branch.query", "branch.extend", "branch.pause", "branch.resume", "branch.update", "branch.reset", "branch.delete", "branch.recreate", "branch.checkpoint", "branch.checkpoint.delete", "branch.checkpoint_delete", "branch.restore", "branch.upgrade", "branch.fork", "branch.merge"];
-const BASE_ACTIONS = ["base.snapshot", "base.load", "base.delete", "base.describe", "base.publish", "base.sql", "base.start", "base.stop", "base.refresh", "base.refresh.read", "base.snapshot.delete", "base.snapshot_delete", "base.replicas"];
+const CONSOLE_ACTIONS = ["base.read", "base.create", "base.delete", "base.load", "base.snapshot", "base.publish", "base.refresh", "base.refresh.read", "base.config", "base.config.read", "runtime.install", "cluster.read", "setting.write", "module.install", "token.write", "backup.read", "route-user.write", "update.read", "update.check", "update.apply", "branch.read", "branch.create", "branch.connect", "branch.query", "branch.extend", "branch.pause", "branch.resume", "branch.update", "branch.reset", "branch.delete", "branch.recreate", "branch.checkpoint", "branch.checkpoint.delete", "branch.checkpoint_delete", "branch.restore", "branch.upgrade", "branch.fork", "branch.merge"];
+const BASE_ACTIONS = ["base.snapshot", "base.load", "base.delete", "base.describe", "base.publish", "base.sql", "base.start", "base.stop", "base.refresh", "base.refresh.read", "base.snapshot.delete", "base.snapshot_delete", "base.replicas", "base.config", "base.config.read"];
 
 /** Go-style durations: "4h", "90m", "1h30m0s". Null when it is not one. */
 export const parseDuration = parseDurationMs;
@@ -369,6 +369,12 @@ export class DemoBackend {
     return { ...scope, settings: scope.settings.map((x) => (x.type === "secret" ? { ...x, value: "", secret_set: x.value !== "" } : x)) };
   }
 
+  private engineConfig(runtime: string): { engine: string; engineOverride: string } {
+    const engine = runtimeEngine(runtime);
+    const engineOverride = this.scopes().find((x) => x.scope === "core")?.settings.find((x) => x.key === `config.${engine}`)?.value ?? "";
+    return { engine, engineOverride };
+  }
+
   // ---- routes ----
 
   private add(method: string, pattern: string, access: Access, run: (c: Ctx) => Reply) {
@@ -513,6 +519,20 @@ export class DemoBackend {
       const via = c.q.get("via") === "proxy" && b.proxy ? b.proxy : b.connection;
       const scheme = runtimeEngine(b.runtime) === "postgres" ? "postgres" : "mysql";
       return ok({ dsn: `${scheme}://${encodeURIComponent(via.user)}:${DEMO_PASSWORD}@${DEMO_HOST}:${via.port}/app` });
+    });
+    a("GET", "/v1/branches/:name/config", "user", (c) => {
+      const b = this.branchFor(c);
+      if (!b) return notFound("branch");
+      const base = this.base(b.base);
+      const { engine, engineOverride } = this.engineConfig(b.runtime);
+      return ok({
+        engine,
+        runtime: b.runtime,
+        engine_override: engineOverride,
+        base_override: base?.config_override ?? "",
+        effective: [],
+        warnings: b.config_warnings ?? [],
+      });
     });
     a("GET", "/v1/branches/:name/checkpoints", "user", (c) => {
       const b = this.branchFor(c);
@@ -1146,6 +1166,31 @@ export class DemoBackend {
       this.emit("base.updated", { name: b.name });
       return ok(this.baseView(b, c.who));
     }));
+    a("GET", "/v1/bases/:name/config", "admin", named((b) => {
+      const { engine, engineOverride } = this.engineConfig(b.runtime);
+      return ok({
+        engine,
+        runtime: b.runtime,
+        engine_override: engineOverride,
+        base_override: b.config_override ?? "",
+        effective: [],
+        warnings: [],
+      });
+    }));
+    a("PUT", "/v1/bases/:name/config", "admin", named((b, c) => {
+      b.config_override = String(c.body.config_override ?? "");
+      this.emit("base.updated", { name: b.name });
+      const { engine, engineOverride } = this.engineConfig(b.runtime);
+      return ok({
+        engine,
+        runtime: b.runtime,
+        engine_override: engineOverride,
+        base_override: b.config_override,
+        effective: [],
+        warnings: [],
+        notice: "Changes apply from the next server start (restarted, resumed, restored, forked, or upgraded branches and bases).",
+      });
+    }));
     a("GET", "/v1/bases/:name/refresh", "admin", named((b) => (b.refresh ? ok(b.refresh) : fail(404, "not_found", `base ${b.name} has no refresh schedule`))));
     a("PUT", "/v1/bases/:name/refresh", "admin", named((b, c) => {
       const src = (c.body.source ?? {}) as { host?: string; port?: number; user?: string; password?: string; databases?: string[] };
@@ -1366,7 +1411,13 @@ export class DemoBackend {
       }
       for (const set of scope.settings) if (set.key in next) set.value = next[set.key];
       this.emit("resync", {});
-      return ok(this.scopeView(scope));
+      const view = this.scopeView(scope);
+      const configChanged = Object.keys(next).some((k) => k.startsWith("config."));
+      return ok(
+        configChanged
+          ? { ...view, notice: "Changes apply from the next server start (restarted, resumed, restored, forked, or upgraded branches and bases)." }
+          : view,
+      );
     });
 
     a("GET", "/v1/modules", "admin", () =>

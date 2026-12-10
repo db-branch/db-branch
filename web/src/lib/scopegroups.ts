@@ -5,6 +5,7 @@ import type { Setting } from "../api";
 const labels: Record<string, string> = {
   backup: "Backups",
   branch: "Branches",
+  config: "Database config",
   notify: "Notifications",
   update: "Updates",
   console: "Console",
