@@ -4,17 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+Cluster-wide engine default and per-base database configuration overrides (Raft Protocol 39), and PostgreSQL `CHECKPOINT` before live snapshots.
+
 ### Upgrade notes (read before upgrading)
 
-- **Raft Protocol `38` → `39`** (`set_base_config` / `Base.ConfigOverride`): upgrade nodes one at a time, **followers first and the leader last**. **While the cluster has nodes on both `38` and `39`**, engine-level config overrides (`config.mysql`, `config.mariadb`, `config.postgres` via `PUT /v1/settings/core`) continue working once nodes understand them, whereas per-base config override writes (`PUT /v1/bases/{name}/config`) return `503 cluster_upgrading` until every node is on Protocol `39`. Do not downgrade a node below Protocol `39` after `set_base_config` entries have been written to the Raft log.
+- **Raft Protocol `38` → `39`** (`set_base_config` / `Base.ConfigOverride`): upgrade nodes one at a time, **followers first and the leader last**. **While the cluster mixes nodes on `38` and `39`**, engine-level config overrides (`config.mysql`, `config.mariadb`, `config.postgres` via `PUT /v1/settings/core`) continue working once nodes understand them, whereas per-base config override writes (`PUT /v1/bases/{name}/config`) return `503 cluster_upgrading` until every node is on Protocol `39` (and become usable as soon as all nodes are updated). **Do not downgrade to `0.5.x` (below Protocol `39`)** once nodes are upgraded and `set_base_config` entries have been written to the Raft log.
 
 ### Added
 
-- **Cluster-wide engine default config overrides & per-base config overrides**: configure custom server parameters globally per engine (`config.mysql`, `config.mariadb`, `config.postgres` in core settings) and per Base (`PUT /v1/bases/{name}/config`), inherited automatically by all branches cloned, forked, restored, or upgraded from that Base. Precedence follows `fixed < profile < engine < base < module` (module options win with non-fatal warnings); PostgreSQL overrides are written to `db-branch.override.conf` and included at the end of `postgresql.conf`. Includes strict forbidden-key / anti-bypass syntax checks, binary dry-run validation (`mysqld --validate-config` / `--help --verbose`, `postgres -C`), start-failure layer/line attribution, CLI (`db-branch config engine ...`, `db-branch base config ...`, `db-branch branch config show`), and Web console views (see [docs/config-override.md](docs/config-override.md)).
+- **Cluster-wide engine default config overrides & per-base config overrides** (#195): configure custom server parameters globally per engine (`config.mysql`, `config.mariadb`, `config.postgres` in core settings) and per Base (`PUT /v1/bases/{name}/config`) via the API, CLI (`db-branch config engine ...`, `db-branch base config ...`, `db-branch branch config show`), and Web console, inherited automatically by all branches cloned, forked, restored, or upgraded from that Base. Precedence follows `fixed < profile < engine < base < module` (module options win with non-fatal warnings); PostgreSQL overrides are written to `db-branch.override.conf` and included at the end of `postgresql.conf`. Forbidden keys are rejected on save: db-branch-managed keys (such as `port`, `datadir` / `data_directory`, `innodb_buffer_pool_size` / `shared_buffers`, `performance_schema`), file or directory paths, options that load plugins/extensions or execute arbitrary code or commands, and option abbreviations—paired with binary dry-run validation (`mysqld --validate-config` / `--help --verbose`, `postgres -C`) and start-failure layer/line attribution (see [docs/config-override.md](docs/config-override.md)).
 
 ### Changed
 
-- **PostgreSQL `CHECKPOINT` before live snapshots**: `branch checkpoint`, live `branch fork`, and live `branch merge --dry-run` now issue a best-effort `CHECKPOINT;` on running PostgreSQL branches (30s timeout; failures or timeouts log a warning and proceed with the snapshot so checkpoint saving never breaks), cutting post-write restore WAL replay time (~8.2s → ~2.7s in cluster benchmarks). MySQL and MariaDB are unchanged.
+- **PostgreSQL `CHECKPOINT` before live snapshots** (#194): `branch checkpoint`, live `branch fork`, and live `branch merge --dry-run` now issue a best-effort `CHECKPOINT;` on running PostgreSQL branches (30s timeout; failures or timeouts log a warning and proceed with the snapshot so checkpoint saving never breaks), cutting post-write restore WAL replay time (~8.2s → ~2.7s in cluster benchmarks, at up to ~+1s extra save time after writes and ~+0.02s when idle). MySQL and MariaDB are unchanged.
 
 ## [0.5.2] - 2026-12-10
 
