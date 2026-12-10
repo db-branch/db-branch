@@ -362,8 +362,10 @@ export const ja: Record<string, string> = {
   or: "または",
   // Settings: the core's items (the server sends English; modules send their own translations)
   "InnoDB buffer pool / shared_buffers of each branch server. Branches started from now on use it.": "各ブランチのサーバーの InnoDB バッファプール / shared_buffers です。これから起動するブランチから使われます。",
-  "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches.": "稼働中の MySQL ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。",
-  "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches.": "稼働中の MariaDB ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。",
+  "Memory profile for MySQL and MariaDB servers started from now on: light (16 MB log buffer, smaller table/thread caches; default) or standard (engine defaults).": "これから起動する MySQL / MariaDB サーバーのメモリ構成です。light（ログバッファ 16 MB や開発規模のキャッシュに抑える既定構成）または standard（エンジン既定）を選びます。",
+  "Turns MySQL and MariaDB performance_schema on or off for branches started from now on (overrides branch.mysql_profile). Turning it on adds about 200 MB per branch; use it for sys schema diagnostics.": "これから起動する MySQL / MariaDB ブランチの performance_schema の有効・無効を切り替えます（branch.mysql_profile より優先）。ON にするとブランチ 1 本あたり約 200MB 増えます。sys スキーマでの調査に使います。",
+  "Estimated non-buffer memory per running MySQL branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile.": "稼働中の MySQL ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。空にすると branch.mysql_profile に応じた既定値を使います。",
+  "Estimated non-buffer memory per running MariaDB branch (connections, threads, server binary), added to branch.memory_mb when placing branches. Empty: automatic from branch.mysql_profile.": "稼働中の MariaDB ブランチ 1 つあたりのバッファプール以外の見積もりメモリ (接続・スレッド・サーバー本体) です。配置時に branch.memory_mb へ足されます。空にすると branch.mysql_profile に応じた既定値を使います。",
   "Estimated non-buffer memory per running PostgreSQL branch (proportional shared memory and backends), added to branch.memory_mb when placing branches.": "稼働中の PostgreSQL ブランチ 1 つあたりの shared_buffers 以外の見積もりメモリ (共有メモリの案分とバックエンド) です。配置時に branch.memory_mb へ足されます。",
   "Expiry for branches created without one, e.g. 72h. Empty: no expiry.": "期限を指定せずに作ったブランチの有効期限です（例：72h）。空にすると期限なし。",
   "How long a console login lasts without use.": "操作がないままコンソールのログインが続く時間です。",

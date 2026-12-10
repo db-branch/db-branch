@@ -120,6 +120,48 @@ func TestEngineOverheadMB_宣言があればそれを使い未宣言や未登録
 	}
 }
 
+func TestMySQLProfile_検証とプロファイル別既定固定分を返す(t *testing.T) {
+	if domain.DefaultMySQLProfile != domain.MySQLProfileLight {
+		t.Fatalf("DefaultMySQLProfile = %q, want %q", domain.DefaultMySQLProfile, domain.MySQLProfileLight)
+	}
+	for _, valid := range []string{domain.MySQLProfileLight, domain.MySQLProfileStandard} {
+		if err := domain.ValidateMySQLProfile(valid); err != nil {
+			t.Errorf("ValidateMySQLProfile(%q) = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "fast", "LIGHT", "heavy"} {
+		if err := domain.ValidateMySQLProfile(invalid); err == nil {
+			t.Errorf("ValidateMySQLProfile(%q) = nil, want error", invalid)
+		}
+	}
+	if domain.DefaultMySQLStandardOverheadMB != 448 || domain.DefaultMariaDBStandardOverheadMB != 448 {
+		t.Errorf("standard overheads = (%d, %d), want (448, 448)", domain.DefaultMySQLStandardOverheadMB, domain.DefaultMariaDBStandardOverheadMB)
+	}
+	cases := []struct {
+		engine     domain.Engine
+		profile    string
+		perfSchema bool
+		want       int
+	}{
+		{domain.MySQL, domain.MySQLProfileLight, false, domain.DefaultMySQLOverheadMB},
+		{domain.MySQL, "", false, domain.DefaultMySQLOverheadMB},
+		{domain.MySQL, domain.MySQLProfileLight, true, domain.DefaultMySQLOverheadMB + domain.DefaultMySQLPerfSchemaOverheadMB},
+		{domain.MySQL, domain.MySQLProfileStandard, true, domain.DefaultMySQLStandardOverheadMB},
+		{domain.MySQL, domain.MySQLProfileStandard, false, domain.DefaultMySQLStandardNoPSOverheadMB},
+		{domain.MariaDB, domain.MySQLProfileLight, false, domain.DefaultMariaDBOverheadMB},
+		{domain.MariaDB, "", false, domain.DefaultMariaDBOverheadMB},
+		{domain.MariaDB, domain.MySQLProfileLight, true, domain.DefaultMariaDBOverheadMB + domain.DefaultMariaDBPerfSchemaOverheadMB},
+		{domain.MariaDB, domain.MySQLProfileStandard, true, domain.DefaultMariaDBStandardOverheadMB},
+		{domain.MariaDB, domain.MySQLProfileStandard, false, domain.DefaultMariaDBStandardNoPSOverheadMB},
+		{domain.Postgres, domain.MySQLProfileStandard, true, domain.DefaultPostgresOverheadMB},
+	}
+	for _, tc := range cases {
+		if got := domain.DefaultMySQLOverheadForProfile(tc.engine, tc.profile, tc.perfSchema); got != tc.want {
+			t.Errorf("DefaultMySQLOverheadForProfile(%s, %q, %v) = %d, want %d", tc.engine, tc.profile, tc.perfSchema, got, tc.want)
+		}
+	}
+}
+
 func TestParseRuntimeRef_既定のレジストリに後から登録したエンジンも受理する(t *testing.T) {
 	swapDefaultRuntimes(t)
 	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "parsetest", VersionPattern: `^[0-9]{2}\.[0-9]+$`}); err != nil {

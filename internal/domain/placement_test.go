@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -306,9 +307,11 @@ func repeatBranch(node string, engine domain.Engine, status domain.BranchStatus,
 
 func TestPlacement_エンジンごとの見積もりで配置可否と予算内訳を判定する(t *testing.T) {
 	// 12GB node with 6GB ARC cap -> BranchBudgetMB = 6144 MiB.
-	// MySQL: 128 + 448 = 576 MiB (10 fit = 5760, 11th = 6336 > 6144).
+	// MySQL (default light): 128 + DefaultMySQLOverheadMB.
 	// PostgreSQL: 128 + 64 = 192 MiB (32 fit = 6144, 33rd = 6336 > 6144).
 	node12G := domain.Node{Name: "a", LastSeen: now, MemoryMB: 12288, ArcMaxMB: 6144}
+	mysqlPer := 128 + domain.DefaultMySQLOverheadMB
+	mysqlMax := 6144 / mysqlPer
 
 	cases := []struct {
 		name      string
@@ -320,19 +323,33 @@ func TestPlacement_エンジンごとの見積もりで配置可否と予算内�
 		wantMsg   []string
 	}{
 		{
-			name:     "MySQLのみ10本なら11本目は不可",
+			name:     "MySQL既定見積もりで満杯なら次の1本は不可",
 			node:     node12G,
-			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, 10),
+			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, mysqlMax),
 			engine:   domain.MySQL,
 			wantOK:   false,
-			wantMsg:  []string{"mysql: 10×576 MiB", "5760 MiB used", "576 MiB needed (mysql)", "6144 MiB budget"},
+			wantMsg: []string{
+				fmt.Sprintf("mysql: %d×%d MiB", mysqlMax, mysqlPer),
+				fmt.Sprintf("%d MiB used", mysqlMax*mysqlPer),
+				fmt.Sprintf("%d MiB needed (mysql)", mysqlPer),
+				"6144 MiB budget",
+			},
 		},
 		{
-			name:     "MySQLのみ9本なら10本目は可",
+			name:     "MySQL既定見積もりで空きがあれば可",
 			node:     node12G,
-			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, 9),
+			branches: repeatBranch("a", domain.MySQL, domain.BranchReady, mysqlMax-1),
 			engine:   domain.MySQL,
 			wantOK:   true,
+		},
+		{
+			name:      "MySQLがstandard固定分448MiBのとき10本なら11本目は不可",
+			node:      node12G,
+			branches:  repeatBranch("a", domain.MySQL, domain.BranchReady, 10),
+			engine:    domain.MySQL,
+			overheads: map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB},
+			wantOK:    false,
+			wantMsg:   []string{"mysql: 10×576 MiB", "5760 MiB used", "576 MiB needed (mysql)", "6144 MiB budget"},
 		},
 		{
 			name:     "PostgreSQLのみ15本でも16本目が可",
@@ -357,8 +374,9 @@ func TestPlacement_エンジンごとの見積もりで配置可否と予算内�
 				repeatBranch("a", domain.MySQL, domain.BranchReady, 5),
 				repeatBranch("a", domain.Postgres, domain.BranchReady, 16)...,
 			),
-			engine: domain.Postgres,
-			wantOK: true,
+			overheads: map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB},
+			engine:    domain.Postgres,
+			wantOK:    true,
 		},
 		{
 			name: "MySQLとPostgreSQLの混在で予算超過なら両エンジンの内訳を出して不可",
@@ -368,9 +386,10 @@ func TestPlacement_エンジンごとの見積もりで配置可否と予算内�
 				repeatBranch("a", domain.MySQL, domain.BranchReady, 5),
 				repeatBranch("a", domain.Postgres, domain.BranchReady, 17)...,
 			),
-			engine:  domain.Postgres,
-			wantOK:  false,
-			wantMsg: []string{"mysql: 5×576 MiB", "postgres: 17×192 MiB", "6144 MiB used", "192 MiB needed (postgres)", "6144 MiB budget"},
+			overheads: map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB},
+			engine:    domain.Postgres,
+			wantOK:    false,
+			wantMsg:   []string{"mysql: 5×576 MiB", "postgres: 17×192 MiB", "6144 MiB used", "192 MiB needed (postgres)", "6144 MiB budget"},
 		},
 		{
 			name: "一時停止中のブランチは数えない",
@@ -507,14 +526,14 @@ func TestPlacement_実測MemAvailableが不足しているときは見積もり�
 
 	// EngineBudget enforces engine overhead even when CacheMB is 0 and Overheads is nil.
 	pZeroCache := domain.Placement{
-		Nodes:        []domain.Node{{Name: "a", LastSeen: now, MemoryMB: 512}}, // budget = 384
+		Nodes:        []domain.Node{{Name: "a", LastSeen: now, MemoryMB: 200}}, // budget = 150
 		Candidates:   []string{"a"},
 		EngineBudget: true,
-		Engine:       domain.MySQL, // 0 + 448 > 384
+		Engine:       domain.MySQL, // 0 + DefaultMySQLOverheadMB (160) > 150
 		Now:          now,
 		DownAfter:    30 * time.Second,
 	}
-	if _, err := pZeroCache.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "448 MiB needed (mysql)") {
+	if _, err := pZeroCache.Choose(); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), fmt.Sprintf("%d MiB needed (mysql)", domain.DefaultMySQLOverheadMB)) {
 		t.Errorf("EngineBudget with CacheMB=0: err = %v", err)
 	}
 
@@ -534,6 +553,7 @@ func TestPlacement_CheckNodeとCheckExtraとWant拒否理由(t *testing.T) {
 		Branches:   repeatBranch("a", domain.MySQL, domain.BranchReady, 1),
 		Candidates: []string{"b"},
 		CacheMB:    128,
+		Overheads:  map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB},
 		Engine:     domain.MySQL,
 		Want:       "a",
 		Now:        now,

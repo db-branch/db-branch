@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -230,6 +231,129 @@ func TestWireModulesAndSettings_エンジン別メモリ固定分を検証しサ
 	}
 	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMdb, Base: mdbName}); !errors.Is(err, domain.ErrNoCapacity) {
 		t.Fatalf("overridden mariadb overhead should reject: %v", err)
+	}
+}
+
+func TestWireModulesAndSettings_mysqlProfileを検証し既定固定分と上書きを切り替える(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	// Budget: 512 * 0.75 = 384 MiB (or enough for 128+light, less than 128+448=576).
+	perLight := uint64(128 + domain.DefaultMySQLOverheadMB)
+	hostMB := (perLight*4 + 3) / 3
+	if hostMB*3/4 >= 576 {
+		t.Fatalf("test assumes light (%d) < standard (448)", domain.DefaultMySQLOverheadMB)
+	}
+	svc := &dbbranch.Service{
+		Store: st, Node: "node1", Clock: time.Now,
+		HostMemory: func() (uint64, uint64) { return hostMB, 0 },
+	}
+	myName, _ := domain.ParseName("my")
+	mdbName, _ := domain.ParseName("mdb")
+	bMy, _ := domain.ParseName("bmy")
+	bMdb, _ := domain.ParseName("bmdb")
+	_ = st.PutBase(ctx, domain.Base{
+		Name: myName, Node: "node1", Status: domain.BaseReady,
+		Runtime:   domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"},
+		Snapshots: []domain.BaseSnapshot{{Name: "s1", CreatedAt: time.Now()}},
+	})
+	_ = st.PutBase(ctx, domain.Base{
+		Name: mdbName, Node: "node1", Status: domain.BaseReady,
+		Runtime:   domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"},
+		Snapshots: []domain.BaseSnapshot{{Name: "s1", CreatedAt: time.Now()}},
+	})
+	srv := &httpapi.Server{Auth: &auth.Service{}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	applyNow := func() {
+		wCtx, wCancel := context.WithCancel(ctx)
+		_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
+			func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+		wCancel()
+	}
+	applyNow()
+
+	vals, err := srv.Settings.Values(ctx, settings.CoreScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals["branch.mysql_profile"] != domain.MySQLProfileLight {
+		t.Fatalf("default branch.mysql_profile = %q, want %q", vals["branch.mysql_profile"], domain.MySQLProfileLight)
+	}
+	if vals["branch.mysql_performance_schema"] != "false" {
+		t.Fatalf("default branch.mysql_performance_schema = %q, want %q", vals["branch.mysql_performance_schema"], "false")
+	}
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_profile": "fast"}); !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("Put(branch.mysql_profile=fast) = %v, want ErrInvalid", err)
+	}
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_performance_schema": "maybe"}); !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("Put(branch.mysql_performance_schema=maybe) = %v, want ErrInvalid", err)
+	}
+
+	// Default light (performance_schema=false) fits in hostMB.
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); err != nil {
+		t.Fatalf("light MySQL should fit: %v", err)
+	}
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMdb, Base: mdbName}); err != nil {
+		t.Fatalf("light MariaDB should fit: %v", err)
+	}
+
+	// Turning on branch.mysql_performance_schema on light adds performance_schema overhead -> rejected.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_performance_schema": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	applyNow()
+	wantLightPS := fmt.Sprintf("%d MiB needed (mysql)", 128+domain.DefaultMySQLOverheadMB+domain.DefaultMySQLPerfSchemaOverheadMB)
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), wantLightPS) {
+		t.Fatalf("light MySQL with PS=true err = %v, want %q", err, wantLightPS)
+	}
+	wantMariaPS := fmt.Sprintf("%d MiB needed (mariadb)", 128+domain.DefaultMariaDBOverheadMB+domain.DefaultMariaDBPerfSchemaOverheadMB)
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMdb, Base: mdbName}); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), wantMariaPS) {
+		t.Fatalf("light MariaDB with PS=true err = %v, want %q", err, wantMariaPS)
+	}
+
+	// Switch to standard with PS=true -> 576 MiB needed -> rejected for both MySQL and MariaDB.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_profile": domain.MySQLProfileStandard}); err != nil {
+		t.Fatal(err)
+	}
+	applyNow()
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "576 MiB needed (mysql)") {
+		t.Fatalf("standard MySQL should reject with 576 MiB: %v", err)
+	}
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMdb, Base: mdbName}); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "576 MiB needed (mariadb)") {
+		t.Fatalf("standard MariaDB should reject with 576 MiB: %v", err)
+	}
+
+	// Switch PS=false on standard -> uses DefaultMySQLStandardNoPSOverheadMB.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_performance_schema": "false"}); err != nil {
+		t.Fatal(err)
+	}
+	applyNow()
+	wantStdNoPS := fmt.Sprintf("%d MiB needed (mysql)", 128+domain.DefaultMySQLStandardNoPSOverheadMB)
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), wantStdNoPS) {
+		t.Fatalf("standard MySQL PS=false err = %v, want %q", err, wantStdNoPS)
+	}
+
+	// Explicit overhead override beats profile + performance_schema.
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_overhead_mb": "100", "branch.mysql_performance_schema": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	applyNow()
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); err != nil {
+		t.Fatalf("explicit mysql_overhead_mb=100 should fit even on standard+PS: %v", err)
+	}
+
+	// Clearing explicit overhead returns to standard+PS (576 -> rejected).
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{"branch.mysql_overhead_mb": ""}); err != nil {
+		t.Fatal(err)
+	}
+	applyNow()
+	if _, err := svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: bMy, Base: myName}); !errors.Is(err, domain.ErrNoCapacity) {
+		t.Fatalf("cleared mysql_overhead_mb on standard+PS should reject: %v", err)
 	}
 }
 

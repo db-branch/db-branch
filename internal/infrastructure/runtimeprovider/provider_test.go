@@ -96,7 +96,7 @@ func TestInitializeとPrepareClone_InstanceSpecを既存のServerへ写して委
 		t.Fatal(err)
 	}
 	want := []string{
-		"Initialize {ID:branch-x Runtime:testdb@1.2.3 DataDir:/data/x Port:4001 MemoryMB:256 Extra:[] LegacyAuth:false Maintenance:false}",
+		"Initialize {ID:branch-x Runtime:testdb@1.2.3 DataDir:/data/x Port:4001 MemoryMB:256 MySQLProfile: PerformanceSchema:false Extra:[] LegacyAuth:false Maintenance:false}",
 		"PrepareClone branch-x",
 	}
 	if len(f.calls) != 2 || f.calls[0] != want[0] || f.calls[1] != want[1] {

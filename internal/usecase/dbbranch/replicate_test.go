@@ -293,8 +293,8 @@ func TestPlaceBranch_コピーを持つノードにも置ける(t *testing.T) {
 	p := newPair(t)
 	p.withBase(t)
 	_ = p.replica.svc.Replicate(ctx)
-	// node1 has no memory left; node2 holds a copy.
-	p.replica.svc.Nodes.(*fakeNodes).nodes[0].MemoryMB = 400
+	// node1 has no memory left (225MB budget < 288MB); node2 holds a copy.
+	p.replica.svc.Nodes.(*fakeNodes).nodes[0].MemoryMB = 300
 	node, err := p.replica.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("x"), Base: name("prod")})
 	if err != nil || node != "node2" {
 		t.Fatalf("PlaceBranch = %q, %v", node, err)

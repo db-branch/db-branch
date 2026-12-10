@@ -10,6 +10,7 @@ User=db-branch
 Group=db-branch
 Slice=db-branch.slice
 # Written by the agent: MYSQLD=<runtime>/bin/mysqld
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=/var/lib/db-branch/instances/%i/env
 ExecStart=/bin/sh -c 'exec "$MYSQLD" --defaults-file=/var/lib/db-branch/instances/%i/my.cnf'
 RuntimeDirectory=db-branch-mysqld/%i

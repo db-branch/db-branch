@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Upgrade notes (read before upgrading)
+
+- **MySQL / MariaDB `performance_schema` is now `OFF` by default** under the new default `branch.mysql_profile=light` and `branch.mysql_performance_schema=false` settings (saving ~230–280 MiB per MySQL branch without affecting throughput, and lowering the placement estimate from `576 MiB` to `288 MiB` for MySQL and `224 MiB` for MariaDB at `branch.memory_mb=128`). Already-running branches keep their existing configuration until their next start (restart, resume, reset, restore, fork, or upgrade). If you rely on `performance_schema` or the `sys` schema, enable `branch.mysql_performance_schema=true` (and optionally `branch.mysql_profile=standard` to restore engine-default `innodb_log_buffer_size` and table/thread caches) via `db-branch settings set core` or the Web console's Settings page.
+
+### Changed
+
+- **Lightweight MySQL / MariaDB branch memory profile (`branch.mysql_profile`, default `light`) and `performance_schema` toggle (`branch.mysql_performance_schema`, default `false`)**: sets `performance_schema=OFF`, `innodb_log_buffer_size=16M`, `key_buffer_size=1M`, `table_open_cache=400`, `table_definition_cache=400`, `thread_cache_size=8` (plus `aria_pagecache_buffer_size=8M` on MariaDB and `innodb_buffer_pool_chunk_size=<branch.memory_mb>M` on MySQL 5.7+ when `< 128M`), and `Environment=MALLOC_ARENA_MAX=2` on `db-branch-mysqld@.service`, while keeping `innodb_buffer_pool_size` controlled by `branch.memory_mb`. Placement overhead estimates follow the active profile and `performance_schema` toggle automatically unless `branch.mysql_overhead_mb` / `branch.mariadb_overhead_mb` is explicitly set.
+
 ## [0.5.1] - 2026-12-06
 
 ### Added

@@ -3,6 +3,7 @@ package dbbranch_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -76,8 +77,8 @@ func TestPlaceBranch_メモリ予算を超えるなら置けない(t *testing.T)
 	e := newEnv(t)
 	nodes := e.clustered()
 	e.withBase(t)
-	// (128MB + overhead) per branch; a 400MB node fits none.
-	nodes.nodes[0].MemoryMB = 400
+	// (128MB + overhead) per branch; a 300MB node (225MB budget) fits none.
+	nodes.nodes[0].MemoryMB = 300
 	if _, err := e.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("x"), Base: name("prod")}); !errors.Is(err, domain.ErrNoCapacity) {
 		t.Errorf("err = %v", err)
 	}
@@ -265,7 +266,8 @@ func TestPlaceBranch_PostgreSQLとMySQLでエンジン別の予算を使いSetOv
 		t.Fatalf("21st PG branch should fit (20*192 + 192 = 4032 <= 6144): got=%q err=%v", got, err)
 	}
 
-	// Add 4 MySQL branches (4*576 = 2304): total 20*192 + 4*576 = 3840 + 2304 = 6144 -> full!
+	// Test standard MySQL overhead (448MB -> 576MB/branch): 20*192 + 4*576 = 3840 + 2304 = 6144 -> full!
+	e.svc.SetOverheads(map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB})
 	for i := range 4 {
 		_ = e.store.PutBranch(ctx, domain.Branch{
 			Name: name("my-" + string(rune('a'+i))), Node: "node1", Status: domain.BranchReady,
@@ -278,14 +280,26 @@ func TestPlaceBranch_PostgreSQLとMySQLでエンジン別の予算を使いSetOv
 	}
 
 	// Override postgres overhead to 0 via SetOverheads -> 20*128 + 4*576 = 2560 + 2304 = 4864; +128 fits!
-	e.svc.SetOverheads(map[domain.Engine]int{domain.Postgres: 0})
+	e.svc.SetOverheads(map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB, domain.Postgres: 0})
 	if got, err := e.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("pg-override"), Base: name("pgprod")}); err != nil || got != "node1" {
 		t.Fatalf("overridden PG overhead should fit: got=%q err=%v", got, err)
 	}
-	// Clearing overrides returns to engine default (64MB) -> full again.
+	// Clearing overrides returns to engine defaults (MySQL light, PG 64MB) -> 20*192 + 4*(128+light) fits;
+	// adding enough PG branches fills again.
 	e.svc.SetOverheads(nil)
+	if _, err := e.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("pg-light-fits"), Base: name("pgprod")}); err != nil {
+		t.Fatalf("after SetOverheads(nil) light MySQL leaves room: %v", err)
+	}
+	mysqlPer := 128 + domain.DefaultMySQLOverheadMB
+	remPG := (6144 - 4*mysqlPer) / 192
+	for i := 20; i < remPG; i++ {
+		_ = e.store.PutBranch(ctx, domain.Branch{
+			Name: name("pg-fill-" + string(rune('a'+i-20))), Node: "node1", Status: domain.BranchReady,
+			Runtime: domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"},
+		})
+	}
 	if _, err := e.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("pg-over"), Base: name("pgprod")}); !errors.Is(err, domain.ErrNoCapacity) {
-		t.Fatalf("after SetOverheads(nil) should be full, got %v", err)
+		t.Fatalf("after filling remaining budget should be full, got %v", err)
 	}
 
 	// ResumeBranch checks engine budget and formats breakdown.
@@ -293,7 +307,7 @@ func TestPlaceBranch_PostgreSQLとMySQLでエンジン別の予算を使いSetOv
 		Name: name("pg-paused"), Base: name("pgprod"), Node: "node1", Status: domain.BranchPaused,
 		Runtime: domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"},
 	})
-	if _, err := e.svc.ResumeBranch(ctx, name("pg-paused"), nil); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), "postgres: 20×192 MiB") {
+	if _, err := e.svc.ResumeBranch(ctx, name("pg-paused"), nil); !errors.Is(err, domain.ErrNoCapacity) || !strings.Contains(err.Error(), fmt.Sprintf("postgres: %d×192 MiB", remPG)) {
 		t.Fatalf("ResumeBranch err = %v", err)
 	}
 
@@ -338,6 +352,7 @@ func TestPlaceBranch_PostgreSQLとMySQLでエンジン別の予算を使いSetOv
 	// Single-node legacy branch with Node == "" counts against PlaceBranch and ResumeBranch.
 	e4 := newEnv(t)
 	e4.withBase(t)
+	e4.svc.SetOverheads(map[domain.Engine]int{domain.MySQL: domain.DefaultMySQLStandardOverheadMB})
 	e4.svc.HostMemory = func() (uint64, uint64) { return 1024, 0 } // budget = 768 MiB
 	_ = e4.store.PutBranch(ctx, domain.Branch{
 		Name: name("legacy-running"), Base: name("prod"), Status: domain.BranchReady, Runtime: mysql84,

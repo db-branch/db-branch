@@ -695,6 +695,16 @@ func TestAgentUnit_起動回数の制限で更新中に止まらない(t *testin
 	}
 }
 
+func TestMySQLUnit_MALLOC_ARENA_MAXを設定する(t *testing.T) {
+	b, err := os.ReadFile("db-branch-mysqld@.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\nEnvironment=MALLOC_ARENA_MAX=2\n") {
+		t.Errorf("db-branch-mysqld@.service must set Environment=MALLOC_ARENA_MAX=2:\n%s", string(b))
+	}
+}
+
 // モジュールを入れるパッケージは、実行する権限(root か service)を宣言したマニフェストを
 // 同じディレクトリに置く。無いと agent は互換のために root で起動し、警告する。
 func TestモジュールのパッケージはバイナリごとにPrivilegeのマニフェストを同梱する(t *testing.T) {

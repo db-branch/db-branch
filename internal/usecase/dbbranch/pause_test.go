@@ -186,8 +186,13 @@ func TestDeleteBranch_一時停止中のブランチも消せる(t *testing.T) {
 	}
 }
 
-// 1536MB * 3/4 = 1152MB = 2 branches of 128+448MB.
-func (e *env) smallHost() { e.svc.HostMemory = func() (uint64, uint64) { return 1536, 0 } }
+// Two MySQL branches fit in 3/4 of HostMemory, and a third does not.
+func (e *env) smallHost() {
+	per := uint64(128 + domain.DefaultMySQLOverheadMB)
+	// Choose HostMemory so floor(HostMemory * 0.75) == 2*per (or within [2*per, 3*per-1]).
+	hostMB := (2*per*4 + 2) / 3
+	e.svc.HostMemory = func() (uint64, uint64) { return hostMB, 0 }
+}
 
 func TestCreateBranch_単一ノードでもホストのメモリ予算を超えるブランチは作れない(t *testing.T) {
 	e := newEnv(t)

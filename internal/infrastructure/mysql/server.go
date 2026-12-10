@@ -251,12 +251,16 @@ func (m *Server) config(s domain.Server) (cnf string, notes []string) {
 		// ZFS is copy-on-write: torn pages cannot happen, so doublewrite only costs writes.
 		"innodb_doublewrite=OFF",
 		"innodb_flush_neighbors=0",
+		perfSchemaLine(s.PerformanceSchema),
+	}
+	series := domain.MySQLSeries(s.Runtime.Version)
+	if s.MySQLProfile != domain.MySQLProfileStandard {
+		lines = append(lines, lightConfigLines(s, series)...)
 	}
 	if s.Maintenance {
 		// Work on the data only (a module replaying changes): no network.
 		lines = append(lines, "skip-networking")
 	}
-	series := domain.MySQLSeries(s.Runtime.Version)
 	extra := s.Extra
 	if !isMariaDB(s) {
 		if seriesAtLeast(series, "8.0") {
@@ -274,6 +278,34 @@ func (m *Server) config(s domain.Server) (cnf string, notes []string) {
 		extra, notes = adaptOptions(series, s.Extra)
 	}
 	return strings.Join(append(lines, append(extra, "")...), "\n"), notes
+}
+
+func perfSchemaLine(on bool) string {
+	if on {
+		return "performance_schema=ON"
+	}
+	return "performance_schema=OFF"
+}
+
+// lightConfigLines returns the my.cnf settings that reduce per-branch memory
+// footprint under the "light" profile while preserving innodb_buffer_pool_size.
+func lightConfigLines(s domain.Server, series string) []string {
+	lines := []string{
+		"innodb_log_buffer_size=16M",
+		"key_buffer_size=1M",
+		"table_open_cache=400",
+		"table_definition_cache=400",
+		"thread_cache_size=8",
+	}
+	if isMariaDB(s) {
+		lines = append(lines, "aria_pagecache_buffer_size=8M")
+		return lines
+	}
+	if seriesAtLeast(series, "5.7") && s.MemoryMB > 0 && s.MemoryMB < 128 {
+		// MySQL 5.7+ rounds innodb_buffer_pool_size up to a multiple of chunk_size (default 128M).
+		lines = append(lines, fmt.Sprintf("innodb_buffer_pool_chunk_size=%dM", s.MemoryMB))
+	}
+	return lines
 }
 
 func (m *Server) chown(paths ...string) error {
