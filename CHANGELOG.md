@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **PostgreSQL `CHECKPOINT` before live snapshots**: `branch checkpoint`, live `branch fork`, and live `branch merge --dry-run` now issue a best-effort `CHECKPOINT;` on running PostgreSQL branches (30s timeout; failures or timeouts log a warning and proceed with the snapshot so checkpoint saving never breaks), cutting post-write restore WAL replay time (~8.2s → ~2.6s in cluster benchmarks). MySQL and MariaDB are unchanged.
+- **PostgreSQL ZFS `recordsize=8K` for new bases and their branches**: newly created PostgreSQL bases (and branches, forks, restores, and replicas derived from them) now use `recordsize=8K` to match PostgreSQL's 8K page size, while MySQL and MariaDB stay at `16K`. Existing datasets and branches cloned from pre-existing `16K` bases retain `16K` unchanged (`8K` applies once a base is recreated).
 - **Lightweight MySQL / MariaDB branch memory profile (`branch.mysql_profile`, default `light`) and `performance_schema` toggle (`branch.mysql_performance_schema`, default `false`)**: sets `performance_schema=OFF`, `innodb_log_buffer_size=16M`, `key_buffer_size=1M`, `table_open_cache=400`, `table_definition_cache=400`, `thread_cache_size=8` (plus `aria_pagecache_buffer_size=8M` on MariaDB and `innodb_buffer_pool_chunk_size=<branch.memory_mb>M` on MySQL 5.7+ when `< 128M`), and `Environment=MALLOC_ARENA_MAX=2` on `db-branch-mysqld@.service`, while keeping `innodb_buffer_pool_size` controlled by `branch.memory_mb`. Placement overhead estimates follow the active profile and `performance_schema` toggle automatically unless `branch.mysql_overhead_mb` / `branch.mariadb_overhead_mb` is explicitly set.
 
 ## [0.5.1] - 2026-12-06
