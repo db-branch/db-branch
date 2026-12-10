@@ -89,8 +89,8 @@ func TestConfigOverrideAPI_ブランチ設定確認とSettings経由のエンジ
 	f.srv.TokenAuth = &fakeTokens{}
 	f.branches.bases["prod"] = domain.Base{Name: name("prod"), Runtime: mysql84, Status: domain.BaseReady, ConfigOverride: "max_connections=400\n"}
 	f.branches.branches["feat"] = domain.Branch{Name: name("feat"), Base: name("prod"), Runtime: mysql84, Status: domain.BranchReady, Access: domain.AccessOpen}
-	f.branches.engineConfigs = map[domain.Engine]string{domain.MySQL: "log_bin=custom\n"}
-	f.branches.branchExtra = map[string][]string{"feat": {"log_bin=binlog"}}
+	f.branches.engineConfigs = map[domain.Engine]string{domain.MySQL: "binlog_row_image=MINIMAL\n"}
+	f.branches.branchExtra = map[string][]string{"feat": {"binlog_row_image=FULL"}}
 
 	// GET /v1/branches/feat/config works even for branches-scoped token.
 	resp, body := send(t, f.srv.Handler(false), "GET", "/v1/branches/feat/config", nil, bearer("t-branches"))
