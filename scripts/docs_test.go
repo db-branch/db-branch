@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_5_2からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_6_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +315,50 @@ func TestDocs_CHANGELOGはv0_5_2からv0_4_5の見出しとProtocol注意を含�
 		forbiddenPattern *regexp.Regexp
 		bodyWants        []string
 	}{
+		{
+			version:   "0.6.0",
+			headingRe: regexp.MustCompile(`^## \[0\.6\.0\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {
+					"Raft Protocol `38` → `39`",
+					"set_base_config",
+					"followers first and the leader last",
+					"503 cluster_upgrading",
+					"PUT /v1/bases/{name}/config",
+					"Protocol `39`",
+					"0.5.x",
+				},
+				"### Added": {
+					"config.mysql",
+					"config.mariadb",
+					"config.postgres",
+					"PUT /v1/bases/{name}/config",
+					"fixed < profile < engine < base < module",
+					"db-branch.override.conf",
+					"db-branch config engine",
+					"db-branch base config",
+					"db-branch branch config show",
+					"docs/config-override.md",
+					"#195",
+				},
+				"### Changed": {
+					"CHECKPOINT",
+					"branch checkpoint",
+					"branch fork",
+					"branch merge --dry-run",
+					"8.2s",
+					"2.7s",
+					"+1s",
+					"warning",
+					"#194",
+				},
+			},
+			bodyWants: []string{
+				"db-branch-managed",
+				"paths",
+				"abbreviations",
+			},
+		},
 		{
 			version:   "0.5.2",
 			headingRe: regexp.MustCompile(`^## \[0\.5\.2\] - \d{4}-\d{2}-\d{2}$`),
