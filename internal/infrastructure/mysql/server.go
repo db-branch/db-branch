@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -59,6 +61,9 @@ type Server struct {
 	// UpgradeTimeout is how long a start may take when the server upgrades
 	// its data dictionary (default 15 minutes).
 	UpgradeTimeout time.Duration
+
+	optCacheMu sync.Mutex
+	optCache   map[string]map[string]bool
 }
 
 var (
@@ -354,6 +359,9 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 		checkSpec.MemoryMB = 128
 	}
 	cnf, entries, _ := m.buildConfig(checkSpec)
+	if err := m.validateExactOptions(ctx, checkSpec); err != nil {
+		return err
+	}
 	var kept []string
 	for _, l := range strings.Split(cnf, "\n") {
 		switch {
@@ -386,6 +394,113 @@ func (m *Server) validateConfigArgs(s domain.Server, file string) []string {
 		return []string{"--defaults-file=" + file, "--user=db-branch", "--help", "--verbose"}
 	}
 	return []string{"--defaults-file=" + file, "--validate-config", "--user=db-branch"}
+}
+
+var (
+	mysqlHelpOptionRE = regexp.MustCompile(`^\s+(?:-[a-zA-Z0-9?],\s+)?--([a-zA-Z][a-zA-Z0-9_-]*)`)
+	mysqlHelpVarRE    = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]+)(?:\s{2,}|\t)`)
+)
+
+func (m *Server) validateExactOptions(ctx context.Context, s domain.Server) error {
+	pre := domain.LayerConfigOverrides(s.Runtime.Engine, s.EngineConfig, s.BaseConfig, nil).Entries
+	if len(pre) == 0 || m.Run == nil {
+		return nil
+	}
+	known, err := m.knownOptions(ctx, s)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrInvalidConfigOverride, err)
+	}
+	adapted := pre
+	if !isMariaDB(s) {
+		adapted, _ = adaptConfigEntries(domain.MySQLSeries(s.Runtime.Version), pre)
+	}
+	type layerLine struct {
+		layer string
+		line  int
+	}
+	adaptedByPos := make(map[layerLine][]string, len(adapted))
+	for _, ae := range adapted {
+		k := layerLine{layer: ae.Layer, line: ae.LineNum}
+		adaptedByPos[k] = append(adaptedByPos[k], ae.Key)
+	}
+	for _, e := range pre {
+		candidates := []string{e.Key, stripMySQLTogglePrefixLocal(e.Key)}
+		for _, ak := range adaptedByPos[layerLine{layer: e.Layer, line: e.LineNum}] {
+			candidates = append(candidates, ak, stripMySQLTogglePrefixLocal(ak))
+		}
+		if !anyKnownOption(known, candidates) {
+			return fmt.Errorf("config override error in %s layer (line %d: %s): %w: unknown or abbreviated option %q",
+				e.Layer, e.LineNum, e.Line, domain.ErrInvalidConfigOverride, e.Key)
+		}
+	}
+	return nil
+}
+
+func anyKnownOption(known map[string]bool, candidates []string) bool {
+	for _, c := range candidates {
+		if known[c] {
+			return true
+		}
+	}
+	return false
+}
+
+func stripMySQLTogglePrefixLocal(k string) string {
+	for _, p := range []string{"skip_", "disable_", "enable_"} {
+		if strings.HasPrefix(k, p) {
+			return strings.TrimPrefix(k, p)
+		}
+	}
+	return k
+}
+
+func (m *Server) knownOptions(ctx context.Context, s domain.Server) (map[string]bool, error) {
+	binPath := m.bin(s, "mysqld")
+	m.optCacheMu.Lock()
+	if m.optCache != nil {
+		if cached, ok := m.optCache[binPath]; ok {
+			m.optCacheMu.Unlock()
+			return cached, nil
+		}
+	}
+	m.optCacheMu.Unlock()
+
+	out, err := m.Run.Run(ctx, binPath, "--no-defaults", "--user=db-branch", "--help", "--verbose")
+	if err != nil {
+		return nil, fmt.Errorf("list %s options: %w", filepath.Base(binPath), err)
+	}
+	opts := parseMySQLHelpOptions(string(out))
+	if len(opts) == 0 {
+		return nil, fmt.Errorf("no options parsed from %s --help --verbose", filepath.Base(binPath))
+	}
+	m.optCacheMu.Lock()
+	if m.optCache == nil {
+		m.optCache = map[string]map[string]bool{}
+	}
+	m.optCache[binPath] = opts
+	m.optCacheMu.Unlock()
+	return opts, nil
+}
+
+func parseMySQLHelpOptions(out string) map[string]bool {
+	opts := map[string]bool{}
+	inVars := false
+	for _, line := range strings.Split(out, "\n") {
+		if m := mysqlHelpOptionRE.FindStringSubmatch(line); len(m) == 2 {
+			opts[domain.CanonicalMySQLKey(m[1])] = true
+			continue
+		}
+		if strings.HasPrefix(line, "---") && strings.Contains(line, "----") {
+			inVars = true
+			continue
+		}
+		if inVars {
+			if m := mysqlHelpVarRE.FindStringSubmatch(line); len(m) == 2 {
+				opts[domain.CanonicalMySQLKey(m[1])] = true
+			}
+		}
+	}
+	return opts
 }
 
 func perfSchemaLine(on bool) string {

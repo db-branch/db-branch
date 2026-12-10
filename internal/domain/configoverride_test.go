@@ -240,9 +240,9 @@ func TestParseAndValidateConfigOverride_Postgres拒否キーと引用符すり�
 }
 
 func TestLayerConfigOverrides_層の優先順位とモジュール衝突警告(t *testing.T) {
-	engineCfg := "max_connections=200\nsql_mode=TRADITIONAL\nbinlog_format=STATEMENT\nskip-log-bin\n"
+	engineCfg := "max_connections=200\nsql_mode=TRADITIONAL\nbinlog_format=STATEMENT\nbinlog_row_image=MINIMAL\n"
 	baseCfg := "max_connections=500\nwait_timeout=120\n"
-	extra := []string{"log_bin=binlog", "binlog_format=ROW"}
+	extra := []string{"binlog_row_image=FULL", "binlog_format=ROW"}
 
 	res := LayerConfigOverrides(MySQL, engineCfg, baseCfg, extra)
 	if len(res.Warnings) != 2 {
@@ -264,11 +264,8 @@ func TestLayerConfigOverrides_層の優先順位とモジュール衝突警告(t
 	if got["binlog_format"].Value != "ROW" || got["binlog_format"].Layer != ConfigLayerModule {
 		t.Errorf("binlog_format = %+v, want ROW from module", got["binlog_format"])
 	}
-	if got["log_bin"].Value != "binlog" || got["log_bin"].Layer != ConfigLayerModule {
-		t.Errorf("log_bin = %+v, want binlog from module", got["log_bin"])
-	}
-	if _, hasSkip := got["skip_log_bin"]; hasSkip {
-		t.Errorf("skip_log_bin should be ignored when module sets log_bin")
+	if got["binlog_row_image"].Value != "FULL" || got["binlog_row_image"].Layer != ConfigLayerModule {
+		t.Errorf("binlog_row_image = %+v, want FULL from module", got["binlog_row_image"])
 	}
 }
 
@@ -338,5 +335,138 @@ func TestConfigOverrideHelpers_正規化とマージとエラー整形(t *testin
 	pgLayered := LayerConfigOverrides(Postgres, "work_mem = 16MB\nlog_statement = 'all'", "work_mem = 64MB", []string{"log_statement = 'none'"})
 	if len(pgLayered.Warnings) != 1 || len(pgLayered.Entries) != 2 {
 		t.Fatalf("pgLayered = %+v", pgLayered)
+	}
+}
+
+func TestParseAndValidateConfigOverride_PR195レビューの省略形と漏れキーと値制限をすべて拒否する(t *testing.T) {
+	mysqlBad := []struct {
+		name string
+		raw  string
+	}{
+		// Abbreviations of forbidden options (MySQL 5.7 / MariaDB)
+		{"abbrev init-fil", "init-fil=foo.sql"},
+		{"abbrev init_fi", "init_fi=foo.sql"},
+		{"abbrev plugin-d", "plugin-d=evil"},
+		{"abbrev datad", "datad=x"},
+		{"abbrev loose init-fil", "loose-init-fil=foo.sql"},
+		{"abbrev skip grant_tab", "skip-grant-tab"},
+		{"abbrev disable local_inf", "disable-local-inf"},
+		{"abbrev enable plugin_l", "enable-plugin-l=1"},
+		{"abbrev adm", "adm=0.0.0.0"},
+		{"abbrev extra_p", "extra_p=3308"},
+		// Newly banned listeners & files/directories
+		{"admin_address", "admin_address=127.0.0.1"},
+		{"admin_port", "admin_port=33062"},
+		{"admin_custom", "admin_ssl_cipher=AES256-SHA"},
+		{"create_admin_listener_thread", "create_admin_listener_thread=ON"},
+		{"extra_port", "extra_port=3307"},
+		{"extra_max_connections", "extra_max_connections=10"},
+		{"log_bin", "log_bin=mybinlog"},
+		{"log_bin_index", "log_bin_index=myidx"},
+		{"log_bin_basename", "log_bin_basename=mybase"},
+		{"relay_log", "relay_log=relay"},
+		{"relay_log_index", "relay_log_index=ridx"},
+		{"relay_log_info_file", "relay_log_info_file=rinfo"},
+		{"relay_log_recovery", "relay_log_recovery=ON"},
+		{"master_info_file", "master_info_file=minfo"},
+		{"log_basename", "log_basename=node1"},
+		{"log_slow_query_file", "log_slow_query_file=slow.log"},
+		{"innodb_data_file_path", "innodb_data_file_path=ibdata1:12M:autoextend"},
+		{"innodb_temp_data_file_path", "innodb_temp_data_file_path=ibtmp1:12M:autoextend"},
+		{"innodb_temp_tablespaces_dir", "innodb_temp_tablespaces_dir=tmp"},
+		{"innodb_doublewrite_dir", "innodb_doublewrite_dir=dw"},
+		{"innodb_redo_log_archive_dirs", "innodb_redo_log_archive_dirs=lbl:dir"},
+		{"aria_log_dir_path", "aria_log_dir_path=aria"},
+		{"character_sets_dir", "character_sets_dir=charsets"},
+		{"lc_messages_dir", "lc_messages_dir=msgs"},
+		{"keyring prefix", "keyring_file_data=keyring"},
+		{"audit_log prefix", "audit_log_file=audit.log"},
+		{"server_audit prefix", "server_audit_file_path=sa.log"},
+		{"plugin prefix", "plugin_custom=foo"},
+		{"ssl prefix", "ssl_cipher=HIGH"},
+		{"tls prefix", "tls_version=TLSv1.3"},
+		{"debug option", "debug=d:t:o,trace"},
+		{"debug prefix", "debug_sync=wait"},
+		{"core_file", "core_file=ON"},
+		{"secure_backup_file_priv", "secure_backup_file_priv=backup"},
+		// Generic suffix blocks
+		{"custom _file suffix", "my_custom_file=abc"},
+		{"custom _dir suffix", "my_custom_dir=abc"},
+		{"custom _directory suffix", "my_custom_directory=abc"},
+		{"custom _path suffix", "my_custom_path=abc"},
+		{"custom _basename suffix", "my_custom_basename=abc"},
+		{"custom _index suffix", "my_custom_index=abc"},
+		// Value slash & dot-dot restrictions
+		{"slash in non-tz value", "sql_mode=/tmp/evil"},
+		{"dotdot in non-tz value", "wait_timeout=../etc"},
+		{"dotdot in time_zone", "default_time_zone=../UTC"},
+		{"slash in init-fil value", "init-fil=/var/lib/db-branch/x.sql"},
+	}
+	for _, tc := range mysqlBad {
+		for _, eng := range []Engine{MySQL, MariaDB} {
+			if _, err := ParseAndValidateConfigOverride(eng, tc.raw); !errors.Is(err, ErrInvalidConfigOverride) {
+				t.Errorf("%s (%s %q): expected ErrInvalidConfigOverride, got %v", tc.name, eng, tc.raw, err)
+			}
+		}
+	}
+
+	// Safe allowlisted MySQL keys & slash values:
+	for _, good := range []string{
+		"general_log=ON",
+		"slow_query_log=ON",
+		"default_time_zone='Asia/Tokyo'",
+		"time_zone=America/New_York",
+		"log_error_verbosity=2",
+		"performance_schema_max_table_instances=500",
+	} {
+		for _, eng := range []Engine{MySQL, MariaDB} {
+			if _, err := ParseAndValidateConfigOverride(eng, good); err != nil {
+				t.Errorf("valid %s %q rejected: %v", eng, good, err)
+			}
+		}
+	}
+
+	pgBad := []struct {
+		name string
+		raw  string
+	}{
+		{"extension_control_path", "extension_control_path = '$libdir'"},
+		{"extension_destdir", "extension_destdir = 'dest'"},
+		{"primary_conninfo", "primary_conninfo = 'host=1.2.3.4'"},
+		{"primary_slot_name", "primary_slot_name = 'slot1'"},
+		{"recovery_target", "recovery_target = 'immediate'"},
+		{"recovery_target_time", "recovery_target_time = '2026-01-01'"},
+		{"recovery_min_apply_delay", "recovery_min_apply_delay = '1s'"},
+		{"unix_socket_group", "unix_socket_group = 'wheel'"},
+		{"unix_socket_permissions", "unix_socket_permissions = '0777'"},
+		{"log_filename", "log_filename = 'pg.log'"},
+		{"custom _file", "custom_file = 'x'"},
+		{"custom _dir", "custom_dir = 'x'"},
+		{"custom _directory", "custom_directory = 'x'"},
+		{"custom _path", "custom_path = 'x'"},
+		{"custom _command", "custom_command = 'x'"},
+		{"slash in pg value", "application_name = '/tmp/x'"},
+		{"dotdot in pg value", "log_line_prefix = '../x'"},
+		{"backslash octal in pg value", `application_name = '\057tmp'`},
+		{"backslash hex in pg value", `application_name = '\x2ftmp'`},
+		{"backslash escaped slash in pg value", `application_name = '\/tmp'`},
+		{"backslash escaped dotdot in pg value", `application_name = '.\.x'`},
+		{"dotdot in TimeZone", "TimeZone = '../UTC'"},
+	}
+	for _, tc := range pgBad {
+		if _, err := ParseAndValidateConfigOverride(Postgres, tc.raw); !errors.Is(err, ErrInvalidConfigOverride) {
+			t.Errorf("%s (%q): expected ErrInvalidConfigOverride, got %v", tc.name, tc.raw, err)
+		}
+	}
+
+	// Safe PostgreSQL settings including syslog_* and TimeZone/log_timezone:
+	for _, good := range []string{
+		"syslog_facility = 'LOCAL0'\nsyslog_ident = 'dbbranch'\n",
+		"TimeZone = 'Asia/Tokyo'\nlog_timezone = 'America/New_York'\n",
+		"lc_messages = 'en_US.UTF-8'\nwork_mem = '32MB'\n",
+	} {
+		if _, err := ParseAndValidateConfigOverride(Postgres, good); err != nil {
+			t.Errorf("valid pg %q rejected: %v", good, err)
+		}
 	}
 }

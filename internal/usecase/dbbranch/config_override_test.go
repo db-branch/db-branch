@@ -132,7 +132,7 @@ func TestConfigOverride_保存時バリデーションとモジュール警告�
 	}
 	e.svc.ServerOptions = func(_ context.Context, br domain.Branch, _ bool) ([]string, error) {
 		if br.Record {
-			return []string{"log_bin=binlog"}, nil
+			return []string{"binlog_row_image=FULL"}, nil
 		}
 		return nil, nil
 	}
@@ -142,7 +142,7 @@ func TestConfigOverride_保存時バリデーションとモジュール警告�
 	}
 
 	// Passes on 8.4, fails on 8.0 -> allowed with warning about 8.0.
-	warnings, err := e.svc.ValidateEngineConfig(ctx, domain.MySQL, "new_84_opt=1\nlog_bin=custom\n")
+	warnings, err := e.svc.ValidateEngineConfig(ctx, domain.MySQL, "new_84_opt=1\nbinlog_row_image=MINIMAL\n")
 	if err != nil {
 		t.Fatalf("ValidateEngineConfig: %v", err)
 	}
@@ -177,8 +177,8 @@ func TestConfigOverride_保存時バリデーションとモジュール警告�
 	if _, err := e.svc.SetBaseConfig(ctx, name("ch"), "foo=bar"); !errors.Is(err, domain.ErrFeatureNotSupported) {
 		t.Fatalf("expected ErrFeatureNotSupported for clickhouse, got %v", err)
 	}
-	if !strings.Contains(strings.Join(warnings, "\n"), "log_bin") {
-		t.Errorf("expected log_bin collision warning in %v", warnings)
+	if !strings.Contains(strings.Join(warnings, "\n"), "binlog_row_image") {
+		t.Errorf("expected binlog_row_image collision warning in %v", warnings)
 	}
 	// Empty override clears warnings and returns nil.
 	if w, err := e.svc.ValidateEngineConfig(ctx, domain.MySQL, ""); err != nil || len(w) != 0 {
@@ -230,7 +230,7 @@ func TestConfigOverride_保存時バリデーションとモジュール警告�
 		t.Fatalf("ValidateEngineConfig without runtimes = %v", err)
 	}
 	// warnConfig forwards warnings to Logf.
-	e.svc.SetEngineConfigs(map[domain.Engine]string{domain.MySQL: "log_bin=custom\n"})
+	e.svc.SetEngineConfigs(map[domain.Engine]string{domain.MySQL: "binlog_row_image=MINIMAL\n"})
 	e.svc.Runtimes = fakeRuntimes{installed: map[domain.RuntimeRef]bool{mysql84: true}}
 	e.svc.Servers[domain.MySQL] = e.server // fallback inspectSpec without ConfigInspector
 	if view, err := e.svc.InspectBaseConfig(ctx, name("prod")); err != nil || len(view.Effective) == 0 {

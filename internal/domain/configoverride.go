@@ -82,51 +82,111 @@ func ConfigSettingKey(engine Engine) (string, bool) {
 
 var forbiddenMySQLKeySet = map[string]bool{
 	// Managed by db-branch / systemd / ProxySQL / ZFS layout:
-	"datadir":                 true,
-	"basedir":                 true,
-	"port":                    true,
-	"bind_address":            true,
-	"socket":                  true,
-	"pid_file":                true,
-	"log_error":               true,
-	"secure_file_priv":        true,
-	"local_infile":            true,
-	"skip_networking":         true,
-	"networking":              true,
-	"user":                    true,
-	"partial_revokes":         true,
-	"mysqlx":                  true,
-	"innodb_buffer_pool_size": true,
-	"performance_schema":      true,
-	// Arbitrary code / plugins / SQL hooks / auth bypass:
-	"plugin_load":      true,
-	"plugin_load_add":  true,
-	"plugin_dir":       true,
+	"datadir":                      true,
+	"basedir":                      true,
+	"port":                         true,
+	"bind_address":                 true,
+	"admin_address":                true,
+	"admin_port":                   true,
+	"create_admin_listener_thread": true,
+	"extra_port":                   true,
+	"extra_max_connections":        true,
+	"socket":                       true,
+	"pid_file":                     true,
+	"log_error":                    true,
+	"log_basename":                 true,
+	"log_bin":                      true,
+	"log_bin_index":                true,
+	"log_bin_basename":             true,
+	"relay_log":                    true,
+	"relay_log_index":              true,
+	"relay_log_info_file":          true,
+	"master_info_file":             true,
+	"secure_file_priv":             true,
+	"secure_backup_file_priv":      true,
+	"local_infile":                 true,
+	"skip_networking":              true,
+	"networking":                   true,
+	"user":                         true,
+	"partial_revokes":              true,
+	"mysqlx":                       true,
+	"innodb_buffer_pool_size":      true,
+	"innodb_doublewrite":           true,
+	"performance_schema":           true,
+	// Arbitrary code / plugins / SQL hooks / auth bypass / debug:
+	"plugin_load":       true,
+	"plugin_load_add":   true,
+	"plugin_dir":        true,
 	"early_plugin_load": true,
-	"init_file":        true,
-	"init_connect":     true,
-	"init_slave":       true,
-	"init_replica":     true,
+	"keyring_file_data": true,
+	"audit_log_file":    true,
+	"server_audit_file_path": true,
+	"init_file":         true,
+	"init_connect":      true,
+	"init_slave":        true,
+	"init_replica":      true,
 	"skip_grant_tables": true,
-	"grant_tables":     true,
+	"grant_tables":      true,
+	"debug":             true,
+	"core_file":         true,
 	// Filesystem / ZFS dataset boundary / TLS key paths:
-	"chroot":                    true,
-	"innodb_data_home_dir":      true,
-	"innodb_log_group_home_dir": true,
-	"innodb_undo_directory":     true,
-	"innodb_tmpdir":             true,
-	"tmpdir":                    true,
-	"slave_load_tmpdir":         true,
-	"replica_load_tmpdir":       true,
-	"general_log_file":          true,
-	"slow_query_log_file":       true,
-	"ssl_ca":                    true,
-	"ssl_capath":                true,
-	"ssl_cert":                  true,
-	"ssl_key":                   true,
-	"ssl_crl":                   true,
-	"ssl_crlpath":               true,
+	"chroot":                      true,
+	"innodb_directories":          true,
+	"innodb_data_home_dir":        true,
+	"innodb_data_file_path":       true,
+	"innodb_temp_data_file_path":  true,
+	"innodb_temp_tablespaces_dir": true,
+	"innodb_doublewrite_dir":      true,
+	"innodb_redo_log_archive_dirs": true,
+	"innodb_log_group_home_dir":   true,
+	"innodb_undo_directory":       true,
+	"innodb_tmpdir":               true,
+	"aria_log_dir_path":           true,
+	"character_sets_dir":          true,
+	"lc_messages_dir":             true,
+	"tmpdir":                      true,
+	"slave_load_tmpdir":           true,
+	"replica_load_tmpdir":         true,
+	"general_log_file":            true,
+	"slow_query_log_file":         true,
+	"log_slow_query_file":         true,
+	"ssl_ca":                      true,
+	"ssl_capath":                  true,
+	"ssl_cert":                    true,
+	"ssl_key":                     true,
+	"ssl_crl":                     true,
+	"ssl_crlpath":                 true,
+	"tls_version":                 true,
 }
+
+var (
+	mysqlForbiddenPrefixes = []string{
+		"admin_", "plugin", "keyring", "audit_log", "server_audit",
+		"ssl_", "tls_", "log_bin", "relay_log", "debug", "mysqlx",
+	}
+	mysqlForbiddenSuffixes = []string{
+		"_file", "_dir", "_directory", "_path", "_basename", "_index", "_tmpdir", "_dirs",
+	}
+	// Exact safe keys that match a forbidden prefix/suffix pattern safely:
+	safeMySQLExactKeys = map[string]bool{
+		"general_log":                true,
+		"slow_query_log":             true,
+		"innodb_adaptive_hash_index": true,
+		"lc_messages":                true,
+		"log_slow_query":             true,
+	}
+	safePostgresExactKeys = map[string]bool{
+		"search_path": true,
+	}
+	mysqlSlashValueAllowlist = map[string]bool{
+		"default_time_zone": true,
+		"time_zone":         true,
+	}
+	pgSlashValueAllowlist = map[string]bool{
+		"timezone":     true,
+		"log_timezone": true,
+	}
+)
 
 var forbiddenPostgresKeySet = map[string]bool{
 	// Managed by db-branch / systemd / ZFS layout:
@@ -136,8 +196,11 @@ var forbiddenPostgresKeySet = map[string]bool{
 	"port":                    true,
 	"listen_addresses":        true,
 	"unix_socket_directories": true,
+	"unix_socket_group":       true,
+	"unix_socket_permissions": true,
 	"shared_buffers":          true,
 	"log_directory":           true,
+	"log_filename":            true,
 	"external_pid_file":       true,
 	"config_file":             true,
 	"stats_temp_directory":    true,
@@ -147,25 +210,30 @@ var forbiddenPostgresKeySet = map[string]bool{
 	"local_preload_libraries":   true,
 	"session_preload_libraries": true,
 	"dynamic_library_path":      true,
+	"extension_control_path":    true,
+	"extension_destdir":         true,
 	"archive_library":           true,
-	// Command execution:
-	"archive_command":         true,
-	"restore_command":         true,
-	"archive_cleanup_command": true,
-	"recovery_end_command":    true,
+	// Replication / recovery / command execution:
+	"primary_conninfo":         true,
+	"primary_slot_name":        true,
+	"recovery_min_apply_delay": true,
+	"archive_command":          true,
+	"restore_command":          true,
+	"archive_cleanup_command":  true,
+	"recovery_end_command":     true,
 	// Config file inclusion:
 	"include":           true,
 	"include_dir":       true,
 	"include_if_exists": true,
 	// Key / TLS file paths & passphrase commands:
-	"krb_server_keyfile":                  true,
-	"ssl_ca_file":                         true,
-	"ssl_cert_file":                       true,
-	"ssl_crl_file":                        true,
-	"ssl_crl_dir":                         true,
-	"ssl_key_file":                        true,
-	"ssl_dh_params_file":                  true,
-	"ssl_passphrase_command":              true,
+	"krb_server_keyfile":                     true,
+	"ssl_ca_file":                            true,
+	"ssl_cert_file":                          true,
+	"ssl_crl_file":                           true,
+	"ssl_crl_dir":                            true,
+	"ssl_key_file":                           true,
+	"ssl_dh_params_file":                     true,
+	"ssl_passphrase_command":                 true,
 	"ssl_passphrase_command_supports_reload": true,
 }
 
@@ -192,6 +260,7 @@ var (
 	mysqlKeyPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]*$`)
 	pgKeyPattern    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$`)
 	pgIdentPrefixRE = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.]*)`)
+	pgNumEscapeRE   = regexp.MustCompile(`\\(?:[0-7]|[xXuU])`)
 )
 
 // NormalizeConfigOverrideText normalizes CRLF line endings and rejects NUL bytes,
@@ -287,9 +356,26 @@ func parseMySQLLine(trimmed string, lineNum int) (ConfigEntry, error) {
 	rendered := rawKey
 	if hasEq {
 		val = strings.TrimSpace(rawVal)
+		if err := validateConfigValuePaths(lineNum, stripMySQLTogglePrefix(canon), val, mysqlSlashValueAllowlist, false); err != nil {
+			return ConfigEntry{}, err
+		}
 		rendered = rawKey + "=" + val
 	}
 	return ConfigEntry{Key: canon, Value: val, Line: rendered, LineNum: lineNum}, nil
+}
+
+func validateConfigValuePaths(lineNum int, canonKey, val string, slashAllow map[string]bool, checkNumEscapes bool) error {
+	if checkNumEscapes && pgNumEscapeRE.MatchString(val) {
+		return fmt.Errorf("%w: line %d: octal/hex/unicode backslash escape is not allowed in %s value", ErrInvalidConfigOverride, lineNum, canonKey)
+	}
+	cleanVal := strings.ReplaceAll(val, `\`, "")
+	if strings.Contains(cleanVal, "..") {
+		return fmt.Errorf("%w: line %d: '..' is not allowed in %s value", ErrInvalidConfigOverride, lineNum, canonKey)
+	}
+	if strings.ContainsRune(cleanVal, '/') && !slashAllow[canonKey] {
+		return fmt.Errorf("%w: line %d: '/' is not allowed in %s value", ErrInvalidConfigOverride, lineNum, canonKey)
+	}
+	return nil
 }
 
 // CanonicalMySQLKey normalizes a MySQL/MariaDB option name: lowercase, '-' -> '_',
@@ -319,17 +405,43 @@ func stripMySQLTogglePrefix(canon string) string {
 }
 
 func isForbiddenMySQLKey(canon string) (bool, string) {
-	if forbiddenMySQLKeySet[canon] {
-		return true, "managed by db-branch or disallowed"
-	}
 	base := stripMySQLTogglePrefix(canon)
-	if base != canon && forbiddenMySQLKeySet[base] {
-		return true, fmt.Sprintf("toggles forbidden option %q", base)
+	for _, k := range []string{canon, base} {
+		if forbiddenMySQLKeySet[k] {
+			if k != canon {
+				return true, fmt.Sprintf("toggles forbidden option %q", k)
+			}
+			return true, "managed by db-branch or disallowed"
+		}
 	}
-	if strings.HasPrefix(base, "mysqlx_") || base == "mysqlx" {
-		return true, "mysqlx is managed by db-branch"
+	if safeMySQLExactKeys[base] || safeMySQLExactKeys[canon] {
+		return false, ""
+	}
+	for _, k := range []string{canon, base} {
+		if reason := matchMySQLForbiddenPattern(k); reason != "" {
+			return true, reason
+		}
+	}
+	for fk := range forbiddenMySQLKeySet {
+		if strings.HasPrefix(fk, base) {
+			return true, fmt.Sprintf("abbreviates forbidden option %q", fk)
+		}
 	}
 	return false, ""
+}
+
+func matchMySQLForbiddenPattern(k string) string {
+	for _, p := range mysqlForbiddenPrefixes {
+		if strings.HasPrefix(k, p) {
+			return fmt.Sprintf("matches forbidden %q option group", p)
+		}
+	}
+	for _, s := range mysqlForbiddenSuffixes {
+		if strings.HasSuffix(k, s) {
+			return fmt.Sprintf("path/file option (%q) is not allowed", s)
+		}
+	}
+	return ""
 }
 
 func parsePostgresOverride(norm string) ([]ConfigEntry, error) {
@@ -376,6 +488,9 @@ func parsePostgresLine(trimmed string, lineNum int) (ConfigEntry, error) {
 	}
 	val, err := parsePostgresValue(strings.TrimSpace(rest), lineNum)
 	if err != nil {
+		return ConfigEntry{}, err
+	}
+	if err := validateConfigValuePaths(lineNum, canon, val, pgSlashValueAllowlist, true); err != nil {
 		return ConfigEntry{}, err
 	}
 	return ConfigEntry{
@@ -441,8 +556,14 @@ func isForbiddenPostgresKey(canon string) bool {
 	if forbiddenPostgresKeySet[canon] {
 		return true
 	}
-	if strings.HasPrefix(canon, "ssl_") {
-		if strings.HasSuffix(canon, "_file") || strings.HasSuffix(canon, "_dir") || strings.HasSuffix(canon, "_command") {
+	if safePostgresExactKeys[canon] {
+		return false
+	}
+	if strings.HasPrefix(canon, "recovery_") {
+		return true
+	}
+	for _, s := range []string{"_file", "_dir", "_directory", "_path", "_command", "_keyfile"} {
+		if strings.HasSuffix(canon, s) {
 			return true
 		}
 	}

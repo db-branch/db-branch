@@ -22,9 +22,9 @@ PostgreSQL ではベースまたはブランチのデータディレクトリ直
 
 セキュリティやクラスタの安定性・リソース分離に影響する設定は禁止されており、保存時に拒否されます。
 
-- **MySQL / MariaDB 主な禁止キー**: `datadir`、`basedir`、`port`、`bind_address`、`socket`、`pid_file`、`log_error`、`secure_file_priv`、`local_infile`、`skip_networking`、`plugin_load`、`innodb_buffer_pool_size`、`performance_schema`、`server_id` 等
-- **PostgreSQL 主な禁止キー**: `data_directory`、`hba_file`、`ident_file`、`port`、`listen_addresses`、`unix_socket_directories`、`shared_buffers`、`shared_preload_libraries`、`archive_command`、`restore_command` 等
-- **バイパス対策**: NUL/制御文字、`[section]`・`!include`・`include_if_exists`・`include_dir`、重複キー、ハイフン/アンダースコアや大文字小文字の違い、`loose-` / `skip-` / `disable-` / `enable-` プレフィックス、PostgreSQL のクォート・エスケープも正規化して検査します。
+- **MySQL / MariaDB 主な禁止キー**: `datadir`、`basedir`、`port`、`bind_address`、`admin_*`、`extra_port`、`extra_max_connections`、`socket`、`pid_file`、`log_error`、`log_bin*`、`relay_log*`、`secure_file_priv`、`plugin*`、`keyring*`、`audit_log*`、`server_audit*`、`ssl_*`、`tls_*`、`debug*`、`core_file`、`innodb_buffer_pool_size`、`performance_schema` 等（`_file` / `_dir` / `_directory` / `_path` / `_basename` / `_index` / `_tmpdir` 末尾も一括拒否）
+- **PostgreSQL 主な禁止キー**: `data_directory`、`hba_file`、`ident_file`、`port`、`listen_addresses`、`unix_socket_*`、`shared_buffers`、`shared_preload_libraries`、`extension_control_path`、`extension_destdir`、`primary_*`、`recovery_*`、`log_filename`、`*_command` 等（`_file` / `_dir` / `_directory` / `_path` / `_command` 末尾も一括拒否）
+- **バイパス対策**: NUL/制御文字、`[section]`・`!include`・`include_if_exists`・`include_dir`、重複キー、ハイフン/アンダースコアや大文字小文字の違い、`loose-` / `skip-` / `disable-` / `enable-` プレフィックス、MySQL 5.7 / MariaDB でのオプション名省略形（禁止キー前方一致および `mysqld --help --verbose` 完全一致照合）、値に含まれる `/`・`..`（タイムゾーン等の許可キーを除く）や PostgreSQL の数値エスケープも拒否します。
 - **起動時相当のドライラン検証**: 保存時に利用可能なバイナリを用いて検証を行います（MySQL 8.0+ は `mysqld --validate-config`、MySQL 5.x / MariaDB は `mysqld --user=db-branch --help --verbose`、PostgreSQL は `postgres -C work_mem`）。起動に失敗した場合もエラーメッセージから該当レイヤー（`engine` / `base`）と行番号を特定して返します。
 
 ## 反映タイミング
