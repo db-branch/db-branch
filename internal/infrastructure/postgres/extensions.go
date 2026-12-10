@@ -325,6 +325,65 @@ func ApplyRuntimeConf(dataDir, runtimeDir string) error {
 	return os.WriteFile(confPath, []byte(updated), 0o600)
 }
 
+// OverrideConfName is the drop-in config file included at the end of
+// postgresql.conf to apply engine-default, base, and module overrides.
+const OverrideConfName = "db-branch.override.conf"
+
+var overrideIncludeLine = "include_if_exists = '" + OverrideConfName + "'"
+
+func buildOverrideConf(s domain.Server) (text string, entries []domain.ConfigEntry, warnings []string) {
+	layered := domain.LayerConfigOverrides(domain.Postgres, s.EngineConfig, s.BaseConfig, s.Extra)
+	lines := []string{"# Written by db-branch. Changes are overwritten."}
+	entries = make([]domain.ConfigEntry, len(layered.Entries))
+	for i, e := range layered.Entries {
+		lines = append(lines, e.Line)
+		e.RenderedLine = len(lines)
+		entries[i] = e
+	}
+	return strings.Join(append(lines, ""), "\n"), entries, layered.Warnings
+}
+
+// ApplyOverrideConf writes dataDir/db-branch.override.conf and ensures
+// postgresql.conf includes it as its final directive.
+func ApplyOverrideConf(dataDir string, s domain.Server) (entries []domain.ConfigEntry, warnings []string, err error) {
+	confPath := filepath.Join(dataDir, "postgresql.conf")
+	raw, rerr := os.ReadFile(confPath)
+	if errors.Is(rerr, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if rerr != nil {
+		return nil, nil, rerr
+	}
+	text, entries, warnings := buildOverrideConf(s)
+	ovPath := filepath.Join(dataDir, OverrideConfName)
+	if err := fsutil.WriteFresh(ovPath, []byte(text), 0o600); err != nil {
+		return nil, nil, err
+	}
+	updated := ensureIncludeAtEnd(string(raw), overrideIncludeLine)
+	if updated != string(raw) {
+		if err := os.WriteFile(confPath, []byte(updated), 0o600); err != nil {
+			return nil, nil, err
+		}
+	}
+	return entries, warnings, nil
+}
+
+func ensureIncludeAtEnd(confText, includeLine string) string {
+	var kept []string
+	for _, line := range strings.Split(confText, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "#") && strings.Contains(trimmed, OverrideConfName) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	body := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if body == "" {
+		return includeLine + "\n"
+	}
+	return body + "\n" + includeLine + "\n"
+}
+
 func (p *Server) syncConf(s domain.Server) error {
 	if s.DataDir == "" || p.RuntimeDir == nil {
 		return nil
@@ -338,9 +397,89 @@ func (p *Server) syncConf(s domain.Server) error {
 	if err := ApplyRuntimeConf(s.DataDir, rtDir); err != nil {
 		return err
 	}
-	confPath := filepath.Join(s.DataDir, "postgresql.conf")
-	if _, err := os.Stat(confPath); err == nil {
-		return p.chown(confPath)
+	_, warnings, err := ApplyOverrideConf(s.DataDir, s)
+	if err != nil {
+		return err
+	}
+	if len(warnings) > 0 && s.OnConfigWarnings != nil {
+		s.OnConfigWarnings(warnings)
+	}
+	for _, pth := range []string{filepath.Join(s.DataDir, OverrideConfName), filepath.Join(s.DataDir, "postgresql.conf")} {
+		if _, err := os.Stat(pth); err == nil {
+			if err := p.chown(pth); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateConfig checks s's layered overrides using `postgres -C`.
+func (p *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
+	tmpDir, err := os.MkdirTemp("", "dbb-pg-validate-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	_ = os.Chmod(tmpDir, 0o755)
+	text, entries, _ := buildOverrideConf(s)
+	ovPath := filepath.Join(tmpDir, OverrideConfName)
+	if err := os.WriteFile(ovPath, []byte(text), 0o644); err != nil {
+		return err
+	}
+	confPath := filepath.Join(tmpDir, "postgresql.conf")
+	if err := os.WriteFile(confPath, []byte(overrideIncludeLine+"\n"), 0o644); err != nil {
+		return err
+	}
+	name, args := p.envTool(s, "", "postgres", "-D", tmpDir, "--config-file="+confPath, "-C", "work_mem")
+	if p.User != "" && os.Geteuid() == 0 {
+		args = append([]string{"-u", p.User, "--", name}, args...)
+		name = "runuser"
+	}
+	if out, err := p.Run.Run(ctx, name, args...); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		baseErr := fmt.Errorf("%w: %s", domain.ErrInvalidConfigOverride, detail)
+		return domain.FormatConfigFailureError(entries, baseErr)
+	}
+	return nil
+}
+
+// InspectConfig renders the effective PostgreSQL configuration and warnings for s.
+func (p *Server) InspectConfig(_ context.Context, s domain.Server) domain.EffectiveConfig {
+	fixed := []domain.ConfigEntry{
+		{Key: "data_directory", Value: fmt.Sprintf("'%s'", s.DataDir), Line: fmt.Sprintf("data_directory = '%s'", s.DataDir), Layer: domain.ConfigLayerFixed},
+		{Key: "port", Value: fmt.Sprint(s.Port), Line: fmt.Sprintf("port = %d", s.Port), Layer: domain.ConfigLayerFixed},
+		{Key: "listen_addresses", Value: fmt.Sprintf("'%s'", p.listen(s)), Line: fmt.Sprintf("listen_addresses = '%s'", p.listen(s)), Layer: domain.ConfigLayerFixed},
+		{Key: "unix_socket_directories", Value: fmt.Sprintf("'%s'", p.sockDir(s)), Line: fmt.Sprintf("unix_socket_directories = '%s'", p.sockDir(s)), Layer: domain.ConfigLayerFixed},
+		{Key: "shared_buffers", Value: fmt.Sprintf("'%dMB'", s.MemoryMB), Line: fmt.Sprintf("shared_buffers = '%dMB'", s.MemoryMB), Layer: domain.ConfigLayerFixed},
+		{Key: "jit", Value: "off", Line: "jit = off", Layer: domain.ConfigLayerFixed},
+	}
+	if preloads := p.effectivePreloads(s); len(preloads) > 0 {
+		joined := strings.Join(preloads, ", ")
+		fixed = append(fixed, domain.ConfigEntry{
+			Key:   "shared_preload_libraries",
+			Value: fmt.Sprintf("'%s'", joined),
+			Line:  fmt.Sprintf("shared_preload_libraries = '%s'", joined),
+			Layer: domain.ConfigLayerFixed,
+		})
+	}
+	_, layered, warnings := buildOverrideConf(s)
+	all := append(fixed, layered...)
+	return domain.EffectiveConfig{
+		Entries:  domain.MergeEffectiveEntries(domain.Postgres, all),
+		Warnings: warnings,
+	}
+}
+
+func (p *Server) effectivePreloads(s domain.Server) []string {
+	if libs := p.InstancePreloads(s); len(libs) > 0 {
+		return libs
+	}
+	if p.RuntimeDir != nil {
+		return InstalledPreloads(p.RuntimeDir(s.Runtime))
 	}
 	return nil
 }

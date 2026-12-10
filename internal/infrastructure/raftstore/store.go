@@ -484,6 +484,10 @@ func (s *Store) SetBaseAnonymous(ctx context.Context, base domain.Name, l domain
 	return s.Apply(ctx, SetBaseAnonymous(base, l))
 }
 
+func (s *Store) SetBaseConfig(ctx context.Context, base domain.Name, config string) error {
+	return s.Apply(ctx, SetBaseConfig(base, config))
+}
+
 func (s *Store) InsertBase(ctx context.Context, b domain.Base) error {
 	return s.Apply(ctx, InsertBase(b))
 }

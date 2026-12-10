@@ -63,6 +63,8 @@ type Server struct {
 var (
 	_ domain.DBServer         = (*Server)(nil)
 	_ domain.CloneUserCleaner = (*Server)(nil)
+	_ domain.ConfigValidator  = (*Server)(nil)
+	_ domain.ConfigInspector  = (*Server)(nil)
 )
 
 // Superuser is the local admin initdb creates (trusted on the socket only).
@@ -242,7 +244,12 @@ func (p *Server) Start(ctx context.Context, s domain.Server) error {
 			return p.abortStart(ctx, s)
 		}
 		if p.exited(waitCtx, s) {
-			return domain.StartFailure(s.ID, p.journalFresh(ctx, s))
+			err := domain.StartFailure(s.ID, p.journalFresh(ctx, s))
+			if s.EngineConfig != "" || s.BaseConfig != "" {
+				_, entries, _ := buildOverrideConf(s)
+				err = domain.FormatConfigFailureError(entries, err)
+			}
+			return err
 		}
 		if err := retry.Sleep(waitCtx, p.PollInterval); err != nil {
 			return p.abortStart(ctx, s)

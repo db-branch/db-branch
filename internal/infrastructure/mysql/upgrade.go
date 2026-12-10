@@ -62,30 +62,51 @@ func optionName(line string) string {
 	return strings.ReplaceAll(name, "-", "_")
 }
 
-// adaptOptions rewrites extra option lines for a runtime of series.
-func adaptOptions(series string, extra []string) (out, notes []string) {
-	have := map[string]bool{}
-	for _, l := range extra {
-		have[optionName(l)] = true
-	}
-	for _, l := range extra {
-		rule, found := optionRule{}, false
-		for _, r := range optionRules {
-			if optionName(l) == r.name && seriesAtLeast(series, r.since) {
-				rule, found = r, true
-			}
+func findOptionRule(series, line string) (optionRule, bool) {
+	var rule optionRule
+	found := false
+	for _, r := range optionRules {
+		if optionName(line) == r.name && seriesAtLeast(series, r.since) {
+			rule, found = r, true
 		}
+	}
+	return rule, found
+}
+
+func adaptedOptionLine(rule optionRule, line string, have map[string]bool) string {
+	if rule.to == nil {
+		return ""
+	}
+	_, value, _ := strings.Cut(line, "=")
+	adapted := rule.to(value)
+	if adapted == "" || have[optionName(adapted)] {
+		return ""
+	}
+	return adapted
+}
+
+// adaptConfigEntries rewrites override/extra entries for series while preserving Layer & LineNum.
+func adaptConfigEntries(series string, entries []domain.ConfigEntry) (out []domain.ConfigEntry, notes []string) {
+	have := map[string]bool{}
+	for _, e := range entries {
+		have[optionName(e.Line)] = true
+	}
+	for _, e := range entries {
+		rule, found := findOptionRule(series, e.Line)
 		if !found {
-			out = append(out, l)
+			out = append(out, e)
 			continue
 		}
 		notes = append(notes, rule.note)
-		if rule.to == nil {
-			continue
-		}
-		_, value, _ := strings.Cut(l, "=")
-		if line := rule.to(value); line != "" && !have[optionName(line)] {
-			out = append(out, line)
+		if line := adaptedOptionLine(rule, e.Line, have); line != "" {
+			k, v, _ := strings.Cut(line, "=")
+			out = append(out, domain.ConfigEntry{
+				Key:     domain.CanonicalMySQLKey(k),
+				Value:   strings.TrimSpace(v),
+				Line:    line,
+				Layer:   e.Layer,
+				LineNum: e.LineNum,
+			})
 		}
 	}
 	return out, notes

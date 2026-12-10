@@ -174,6 +174,7 @@ func (s *Store) PutBase(_ context.Context, b domain.Base) error {
 		b.Replicas = st.Bases[b.Name.String()].Replicas
 		b.ReplicaNodes = st.Bases[b.Name.String()].ReplicaNodes
 		b.Anonymous = st.Bases[b.Name.String()].Anonymous
+		b.ConfigOverride = st.Bases[b.Name.String()].ConfigOverride
 		st.Bases[b.Name.String()] = b
 		return nil
 	})
@@ -227,6 +228,19 @@ func (s *Store) SetBaseAnonymous(_ context.Context, base domain.Name, l domain.A
 			return notFound("base", base)
 		}
 		b.Anonymous = l.Clone()
+		st.Bases[base.String()] = b
+		return nil
+	})
+}
+
+// SetBaseConfig sets the per-base database config override fragment.
+func (s *Store) SetBaseConfig(_ context.Context, base domain.Name, config string) error {
+	return s.update(func(st *state) error {
+		b, ok := st.Bases[base.String()]
+		if !ok {
+			return notFound("base", base)
+		}
+		b.ConfigOverride = config
 		st.Bases[base.String()] = b
 		return nil
 	})
@@ -319,7 +333,7 @@ func (s *Store) InsertBase(_ context.Context, b domain.Base) error {
 		if _, ok := st.Bases[b.Name.String()]; ok {
 			return fmt.Errorf("base %s: %w", b.Name, domain.ErrAlreadyExists)
 		}
-		b.Replicas, b.Anonymous = nil, domain.AnonymousLimits{}
+		b.Replicas, b.Anonymous, b.ConfigOverride = nil, domain.AnonymousLimits{}, ""
 		st.Bases[b.Name.String()] = b
 		return nil
 	})

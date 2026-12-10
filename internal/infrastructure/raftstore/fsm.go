@@ -131,6 +131,8 @@ type Command struct {
 	OAuthCode   *domain.OAuthCode          `json:"oauth_code,omitempty"`
 	OAuthGrant  *domain.OAuthGrant         `json:"oauth_grant,omitempty"`
 	OAuthRotate *domain.OAuthRotateRequest `json:"oauth_rotate,omitempty"`
+	// ConfigOverride is the payload of set_base_config (ProtocolDBConfigOverride, 39).
+	ConfigOverride string `json:"config_override,omitempty"`
 
 	raw []byte
 }
@@ -246,7 +248,10 @@ type BranchOwner struct {
 //
 // 38: MCP OAuth 2.1 (domain.ProtocolMCPOAuth): replicates dynamically
 // registered OAuth clients, single-use authorization codes, and token grants.
-const Protocol = domain.ProtocolMCPOAuth
+//
+// 39: Per-base database config overrides (domain.ProtocolDBConfigOverride):
+// replicates Base.ConfigOverride via set_base_config.
+const Protocol = domain.ProtocolDBConfigOverride
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -267,7 +272,8 @@ var opProtocol = map[string]int{
 	"set_base_refresh": 11, "record_base_refresh_run": 11, "clear_base_refresh": 11,
 	"put_update_check": 12, "start_rollout": 12, "record_rollout": 12,
 	"set_base_replica_nodes": 13, "remove_replica": 13,
-	"set_base_anonymous":   14,
+	"set_base_anonymous":     14,
+	"set_base_config":        domain.ProtocolDBConfigOverride,
 	"init_service_ids":     15,
 	"init_cluster_id":      17,
 	"delete_module":        22,
@@ -300,6 +306,9 @@ var opProtocol = map[string]int{
 // ProtocolBranchMerge when they carry the merging status, and
 // ProtocolBranchFork when they carry a forked branch or the forking status.
 func (c Command) Needs() int {
+	if (c.Op == "insert_base" || c.Op == "put_base") && c.Base != nil && c.Base.ConfigOverride != "" {
+		return domain.ProtocolDBConfigOverride
+	}
 	if isMariaDBCommand(c) {
 		return domain.ProtocolMariaDB
 	}
@@ -449,6 +458,11 @@ func RemoveReplica(base domain.Name, node string) Command {
 // base (the zero value: inherit the cluster-wide settings).
 func SetBaseAnonymous(base domain.Name, l domain.AnonymousLimits) Command {
 	return Command{Op: "set_base_anonymous", Name: base.String(), Anonymous: l}
+}
+
+// SetBaseConfig sets the per-base database config override fragment.
+func SetBaseConfig(base domain.Name, config string) Command {
+	return Command{Op: "set_base_config", Name: base.String(), ConfigOverride: config}
 }
 
 // AddRuntime asks every node to install ref; RemoveRuntime withdraws that.
@@ -733,7 +747,7 @@ func (c Command) complete() bool {
 		return c.OAuthGrant != nil && c.OAuthGrant.ID != ""
 	case "rotate_oauth_refresh":
 		return c.OAuthRotate != nil && c.OAuthRotate.ID != ""
-	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant":
+	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant", "set_base_config":
 		return c.Name != ""
 	}
 	return true
@@ -750,7 +764,7 @@ func (f *FSM) apply(c Command) error {
 			return fmt.Errorf("base %s: %w", c.Base.Name, domain.ErrAlreadyExists)
 		}
 		b := *c.Base
-		b.Replicas, b.ReplicaNodes, b.Anonymous = nil, nil, domain.AnonymousLimits{}
+		b.Replicas, b.ReplicaNodes, b.Anonymous, b.ConfigOverride = nil, nil, domain.AnonymousLimits{}, ""
 		s.Bases[b.Name.String()] = b
 	case "insert_branch":
 		if _, ok := s.Branches[c.Branch.Name.String()]; ok {
@@ -773,6 +787,7 @@ func (f *FSM) apply(c Command) error {
 		b.Replicas = s.Bases[b.Name.String()].Replicas
 		b.ReplicaNodes = s.Bases[b.Name.String()].ReplicaNodes
 		b.Anonymous = s.Bases[b.Name.String()].Anonymous
+		b.ConfigOverride = s.Bases[b.Name.String()].ConfigOverride
 		s.Bases[b.Name.String()] = b
 	case "put_route_user":
 		if s.RouteUsers == nil {
@@ -982,6 +997,13 @@ func (f *FSM) apply(c Command) error {
 			return fmt.Errorf("base %s: %w", c.Name, domain.ErrNotFound)
 		}
 		b.Anonymous = c.Anonymous.Clone()
+		s.Bases[c.Name] = b
+	case "set_base_config":
+		b, ok := s.Bases[c.Name]
+		if !ok {
+			return fmt.Errorf("base %s: %w", c.Name, domain.ErrNotFound)
+		}
+		b.ConfigOverride = c.ConfigOverride
 		s.Bases[c.Name] = b
 	case "remove_replica":
 		b, ok := s.Bases[c.Name]
