@@ -181,6 +181,12 @@ type fakeServer struct {
 	statsCalls    []domain.Server
 	statsErr      error
 	statsHook     func(ctx context.Context)
+
+	// LiveCheckpointer behaviour (PostgreSQL CHECKPOINT before live snapshots).
+	flushCalls []domain.Server
+	flushErr   error
+	flushBlock bool
+	onFlush    func()
 }
 
 func (f *fakeServer) fail(op string) error {
@@ -340,4 +346,20 @@ func (e *env) withBranch(t *testing.T, n string) domain.Branch {
 func (f *fakeServer) UpdateStats(_ context.Context, s domain.Server) error {
 	f.j.add("analyze %s", s.ID)
 	return f.fail("analyze")
+}
+
+func (f *fakeServer) FlushCheckpoint(ctx context.Context, s domain.Server) error {
+	f.j.add("checkpoint-flush %s", s.ID)
+	f.flushCalls = append(f.flushCalls, s)
+	if f.onFlush != nil {
+		f.onFlush()
+	}
+	if f.flushBlock {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if f.flushErr != nil {
+		return f.flushErr
+	}
+	return f.fail("checkpoint-flush")
 }

@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **Cluster-wide engine default config overrides & per-base config overrides**: configure custom server parameters globally per engine (`config.mysql`, `config.mariadb`, `config.postgres` in core settings) and per Base (`PUT /v1/bases/{name}/config`), inherited automatically by all branches cloned, forked, restored, or upgraded from that Base. Precedence follows `fixed < profile < engine < base < module` (module options win with non-fatal warnings); PostgreSQL overrides are written to `db-branch.override.conf` and included at the end of `postgresql.conf`. Includes strict forbidden-key / anti-bypass syntax checks, binary dry-run validation (`mysqld --validate-config` / `--help --verbose`, `postgres -C`), start-failure layer/line attribution, CLI (`db-branch config engine ...`, `db-branch base config ...`, `db-branch branch config show`), and Web console views (see [docs/config-override.md](docs/config-override.md)).
 
+### Changed
+
+- **PostgreSQL `CHECKPOINT` before live snapshots**: `branch checkpoint`, live `branch fork`, and live `branch merge --dry-run` now issue a best-effort `CHECKPOINT;` on running PostgreSQL branches (30s timeout; failures or timeouts log a warning and proceed with the snapshot so checkpoint saving never breaks), cutting post-write restore WAL replay time (~8.2s → ~2.7s in cluster benchmarks). MySQL and MariaDB are unchanged.
+
 ## [0.5.2] - 2026-12-10
 
 Per-engine placement memory budgets with `MemAvailable` guard, lightweight MySQL/MariaDB branch defaults, performance benchmarks and node sizing guide, and developer refactoring/linting updates.

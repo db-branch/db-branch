@@ -182,9 +182,22 @@ func (p *Server) ExecAs(ctx context.Context, s domain.Server, user, _ string, sc
 	return nil
 }
 
+// FlushCheckpoint executes CHECKPOINT as the local superuser over the socket
+// so dirty buffers are flushed to disk before a live ZFS snapshot is taken.
+func (p *Server) FlushCheckpoint(ctx context.Context, s domain.Server) error {
+	return p.execSQL(ctx, s, Superuser, "postgres", clientOptions, "CHECKPOINT;")
+}
+
 func (p *Server) execIn(ctx context.Context, s domain.Server, user string, part scriptPart) error {
+	return p.execSQL(ctx, s, user, part.DB, "", part.SQL)
+}
+
+func (p *Server) execSQL(ctx context.Context, s domain.Server, user, dbName, options, query string) error {
 	dsn := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=disable connect_timeout=10",
-		kv(p.sockDir(s)), s.Port, kv(user), kv(part.DB))
+		kv(p.sockDir(s)), s.Port, kv(user), kv(dbName))
+	if options != "" {
+		dsn += " options=" + kv(options)
+	}
 	open := p.Open
 	if open == nil {
 		open = sql.Open
@@ -196,8 +209,8 @@ func (p *Server) execIn(ctx context.Context, s domain.Server, user string, part 
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	// No arguments: the simple protocol, which takes several statements at once.
-	if _, err := db.ExecContext(ctx, part.SQL); err != nil {
-		return fmt.Errorf("database %s: %w", part.DB, err)
+	if _, err := db.ExecContext(ctx, query); err != nil {
+		return fmt.Errorf("database %s: %w", dbName, err)
 	}
 	return nil
 }

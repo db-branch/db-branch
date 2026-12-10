@@ -274,6 +274,7 @@ func (s *Service) beginFork(ctx context.Context, req ForkBranchRequest, report R
 		report.report("snapshotting")
 		snapTaken := false
 		take := func() error {
+			s.flushCheckpoint(ctx, plan.parent, plan.sourceDS)
 			if err := s.Storage.Snapshot(ctx, snap); err != nil {
 				return err
 			}

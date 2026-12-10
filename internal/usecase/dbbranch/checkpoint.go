@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
 )
@@ -225,6 +226,7 @@ func (s *Service) CreateCheckpoint(ctx context.Context, n domain.Name, name stri
 		return domain.Checkpoint{}, fmt.Errorf("branch %s: %w: its dataset is missing", n, domain.ErrNotFound)
 	}
 	if err := s.withLiveFreeze(ctx, br, liveLine.Dataset, func() error {
+		s.flushCheckpoint(ctx, br, liveLine.Dataset)
 		return s.takeCheckpoint(ctx, liveLine, name, false, br.Runtime)
 	}); err != nil {
 		return domain.Checkpoint{}, err
@@ -252,6 +254,44 @@ func (s *Service) takeCheckpoint(ctx context.Context, line domain.Line, name str
 		return err
 	}
 	return s.labelCheckpoint(ctx, snap, line.Props, auto, rt)
+}
+
+const defaultCheckpointFlushTimeout = 30 * time.Second
+
+func (s *Service) checkpointFlushTimeout() time.Duration {
+	if s.CheckpointFlushTimeout > 0 {
+		return s.CheckpointFlushTimeout
+	}
+	return defaultCheckpointFlushTimeout
+}
+
+// flushCheckpoint runs PostgreSQL CHECKPOINT before a live ZFS snapshot so
+// restoring the snapshot replays minimal WAL. Any failure (connection error,
+// permissions, timeout) is logged as a warning and never aborts the snapshot.
+// MySQL/MariaDB and non-running branches are left untouched.
+func (s *Service) flushCheckpoint(ctx context.Context, br domain.Branch, dataset string) {
+	if br.Runtime.Engine != domain.Postgres || br.Status != domain.BranchReady {
+		return
+	}
+	srv, err := s.server(br.Runtime)
+	if err != nil {
+		s.logf("branch %s: skipping pre-checkpoint CHECKPOINT: %v", br.Name, err)
+		return
+	}
+	lc, ok := srv.(domain.LiveCheckpointer)
+	if !ok {
+		return
+	}
+	spec, err := s.spec(ctx, branchServerID(br.Name), dataset, br.Runtime, br.Port)
+	if err != nil {
+		s.logf("branch %s: skipping pre-checkpoint CHECKPOINT: %v", br.Name, err)
+		return
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, s.checkpointFlushTimeout())
+	defer cancel()
+	if err := lc.FlushCheckpoint(flushCtx, spec); err != nil {
+		s.logf("branch %s: pre-checkpoint CHECKPOINT failed (continuing with snapshot): %v", br.Name, err)
+	}
 }
 
 // labelCheckpoint records on the snapshot the runtime the branch ran, the line it belongs to, and where

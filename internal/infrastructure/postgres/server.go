@@ -65,6 +65,7 @@ var (
 	_ domain.CloneUserCleaner = (*Server)(nil)
 	_ domain.ConfigValidator  = (*Server)(nil)
 	_ domain.ConfigInspector  = (*Server)(nil)
+	_ domain.LiveCheckpointer = (*Server)(nil)
 )
 
 // Superuser is the local admin initdb creates (trusted on the socket only).

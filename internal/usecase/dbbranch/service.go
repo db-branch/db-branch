@@ -119,6 +119,9 @@ type Service struct {
 	// FreezeTimeout bounds a provider's PreFreeze for a live checkpoint
 	// (0: 5 seconds). PostFreeze is not bounded by the caller's context.
 	FreezeTimeout time.Duration
+	// CheckpointFlushTimeout bounds a PostgreSQL CHECKPOINT before taking a
+	// live ZFS snapshot (0: 30 seconds).
+	CheckpointFlushTimeout time.Duration
 	// Dumper dumps source databases for scheduled refreshes. Nil: none.
 	Dumper domain.SourceDumper
 	// Merger performs 3-way logical schema/row diff and apply for `branch merge`.
