@@ -325,28 +325,3 @@ func TestSnapshots_古い順にスナップショット名を返す(t *testing.T
 		t.Errorf("none: %v", got)
 	}
 }
-
-func TestDatasetProperty_データセットの有効なプロパティ値を返す(t *testing.T) {
-	var _ domain.DatasetPropertyReader = (*zfs.Driver)(nil)
-
-	f := &fakeRunner{out: []byte("8K\n")}
-	got, err := zfs.New(f).DatasetProperty(ctx, "tank/db-branch/bases/prod", "recordsize")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "8K" {
-		t.Errorf("got %q, want 8K", got)
-	}
-	assertCalls(t, f, call{"zfs", "get", "-H", "-o", "value", "recordsize", "tank/db-branch/bases/prod"})
-
-	d := zfs.New(&fakeRunner{})
-	if _, err := d.DatasetProperty(ctx, "-bad", "recordsize"); !errors.Is(err, zfs.ErrInvalidDataset) {
-		t.Errorf("bad dataset: %v", err)
-	}
-	if _, err := d.DatasetProperty(ctx, "tank/a", "-bad"); !errors.Is(err, zfs.ErrInvalidDataset) {
-		t.Errorf("bad prop: %v", err)
-	}
-	if _, err := zfs.New(&fakeRunner{err: errors.New("boom")}).DatasetProperty(ctx, "tank/a", "recordsize"); err == nil {
-		t.Error("runner failure: want error")
-	}
-}

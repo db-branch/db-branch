@@ -145,7 +145,7 @@ func (z *zsim) Create(_ context.Context, name string, props map[string]string) e
 	}
 	z.ds[name] = &zds{props: map[string]string{}, mounted: props["canmount"] != "off"}
 	for k, v := range props {
-		if strings.Contains(k, ":") || k == "recordsize" || k == "refquota" {
+		if strings.Contains(k, ":") {
 			z.ds[name].props[k] = v
 		}
 	}
@@ -322,28 +322,6 @@ func (z *zsim) Props(_ context.Context, name string) (map[string]string, error) 
 		out[k] = v
 	}
 	return out, nil
-}
-
-func (z *zsim) DatasetProperty(_ context.Context, name, prop string) (string, error) {
-	if err := z.rf("DatasetProperty"); err != nil {
-		return "", err
-	}
-	if _, err := z.get(name); err != nil {
-		return "", err
-	}
-	for cur := name; cur != ""; {
-		if d, ok := z.ds[cur]; ok {
-			if v := d.props[prop]; v != "" {
-				return v, nil
-			}
-		}
-		i := strings.LastIndex(cur, "/")
-		if i < 0 {
-			break
-		}
-		cur = cur[:i]
-	}
-	return "", nil
 }
 
 // zfsValue is what the zfs driver accepts as a property value.

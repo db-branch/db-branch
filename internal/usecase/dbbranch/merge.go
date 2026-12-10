@@ -599,7 +599,7 @@ func (s *Service) runCloneDiff(
 			return domain.AdminAccess{}, err
 		}
 		tempClones = append(tempClones, ds)
-		if err := s.applyEngineProps(ctx, rt, origin.Dataset, ds); err != nil {
+		if err := s.applyEngineProps(ctx, rt, ds); err != nil {
 			return domain.AdminAccess{}, err
 		}
 		if err := s.Lineage.SetProps(ctx, ds, map[string]string{"canmount": "on"}); err != nil {

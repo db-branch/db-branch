@@ -274,10 +274,10 @@ ZFS は空きメモリの大半を ARC に使おうとする。初期設定の�
 | データセット | 設定 | 理由 |
 |---|---|---|
 | 全体（`<pool>/db-branch`） | `compression=lz4`, `atime=off`, `xattr=sa` | 容量削減と余計な書き込みの抑制 |
-| MySQL / MariaDB のデータ | `recordsize=16K` | InnoDB のページサイズ（16K）に合わせ、二重 CoW / `fsync` 増幅とランダム I/O への悪影響を防ぐ |
-| PostgreSQL のデータ | `recordsize=8K`（新規ベースとそこからのブランチから。既存の `16K` ベース/ブランチは変更せず維持し、ベースを作り直したときから `8K`） | PostgreSQL のページサイズ（8K）に合わせ、デフォルトの `128K` や `16K` との不一致による二重 CoW / `fsync` 増幅・ランダム I/O 性能低下を防ぐ |
+| MySQL のデータ | `recordsize=16K` | InnoDB のページサイズ（16K）に合わせ、二重 CoW / `fsync` 増幅とランダム I/O への悪影響を防ぐ |
+| PostgreSQL のデータ | `recordsize=16K`（推奨の基本はページサイズに合わせた `8K` だが、`lz4` 圧縮効率との兼ね合いで既定は `16K`） | デフォルトの `128K` のままだと二重 CoW / `fsync` 増幅やランダム I/O 性能低下を招くため、ページサイズ（8K）または `16K` に抑える |
 
-> ZFS のデフォルト `recordsize=128K` はデータベースのページサイズ（MySQL/MariaDB: 16K、PostgreSQL: 8K）と合わず、部分書き換えによる二重 CoW・`fsync` 増幅やランダム I/O 性能の悪化を招く。`db-branch` は `<pool>/db-branch` に `recordsize=16K` を設定して MySQL / MariaDB が継承するようにし、PostgreSQL の新規ベースデータセット作成時およびそこからのクローン時には `recordsize=8K` を自動設定する（既存データセットおよび既存の `16K` ベースからのブランチは `16K` のまま維持）。
+> ZFS のデフォルト `recordsize=128K` はデータベースのページサイズ（MySQL/InnoDB: 16K、PostgreSQL: 8K）と合わず、部分書き換えによる二重 CoW・`fsync` 増幅やランダム I/O 性能の悪化を招く。`db-branch` はベースデータセット作成時に `recordsize=16K` を自動設定する（ランダム I/O を最優先する PostgreSQL 環境では `8K` への調整も有効）。
 
 1 つのブランチは 1 つのデータセットにまとめる（redo ログや WAL を別のデータセットに分けない）。分けると、スナップショットとクローンを複数のデータセットで揃えて扱う必要が出てくるため。
 

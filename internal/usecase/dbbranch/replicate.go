@@ -120,7 +120,7 @@ func (s *Service) replicateBase(ctx context.Context, base domain.Base) error {
 			return err
 		}
 	}
-	if err := s.applyEngineProps(ctx, base.Runtime, ds, ds); err != nil {
+	if err := s.applyEngineProps(ctx, base.Runtime, ds); err != nil {
 		return err
 	}
 	var errs []error

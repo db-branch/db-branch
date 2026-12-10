@@ -448,7 +448,7 @@ func (s *Service) reservePorts(ctx context.Context, count int) ([]int, func(), e
 func (s *Service) snapshotName() string { return "s" + s.Clock().UTC().Format("20060102150405") }
 
 // DatasetProperties apply to <pool>/db-branch and are inherited by every base and branch.
-// recordsize=16K matches the 16K InnoDB page; PostgreSQL overrides it to 8K for new bases.
+// recordsize matches the 16K InnoDB page (and suits PostgreSQL better than 8K for compression).
 var DatasetProperties = map[string]string{
 	"compression": "lz4",
 	"atime":       "off",

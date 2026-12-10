@@ -36,13 +36,6 @@ type Storage interface {
 	Info(ctx context.Context, dataset string) (DatasetInfo, error)
 }
 
-// DatasetPropertyReader is an optional Storage capability that reads a
-// dataset's effective ZFS property (such as recordsize) so clones can follow
-// their origin dataset instead of inheriting a different parent default.
-type DatasetPropertyReader interface {
-	DatasetProperty(ctx context.Context, dataset, prop string) (string, error)
-}
-
 // SharedStorage is storage every node sees (e.g. Amazon FSx for OpenZFS
 // over NFS): bases need no copies on other nodes, and a branch's data stays
 // where it is when its server moves.

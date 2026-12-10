@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_5_1からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_5_2からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +315,47 @@ func TestDocs_CHANGELOGはv0_5_1からv0_4_5の見出しとProtocol注意を含�
 		forbiddenPattern *regexp.Regexp
 		bodyWants        []string
 	}{
+		{
+			version:   "0.5.2",
+			headingRe: regexp.MustCompile(`^## \[0\.5\.2\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {
+					"No Raft Protocol change",
+					"38",
+					"Already-running branches",
+					"branch.mysql_profile=light",
+					"branch.mysql_performance_schema=false",
+					"branch.mysql_profile=standard",
+					"branch.mysql_performance_schema=true",
+					"branch.mysql_overhead_mb",
+					"branch.mariadb_overhead_mb",
+					"branch.postgres_overhead_mb",
+				},
+				"### Added": {
+					"docs/performance.md",
+				},
+				"### Changed": {
+					"branch.memory_mb",
+					"576 MiB",
+					"288 MiB",
+					"224 MiB",
+					"96 MiB",
+					"192 MiB",
+					"memory_overhead_mb",
+					"256 MiB",
+					"MemAvailable",
+					"503 no_capacity",
+					"MALLOC_ARENA_MAX=2",
+					"gocognit",
+					"make lint",
+				},
+			},
+			bodyWants: []string{
+				"20 MySQL",
+				"31 PostgreSQL",
+				"docs/assets/logo-banner.svg",
+			},
+		},
 		{
 			version:   "0.5.1",
 			headingRe: regexp.MustCompile(`^## \[0\.5\.1\] - \d{4}-\d{2}-\d{2}$`),

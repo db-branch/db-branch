@@ -390,12 +390,8 @@ func (s *Service) setAside(ctx context.Context, br domain.Branch, in restoreInte
 		if !ok {
 			return fmt.Errorf("snapshot %s of branch %s: %w", in.Source, br.Name, domain.ErrNotFound)
 		}
-		engineOverrides, err := s.cloneEngineProps(ctx, br.Runtime, ds)
-		if err != nil {
-			return err
-		}
 		props := map[string]string{}
-		for k, v := range engineOverrides { // the clone does not keep its origin's properties
+		for k, v := range engineProps(br.Runtime) { // the clone does not keep its origin's properties
 			props[k] = v
 		}
 		props["canmount"] = "off"

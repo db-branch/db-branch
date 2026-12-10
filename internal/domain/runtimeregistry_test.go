@@ -101,28 +101,6 @@ func TestDefaultRuntimes_MySQLとPostgreSQLが組み込みで登録されてい�
 	}
 }
 
-func TestDefaultRuntimes_PostgreSQLはrecordsizeが8KでMySQLとMariaDBは16Kのまま(t *testing.T) {
-	for _, tc := range []struct {
-		engine domain.Engine
-		want   string
-	}{
-		{domain.MySQL, "16K"},
-		{domain.MariaDB, "16K"},
-		{domain.Postgres, "8K"},
-	} {
-		spec, ok := domain.DefaultRuntimes.Spec(tc.engine)
-		if !ok {
-			t.Fatalf("%s not registered", tc.engine)
-		}
-		if got := spec.ZFSProps["recordsize"]; got != tc.want {
-			t.Errorf("%s ZFSProps[recordsize] = %q, want %q", tc.engine, got, tc.want)
-		}
-		if got := spec.ZFSProps["compression"]; got != "lz4" {
-			t.Errorf("%s ZFSProps[compression] = %q, want lz4", tc.engine, got)
-		}
-	}
-}
-
 func TestEngineOverheadMB_宣言があればそれを使い未宣言や未登録は256MBを使う(t *testing.T) {
 	swapDefaultRuntimes(t)
 	if err := domain.DefaultRuntimes.Register(domain.EngineSpec{Engine: "clickhouse", MemoryOverheadMB: 512}); err != nil {

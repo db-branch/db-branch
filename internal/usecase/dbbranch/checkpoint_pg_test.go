@@ -14,7 +14,9 @@ import (
 
 func newPGRunningBranch(t *testing.T, brName string) *zenv {
 	t.Helper()
-	z := newPGZEnv(t)
+	z := newZEnv(t)
+	z.svc.Servers[domain.Postgres] = crashServer{z.server, z.crash}
+	z.svc.Runtimes = fakeRuntimes{installed: map[domain.RuntimeRef]bool{mysql84: true, pg18: true}}
 	if _, err := z.svc.CreateBase(ctx, dbbranch.CreateBaseRequest{Name: name("pgbase"), Runtime: pg18}, nil); err != nil {
 		t.Fatal(err)
 	}
