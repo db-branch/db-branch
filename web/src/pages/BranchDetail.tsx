@@ -5,6 +5,7 @@ import { CheckpointPanel } from "../components/checkpoints";
 import { ConnectPanel } from "../components/connect";
 import { ForkBranch } from "../components/forkbranch";
 import { UpgradePanel } from "../components/upgrade";
+import { TunnelPanel } from "../components/tunnelpanel";
 import { BranchHistory } from "../components/branchhistory";
 import { BranchTabs, type BranchTab } from "../components/branchtabs";
 import { SqlRunner } from "../components/sqlrunner";
@@ -135,6 +136,13 @@ export function BranchDetail({ name }: { name: string }) {
     }
   }
   if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} onForked={(made) => go(`${ADMIN}/branches/${encodeURIComponent(made)}`)} /> });
+  if (ready && caps?.tunnel && (can("branch.tunnel") || can("tunnel.read"))) {
+    tabs.push({
+      id: "tunnel",
+      label: "Tunnel",
+      body: <TunnelPanel branch={b.name} canCreate={can("branch.tunnel")} canRead={can("tunnel.read")} canRevoke={can("tunnel.revoke")} />,
+    });
+  }
   if (tabs.length > 0) sections.push({ id: "tabs", title: "", body: <BranchTabs bare branch={b.name} tabs={tabs} /> });
   if (ready && can("branch.upgrade")) {
     sections.push({

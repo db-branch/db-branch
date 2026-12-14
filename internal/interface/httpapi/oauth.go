@@ -258,7 +258,7 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if ok, retry := s.oauthRegLimiter.Allow(ClientKey(r.RemoteAddr), 20, time.Hour); !ok {
+	if ok, retry := s.oauthRegLimiter.Allow(ClientKey(s.ClientIP(r)), 20, time.Hour); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 		s.audit(r, Anonymous, "oauth.client.register", ext.Resource{Kind: "oauth"}, ext.OutcomeDenied, http.StatusTooManyRequests)
 		writeOAuthError(w, http.StatusTooManyRequests, "too_many_requests", "too many client registrations; try again later")
@@ -516,7 +516,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if ok, retry := s.oauthTokLimiter.Allow(ClientKey(r.RemoteAddr), 120, time.Minute); !ok {
+	if ok, retry := s.oauthTokLimiter.Allow(ClientKey(s.ClientIP(r)), 120, time.Minute); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 		writeOAuthError(w, http.StatusTooManyRequests, "too_many_requests", "too many token requests")
 		return
@@ -635,23 +635,30 @@ func (s *Server) oauthRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if revoked {
+		if grantID != "" {
+			s.revokeTunnels(r.Context(), "auth:oauth:"+grantID, "token_revoked")
+		}
 		s.audit(r, ext.Principal{ID: owner}, "oauth.token.revoke", ext.Resource{Kind: "oauth", Name: grantID}, ext.OutcomeOK, http.StatusOK)
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) authenticateOAuthBearer(ctx context.Context, r *http.Request, raw string) (ext.Principal, error) {
+func (s *Server) authenticateOAuthBearer(ctx context.Context, r *http.Request, raw string) (ext.Principal, string, error) {
 	if s.OAuth == nil {
-		return ext.Principal{}, ext.ErrUnauthenticated
+		return ext.Principal{}, "", ext.ErrUnauthenticated
 	}
 	p, grant, err := s.OAuth.AuthenticateAccessToken(ctx, raw)
 	if err != nil {
-		return ext.Principal{}, err
+		return ext.Principal{}, "", err
 	}
 	if !s.oauthResourceAllowed(ctx, r, grant.Resource) {
-		return ext.Principal{}, ext.ErrUnauthenticated
+		return ext.Principal{}, "", ext.ErrUnauthenticated
 	}
-	return s.resolvePrincipal(ctx, p)
+	resolved, err := s.resolvePrincipal(ctx, p)
+	if err != nil {
+		return ext.Principal{}, "", err
+	}
+	return resolved, "oauth:" + grant.ID, nil
 }
 
 func validateOAuthTargetResource(origin, raw string, defaultToMCP bool) (string, bool) {

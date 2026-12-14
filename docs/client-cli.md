@@ -149,7 +149,11 @@ db-branch tunnel mybranch --exec "psql -c 'SELECT 1'"
 db-branch tunnel mybranch --exec "migrate up"
 ```
 
-- 待ち受けアドレスは既定で `127.0.0.1` のみです。`--exec` には `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_ENGINE`, `DB_URL`（およびエンジン別に `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` や `MYSQL_HOST`/`MYSQL_TCP_PORT`/`MYSQL_USER`/`MYSQL_PWD`）が環境変数で渡されます。リバースプロキシ経由の構成については [tunnel-reverse-proxy.md](tunnel-reverse-proxy.md) を参照してください。
+- 待ち受けアドレスは既定で `127.0.0.1` のみです。`--exec` には `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_ENGINE`, `DB_URL`（およびエンジン別に `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` や `MYSQL_HOST`/`MYSQL_TCP_PORT`/`MYSQL_USER`/`MYSQL_PWD`）が環境変数で渡されます。PostgreSQL のローカルリスナーは `SSLRequest`（`sslmode=require` / `prefer`）のエフェメラル TLS 終端に対応しています。リバースプロキシ経由の構成・`trusted_proxies` については [tunnel-reverse-proxy.md](tunnel-reverse-proxy.md) を参照してください。
+- **JIT 資格情報（Just-In-Time DB ユーザー）**: トンネル作成ごとにセッション専用の短命 DB ユーザー（`_t_<12hex>` ＋ 24 バイト以上ランダムパスワード）を動的に発行し、そのセッション経由でのみ接続を許可します。MySQL/MariaDB は接続元ホスト制限＋`partial_revokes` 相当の最小権限、PostgreSQL は `db_branch_tunnel_users` グループ＋`pg_hba.conf` 先頭ブロックの `local ... reject`＋TCP `scram-sha-256` を強制し、UNIX ソケット経由の `local=trust` バイパスを遮断します。
+- **即時失効と自動掃除**: トンネルの切断・`idle_timeout`・`max_ttl`・ユーザー／管理者による切断（`DELETE /v1/tunnels/{id}` またはコンソールの Branch **Tunnel** タブ / Admin **Tunnels** 画面）・ログアウト・ユーザー無効化／削除／降格／パスワードリセット・トークン失効・ブランチ停止／削除／リセット／復元／マージ／アップグレード・`tunnel` モジュール無効化／ライセンス失効のいずれも即時にトンネルを閉じ、DB 側のアクティブ接続（`KILL` / `pg_terminate_backend`）を切断した上で JIT ユーザーを削除します（クラスタ他ノードへも Raft Protocol 40 で即時伝播）。起動時および定期 GC でも残留 `_t_*` ユーザーを掃除します。
+- **権限と席数制限**: トンネル作成には `branch.tunnel`、一覧取得には `tunnel.read`、強制切断には `tunnel.revoke` が必要です（個人・`branches` スコープトークンも利用可、ただし非管理者が操作・閲覧できるのは自身のトンネルのみ。`auth` モジュール有効時の `viewer` ロールは作成・一覧・強制切断すべて拒否されます）。作成時に席数上限（`seats`）を検査し、全操作は `audit` モジュール有効時に `tunnel.open` / `connect` / `close` / `revoke` / `denied` と構造化メタデータ（`tunnel_id`, `jit_user`, `node`, `client_ip`, `reason`, `bytes_tx`, `bytes_rx`）付きで記録されます（`audit.fail_closed` 準拠）。
+- **制限事項**: `db-branch-tunnel` モジュールが未導入・無効・ライセンス無効の場合、作成・接続・一覧・失効 API は `409 feature_not_supported` になります。ノード設定で `bind = "127.0.0.1"` を指定すると `direct_db_access = false` となり、コンソールは直接接続 DSN を隠し `db-branch tunnel` 利用のみを案内します。
 
 ## リリースと署名・公証の設定（メンテナ向け）
 

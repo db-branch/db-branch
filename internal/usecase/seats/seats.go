@@ -6,6 +6,7 @@ package seats
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -38,9 +39,10 @@ type Usage struct {
 
 func (s *Service) enabled(ctx context.Context) bool { return s.Paid != nil && s.Paid(ctx) }
 
-// counted: the built-in admin is never counted (nor are tokens: they do not
-// sign in).
-func counted(id string) bool { return id != "" && id != domain.AdminUserID }
+// counted: the built-in admin, service tokens, anonymous, and local callers are never counted.
+func counted(id string) bool {
+	return id != "" && id != domain.AdminUserID && id != "anonymous" && id != "local" && !strings.HasPrefix(id, "token:")
+}
 
 func (s *Service) active(ctx context.Context) (map[string]bool, error) {
 	seats, err := s.Store.Seats(ctx)

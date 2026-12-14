@@ -498,7 +498,7 @@ func (e *tooManyCreations) Error() string {
 // chargeAnonymous counts one creation against the client of r. The returned
 // function gives it back (call it when the request is refused after all).
 func (s *Server) chargeAnonymous(r *http.Request) (refund func(), err error) {
-	limit, key := s.anonymousRate(), ClientKey(r.RemoteAddr)
+	limit, key := s.anonymousRate(), ClientKey(s.ClientIP(r))
 	if ok, retry := s.anonLimiter.Allow(key, limit, anonymousWindow); !ok {
 		return nil, &tooManyCreations{limit: limit, retryAfter: retry}
 	}

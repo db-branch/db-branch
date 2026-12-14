@@ -294,6 +294,7 @@ func (s *Service) beginMerge(ctx context.Context, req MergeBranchRequest) (domai
 		_ = s.clearMergeIntent(context.WithoutCancel(ctx), br.Name)
 		return br, prevStatus, err
 	}
+	s.closeBranchTunnels(br.Name.String(), "branch_merged")
 	return br, prevStatus, nil
 }
 

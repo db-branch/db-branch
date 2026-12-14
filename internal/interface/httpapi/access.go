@@ -65,7 +65,44 @@ func allowSocketOnly(w http.ResponseWriter, r *http.Request, local bool, hint st
 
 // principalHeader carries the principal of a request one node forwards to
 // another (over mutual TLS, into the trusted socket handler).
-const principalHeader = "X-Db-Branch-Principal"
+const (
+	principalHeader = "X-Db-Branch-Principal"
+	authIDHeader    = "X-Db-Branch-Auth-Id"
+	clientIPHeader  = "X-Db-Branch-Client-Ip"
+)
+
+type authIDKey struct{}
+type clientIPKey struct{}
+
+func withAuthID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, authIDKey{}, id)
+}
+
+func authIDOf(r *http.Request) string {
+	v, _ := r.Context().Value(authIDKey{}).(string)
+	return v
+}
+
+func withClientIP(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, clientIPKey{}, ip)
+}
+
+func clientIPFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(clientIPKey{}).(string)
+	return v
+}
+
+func tokenAuthID(raw string) string {
+	rest, ok := strings.CutPrefix(raw, "dbb_")
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "_")
+	if id == "" {
+		return ""
+	}
+	return "token:" + id
+}
 
 func hasHeaderFold(h http.Header, names ...string) bool {
 	for k := range h {
@@ -96,7 +133,7 @@ var LocalPrincipal = ext.Principal{ID: "local", Name: "local", Roles: []string{"
 func (s *Server) localPrincipal(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ctx := LocalPrincipal, r.Context()
-		if hasHeaderFold(r.Header, forwardedHeader, principalHeader) {
+		if hasHeaderFold(r.Header, forwardedHeader, principalHeader, authIDHeader, clientIPHeader) {
 			// Fail closed: any request carrying a forwarding header without a
 			// single valid forwarded node and principal must never fall back to
 			// LocalPrincipal (admin).
@@ -107,6 +144,12 @@ func (s *Server) localPrincipal(next http.Handler) http.Handler {
 				var fwd ext.Principal
 				if json.Unmarshal([]byte(prinVals[0]), &fwd) == nil && fwd.ID != "" {
 					p = fwd
+					if aid := strings.TrimSpace(r.Header.Get(authIDHeader)); aid != "" {
+						ctx = withAuthID(ctx, aid)
+					}
+					if cip := strings.TrimSpace(r.Header.Get(clientIPHeader)); cip != "" {
+						ctx = withClientIP(ctx, cip)
+					}
 				}
 			}
 			ctx = context.WithValue(ctx, forwardedKey{}, true)
@@ -263,6 +306,12 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 		if !(action == "auth.logout" && isDeactivatedLogout(r.Context())) {
 			if err := s.authorizer().Authorize(r.Context(), p, action, res); err != nil {
 				audit(ext.OutcomeDenied, http.StatusForbidden)
+				if !forwardedIn && (action == "branch.tunnel" || action == "tunnel.read" || action == "tunnel.revoke") {
+					s.auditMeta(r, p, "tunnel.denied", res, ext.OutcomeDenied, http.StatusForbidden, map[string]string{
+						"reason": err.Error(),
+						"branch": res.Name,
+					})
+				}
 				s.requests.add(action, ext.OutcomeDenied)
 				fail(w, err)
 				return
@@ -393,13 +442,21 @@ func (s *Server) audit(r *http.Request, p ext.Principal, action string, res ext.
 	_ = s.record(r, p, action, res, outcome, status)
 }
 
+func (s *Server) auditMeta(r *http.Request, p ext.Principal, action string, res ext.Resource, outcome string, status int, meta map[string]string) {
+	_ = s.recordMeta(r, p, action, res, outcome, status, meta)
+}
+
 // record sends the event to the audit sinks; a failure is logged and returned.
 func (s *Server) record(r *http.Request, p ext.Principal, action string, res ext.Resource, outcome string, status int) error {
+	return s.recordMeta(r, p, action, res, outcome, status, nil)
+}
+
+func (s *Server) recordMeta(r *http.Request, p ext.Principal, action string, res ext.Resource, outcome string, status int, meta map[string]string) error {
 	remote := ""
 	if r.RemoteAddr != "@" {
-		remote = r.RemoteAddr
+		remote = s.ClientIP(r)
 	}
-	e := ext.Event{Time: time.Now().UTC(), Node: s.Node, Principal: p, Action: action, Resource: res, Outcome: outcome, Status: status, Remote: remote}
+	e := ext.Event{Time: time.Now().UTC(), Node: s.Node, Principal: p, Action: action, Resource: res, Outcome: outcome, Status: status, Remote: remote, Meta: meta}
 	err := s.sink().Record(r.Context(), e)
 	if err != nil && s.Log != nil {
 		s.Log.Error("audit sink failed", "action", action, "err", err)

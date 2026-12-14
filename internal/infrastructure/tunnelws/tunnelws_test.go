@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -428,4 +429,229 @@ func TestTunnelWS_URL変換と認証失敗とターゲット切断を処理で�
 		t.Fatal("target DB socket was not closed on ctx cancel")
 	}
 	<-cliDone
+}
+
+func TestTunnelWS_送受信バイト数と終了理由を通知する(t *testing.T) {
+	echoAddr, _ := startEchoTCP(t)
+	var closeReasonMu sync.Mutex
+	var closeReasons []string
+
+	recordClose := func(reason string) {
+		closeReasonMu.Lock()
+		closeReasons = append(closeReasons, reason)
+		closeReasonMu.Unlock()
+	}
+
+	// Case 1: idle timeout + BytesTX/BytesRX counters
+	var tx, rx atomic.Int64
+	doneIdle := make(chan struct{})
+	srvIdle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(doneIdle)
+		_ = tunnelws.ServeHTTP(r.Context(), w, r, tunnelws.ServerOptions{
+			TargetAddr:  echoAddr,
+			IdleTimeout: 60 * time.Millisecond,
+			BytesTX:     &tx,
+			BytesRX:     &rx,
+			OnClose:     recordClose,
+		})
+	}))
+	defer srvIdle.Close()
+	wsIdleURL, _ := tunnelws.WebSocketURLFromHTTP(srvIdle.URL, "/")
+	cIdle, err := tunnelws.Dial(context.Background(), tunnelws.DialOptions{EndpointURL: wsIdleURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lnIdle, _ := net.Listen("tcp", "127.0.0.1:0")
+	go func() { _ = cIdle.ServeListener(context.Background(), lnIdle) }()
+	conn, _ := net.Dial("tcp", lnIdle.Addr().String())
+	_, _ = conn.Write([]byte("hello-bytes"))
+	buf := make([]byte, 11)
+	_, _ = io.ReadFull(conn, buf)
+	_ = conn.Close()
+	<-doneIdle
+	_ = cIdle.Close()
+	_ = lnIdle.Close()
+	if tx.Load() != 11 || rx.Load() != 11 {
+		t.Fatalf("bytes = (tx:%d, rx:%d), want (11, 11)", tx.Load(), rx.Load())
+	}
+
+	// Case 2: client_close when client closes normally
+	doneCli := make(chan struct{})
+	srvCli := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(doneCli)
+		_ = tunnelws.ServeHTTP(r.Context(), w, r, tunnelws.ServerOptions{
+			TargetAddr:  echoAddr,
+			IdleTimeout: 5 * time.Second,
+			OnClose:     recordClose,
+		})
+	}))
+	defer srvCli.Close()
+	wsCliURL, _ := tunnelws.WebSocketURLFromHTTP(srvCli.URL, "/")
+	cCli, err := tunnelws.Dial(context.Background(), tunnelws.DialOptions{EndpointURL: wsCliURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cCli.Close()
+	<-doneCli
+
+	// Case 3: max_ttl when deadline exceeded, revoked when manually canceled
+	for _, tc := range []struct {
+		cancelNow bool
+	}{{false}, {true}} {
+		doneCtx := make(chan struct{})
+		var baseCtx context.Context
+		var cancel context.CancelFunc
+		if tc.cancelNow {
+			baseCtx, cancel = context.WithCancel(context.Background())
+		} else {
+			baseCtx, cancel = context.WithTimeout(context.Background(), 40*time.Millisecond)
+		}
+		srvCtx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(doneCtx)
+			_ = tunnelws.ServeHTTP(baseCtx, w, r, tunnelws.ServerOptions{
+				TargetAddr:  echoAddr,
+				IdleTimeout: 5 * time.Second,
+				OnClose:     recordClose,
+			})
+		}))
+		wsCtxURL, _ := tunnelws.WebSocketURLFromHTTP(srvCtx.URL, "/")
+		cCtx, err := tunnelws.Dial(context.Background(), tunnelws.DialOptions{EndpointURL: wsCtxURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.cancelNow {
+			cancel()
+		}
+		<-doneCtx
+		cancel()
+		_ = cCtx.Close()
+		srvCtx.Close()
+	}
+
+	closeReasonMu.Lock()
+	got := append([]string(nil), closeReasons...)
+	closeReasonMu.Unlock()
+	want := []string{"idle_timeout", "client_close", "max_ttl", "revoked"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("close reasons = %v, want %v", got, want)
+	}
+}
+
+func TestTunnelWS_PostgresSSLRequestをローカルTLS終端し平文接続も通す(t *testing.T) {
+	echoAddr, _ := startEchoTCP(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = tunnelws.ServeHTTP(r.Context(), w, r, tunnelws.ServerOptions{TargetAddr: echoAddr})
+	}))
+	defer srv.Close()
+
+	wsURL, _ := tunnelws.WebSocketURLFromHTTP(srv.URL, "/")
+	c, err := tunnelws.Dial(context.Background(), tunnelws.DialOptions{EndpointURL: wsURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+	go func() {
+		_ = c.ServeListenerWithOptions(context.Background(), ln, tunnelws.ListenerOptions{PostgresTLS: true})
+	}()
+
+	// 1. sslmode=disable (non-SSLRequest startup packet >= 8 bytes) passes through intact.
+	plainConn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = plainConn.Write([]byte("PG_START_PACKET"))
+	gotPlain := make([]byte, 15)
+	if _, err := io.ReadFull(plainConn, gotPlain); err != nil {
+		t.Fatalf("plain read = %v", err)
+	}
+	if string(gotPlain) != "PG_START_PACKET" {
+		t.Fatalf("plain echoed %q", gotPlain)
+	}
+	_ = plainConn.Close()
+
+	// 2. sslmode=require sends PG SSLRequest -> receives 'S' -> TLS handshake -> echoed plaintext.
+	tlsTCP, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tlsTCP.Close()
+	sslReq := []byte{0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f}
+	if _, err := tlsTCP.Write(sslReq); err != nil {
+		t.Fatal(err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(tlsTCP, ack[:]); err != nil {
+		t.Fatalf("read SSL ack = %v", err)
+	}
+	if ack[0] != 'S' {
+		t.Fatalf("SSL ack = %q, want 'S'", ack[0])
+	}
+	tlsConn := tls.Client(tlsTCP, &tls.Config{InsecureSkipVerify: true})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatalf("TLS handshake = %v", err)
+	}
+	_, _ = tlsConn.Write([]byte("SELECT 1"))
+	gotTLS := make([]byte, 8)
+	if _, err := io.ReadFull(tlsConn, gotTLS); err != nil {
+		t.Fatalf("TLS read = %v", err)
+	}
+	if string(gotTLS) != "SELECT 1" {
+		t.Fatalf("TLS echoed %q, want SELECT 1", gotTLS)
+	}
+
+	// 3. EOF during SSLRequest peek & failed TLS handshake return cleanly without crashing.
+	eofConn, _ := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	_, _ = eofConn.Write([]byte{0, 0})
+	_ = eofConn.Close()
+	badTLS, _ := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	_, _ = badTLS.Write(sslReq)
+	var ack2 [1]byte
+	_, _ = io.ReadFull(badTLS, ack2[:])
+	_, _ = badTLS.Write([]byte("NOT_A_TLS_CLIENT_HELLO"))
+	_ = badTLS.Close()
+}
+
+func TestTunnelWS_DialHeadersAndIdleTimeout(t *testing.T) {
+	echoAddr, _ := startEchoTCP(t)
+	var gotAuth string
+	reasons := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_ = tunnelws.ServeHTTP(r.Context(), w, r, tunnelws.ServerOptions{
+			TargetAddr:        echoAddr,
+			IdleTimeout:       40 * time.Millisecond,
+			KeepAliveInterval: 20 * time.Millisecond,
+			OnClose: func(reason string) {
+				select {
+				case reasons <- reason:
+				default:
+				}
+			},
+		})
+	}))
+	defer srv.Close()
+
+	wsURL, _ := tunnelws.WebSocketURLFromHTTP(srv.URL, "/")
+	c, err := tunnelws.Dial(context.Background(), tunnelws.DialOptions{
+		EndpointURL: wsURL,
+		BearerToken: "tok-secret",
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	if gotAuth != "Bearer tok-secret" {
+		t.Fatalf("Authorization = %q", gotAuth)
+	}
+	select {
+	case reason := <-reasons:
+		if reason != "idle_timeout" {
+			t.Fatalf("OnClose reason = %q, want idle_timeout", reason)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for idle_timeout OnClose")
+	}
 }

@@ -783,4 +783,22 @@ export const ja: Record<string, string> = {
     "この Base に対する設定の上書きは、この Base から作成または Fork されるすべての Branch に引き継がれます。適用順: fixed < profile < engine < base < module。",
   "Changes apply from the next server start (restarted, resumed, restored, forked, or upgraded branches and bases).":
     "変更は次のサーバー起動時から反映されます（再起動、再開、復元、Fork、アップグレードされた Branch や Base に適用されます）。",
+
+  // HTTPS Tunnel UI
+  "Direct database access is disabled when bound to 127.0.0.1.": "127.0.0.1 バインド時は直接 DB 接続が無効化されています。",
+  "Direct database ports are not exposed on this node. Connect through Tunnel (127.0.0.1) or ProxySQL.":
+    "このノードでは直接のデータベースポートが公開されていません。Tunnel (127.0.0.1) または ProxySQL 経由で接続してください。",
+  "Start the local tunnel first with `{cmd}`, then use the temporary JIT credentials it prints.":
+    "先に `{cmd}` を実行してローカルトンネルを開始し、表示される一時 JIT 資格情報で接続してください。",
+  "Opens an encrypted HTTPS WebSocket tunnel to a local 127.0.0.1 port using short-lived JIT database credentials.":
+    "短命な JIT データベース資格情報を発行し、暗号化された HTTPS WebSocket トンネル経由でローカルの 127.0.0.1 ポートへ接続します。",
+  "No active tunnels for this branch.": "この Branch の稼働中トンネルはありません。",
+  "Active and pending HTTPS WebSocket tunnels across every node in the cluster.":
+    "クラスター内の全ノードで稼働中または接続待ちの HTTPS WebSocket トンネル一覧です。",
+  "Your active and pending HTTPS WebSocket tunnels across every node in the cluster.":
+    "クラスター内の全ノードで稼働中または接続待ちの自分の HTTPS WebSocket トンネル一覧です。",
+  "The tunnel module is not enabled or licensed on this cluster.":
+    "このクラスターでは tunnel モジュールが有効化またはライセンス付与されていません。",
+  "Filter by branch, user, JIT user, IP, node…": "Branch、ユーザー、JIT ユーザー、IP、ノードで絞り込み…",
+  "No active tunnels.": "稼働中のトンネルはありません。",
 };

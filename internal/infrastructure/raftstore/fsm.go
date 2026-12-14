@@ -251,7 +251,11 @@ type BranchOwner struct {
 //
 // 39: Per-base database config overrides (domain.ProtocolDBConfigOverride):
 // replicates Base.ConfigOverride via set_base_config.
-const Protocol = domain.ProtocolDBConfigOverride
+//
+// 40: Tunnel revocation broadcast (domain.ProtocolTunnelRevocation):
+// broadcasts revoke_principal_tunnels across all cluster nodes when a user is
+// disabled, deleted, demoted, logged out via SSO backchannel, or password-reset.
+const Protocol = domain.ProtocolTunnelRevocation
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -298,6 +302,7 @@ var opProtocol = map[string]int{
 	"put_oauth_grant":                    domain.ProtocolMCPOAuth,
 	"rotate_oauth_refresh":               domain.ProtocolMCPOAuth,
 	"delete_oauth_grant":                 domain.ProtocolMCPOAuth,
+	"revoke_principal_tunnels":           domain.ProtocolTunnelRevocation,
 }
 
 // Needs returns the protocol the command requires (0 for unknown commands).
@@ -403,6 +408,11 @@ func MigrateBranchOwner(n domain.Name, owner, ownerName string) Command {
 // RevokeSession records session id as logged out until expires (at is now).
 func RevokeSession(id string, expires, at time.Time) Command {
 	return Command{Op: "revoke_session", Name: id, Expires: expires.Unix(), At: at.Unix()}
+}
+
+// RevokePrincipalTunnels broadcasts an immediate tunnel revocation for ownerID across the cluster.
+func RevokePrincipalTunnels(ownerID, reason string) Command {
+	return Command{Op: "revoke_principal_tunnels", Name: ownerID, Key: reason}
 }
 func PutNode(n domain.Node) Command     { return Command{Op: "put_node", Node: &n} }
 func DeleteNode(name string) Command    { return Command{Op: "delete_node", Name: name} }
@@ -747,7 +757,7 @@ func (c Command) complete() bool {
 		return c.OAuthGrant != nil && c.OAuthGrant.ID != ""
 	case "rotate_oauth_refresh":
 		return c.OAuthRotate != nil && c.OAuthRotate.ID != ""
-	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant", "set_base_config":
+	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant", "set_base_config", "revoke_principal_tunnels":
 		return c.Name != ""
 	}
 	return true
@@ -1141,6 +1151,8 @@ func (f *FSM) apply(c Command) error {
 		}
 	case "delete_oauth_grant":
 		delete(s.OAuthGrants, c.Name)
+	case "revoke_principal_tunnels":
+		// Stateless broadcast; FSM.OnApply delivers this to every node's tunnel manager.
 	default:
 		return fmt.Errorf("unknown command %q", c.Op)
 	}

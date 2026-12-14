@@ -141,6 +141,7 @@ type Revocations interface {
 
 // Session is a logged-in console session.
 type Session struct {
+	ID        string
 	Token     string
 	CSRF      string
 	User      string
@@ -649,7 +650,7 @@ func (s *Service) issueWithMustChange(c Credentials, p payload, mustChange bool)
 	body := base64.RawURLEncoding.EncodeToString(b)
 	token := body + "." + base64.RawURLEncoding.EncodeToString(mac(c.SessionKey, "session", body))
 	csrf := base64.RawURLEncoding.EncodeToString(mac(c.SessionKey, "csrf", p.ID))[:32]
-	return Session{Token: token, CSRF: csrf, User: p.User, Name: p.Name, Roles: p.Roles, ExpiresAt: time.Unix(p.Expires, 0).UTC(), MustChange: mustChange, id: p.ID}
+	return Session{ID: p.ID, Token: token, CSRF: csrf, User: p.User, Name: p.Name, Roles: p.Roles, ExpiresAt: time.Unix(p.Expires, 0).UTC(), MustChange: mustChange, id: p.ID}
 }
 
 func (s *Service) parse(c Credentials, token string) (payload, error) {
@@ -725,7 +726,7 @@ func (s *Service) inspect(token string) (sess Session, revokedLocal, pending boo
 		sess.Renewed = true
 		return sess, revokedLocal, pending, nil
 	}
-	return Session{Token: token, CSRF: s.issueWithMustChange(c, p, mustChange).CSRF, User: p.User, Name: p.Name, Roles: p.Roles, ExpiresAt: exp.UTC(), MustChange: mustChange, id: p.ID}, revokedLocal, pending, nil
+	return Session{ID: p.ID, Token: token, CSRF: s.issueWithMustChange(c, p, mustChange).CSRF, User: p.User, Name: p.Name, Roles: p.Roles, ExpiresAt: exp.UTC(), MustChange: mustChange, id: p.ID}, revokedLocal, pending, nil
 }
 
 // Logout ends a session. It is recorded in Revocations so that every node

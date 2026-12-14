@@ -79,8 +79,12 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	var lastHeaders map[string]string
 	serve := func(w http.ResponseWriter, r *http.Request) {
-		if handled, _, captured := s.forwardCapture(w, r, s.extNode(r), "X-Db-Branch-Audit-User"); handled {
+		if handled, status, captured := s.forwardCapture(w, r, s.extNode(r),
+			"X-Db-Branch-Audit-User", "X-Db-Branch-Revoke-Owner", "X-Db-Branch-Revoke-Tunnels", "X-Db-Branch-Revoke-Reason"); handled {
 			lastHeaders = captured
+			if module == "auth" && status >= 200 && status < 300 {
+				s.handleAuthRevocationHeaders(r.Context(), r.Method, "/"+r.PathValue("path"), captured)
+			}
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxExtBody+1))
@@ -128,12 +132,13 @@ func (s *Server) extAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		lastHeaders = resp.Headers
 		if forwardedFromNode(r) && module == "auth" {
-			if auditUser := strings.TrimSpace(extHeader(resp.Headers, "X-Db-Branch-Audit-User")); auditUser != "" {
-				w.Header().Set("X-Db-Branch-Audit-User", auditUser)
+			for _, hk := range []string{"X-Db-Branch-Audit-User", "X-Db-Branch-Revoke-Owner", "X-Db-Branch-Revoke-Tunnels", "X-Db-Branch-Revoke-Reason"} {
+				if val := strings.TrimSpace(extHeader(resp.Headers, hk)); val != "" {
+					w.Header().Set(hk, val)
+				}
 			}
-		}
-		if module == "auth" && r.Method == http.MethodDelete && resp.Status >= 200 && resp.Status < 300 && s.Tokens != nil {
-			s.revokeDeletedAuthUserTokens(r.Context(), "/"+r.PathValue("path"), resp.Headers)
+		} else if module == "auth" && resp.Status >= 200 && resp.Status < 300 {
+			s.handleAuthRevocationHeaders(r.Context(), r.Method, "/"+r.PathValue("path"), resp.Headers)
 		}
 		w.WriteHeader(resp.Status)
 		_, _ = w.Write(resp.Body)
@@ -174,6 +179,40 @@ func extHeader(headers map[string]string, key string) string {
 		}
 	}
 	return ""
+}
+
+func (s *Server) handleAuthRevocationHeaders(ctx context.Context, method, modPath string, headers map[string]string) {
+	revOwner := strings.TrimSpace(extHeader(headers, "X-Db-Branch-Revoke-Owner"))
+	revTunnels := strings.TrimSpace(extHeader(headers, "X-Db-Branch-Revoke-Tunnels"))
+	reason := strings.TrimSpace(extHeader(headers, "X-Db-Branch-Revoke-Reason"))
+	if reason == "" {
+		if method == http.MethodDelete {
+			reason = "user_deleted"
+		} else {
+			reason = "user_revoked"
+		}
+	}
+	if method == http.MethodDelete || revOwner != "" {
+		s.revokeDeletedAuthUserTokens(ctx, modPath, headers)
+	}
+	seen := map[string]bool{}
+	revokeTarget := func(target string) {
+		if target == "" || seen[target] {
+			return
+		}
+		seen[target] = true
+		s.revokeTunnels(ctx, target, reason)
+	}
+	revokeTarget(revOwner)
+	revokeTarget(revTunnels)
+	if method == http.MethodDelete {
+		if email, ok := strings.CutPrefix(modPath, "/users/"); ok {
+			email = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(email)), "/")
+			if email != "" && !strings.Contains(email, "/") {
+				revokeTarget("user:" + email)
+			}
+		}
+	}
 }
 
 func (s *Server) revokeDeletedAuthUserTokens(ctx context.Context, modPath string, headers map[string]string) {

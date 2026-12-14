@@ -7,6 +7,7 @@ import { Login, Mark } from "../App";
 import { AccountMenu, AccountPage, LanguagePicker } from "../components/account";
 import { allowed, allowedAction, BranchRow, Job, SnapInfo } from "../components/branchcard";
 import { BranchHistory } from "../components/branchhistory";
+import { TunnelPanel } from "../components/tunnelpanel";
 import { FirstPassword } from "../components/firstpassword";
 import { SqlRunner } from "../components/sqlrunner";
 import { engineLabel } from "../lib/format";
@@ -514,6 +515,11 @@ export function Portal() {
                             go(pageOf(made));
                           }}
                         />
+                      ) : undefined
+                    }
+                    tunnel={
+                      session && b.status === "ready" && caps?.tunnel && (allowed(session.can, "branch.tunnel") || allowed(session.can, "tunnel.read")) ? (
+                        <TunnelPanel branch={b.name} canCreate={allowed(session.can, "branch.tunnel")} canRead={allowed(session.can, "tunnel.read")} canRevoke={allowed(session.can, "tunnel.revoke")} />
                       ) : undefined
                     }
                   />

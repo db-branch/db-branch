@@ -5,16 +5,20 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
 	"github.com/db-branch/db-branch/internal/infrastructure/retry"
 )
 
@@ -61,15 +65,20 @@ type Server struct {
 }
 
 var (
-	_ domain.DBServer         = (*Server)(nil)
-	_ domain.CloneUserCleaner = (*Server)(nil)
-	_ domain.ConfigValidator  = (*Server)(nil)
+	_ domain.DBServer          = (*Server)(nil)
+	_ domain.CloneUserCleaner  = (*Server)(nil)
+	_ domain.TunnelUserCleaner = (*Server)(nil)
+	_ domain.ConfigValidator   = (*Server)(nil)
 	_ domain.ConfigInspector  = (*Server)(nil)
 	_ domain.LiveCheckpointer = (*Server)(nil)
 )
 
 // Superuser is the local admin initdb creates (trusted on the socket only).
 const Superuser = "postgres"
+
+// TunnelGroupRole is the NOLOGIN group role assigned to ephemeral JIT tunnel logins
+// so pg_hba.conf can block local trust sockets and remote hosts for all tunnel users.
+const TunnelGroupRole = "db_branch_tunnel_users"
 
 func unit(s domain.Server) string                { return "db-branch-postgres@" + s.ID + ".service" }
 func (p *Server) dir(s domain.Server) string     { return filepath.Join(p.StateRoot, s.ID) }
@@ -170,6 +179,114 @@ func (p *Server) chown(paths ...string) error {
 // stays trusted for the agent.
 const hbaRemote = "\n# Added by db-branch: clients connect over the network with a password.\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n"
 
+const (
+	hbaTunnelBegin = "# BEGIN db-branch tunnel"
+	hbaTunnelEnd   = "# END db-branch tunnel"
+)
+
+func (p *Server) tunnelHBABlock() string {
+	var b strings.Builder
+	b.WriteString(hbaTunnelBegin + "\n")
+	b.WriteString("local all +" + TunnelGroupRole + " reject\n")
+	bind := strings.Trim(strings.TrimSpace(p.Bind), "[]")
+	if bind == "" || bind == "0.0.0.0" || bind == "::" || bind == "127.0.0.1" || bind == "::1" || strings.EqualFold(bind, "localhost") {
+		b.WriteString("host all +" + TunnelGroupRole + " 127.0.0.1/32 scram-sha-256\n")
+		b.WriteString("host all +" + TunnelGroupRole + " ::1/128 scram-sha-256\n")
+	} else if addr, err := netip.ParseAddr(bind); err == nil {
+		u := addr.Unmap()
+		b.WriteString("host all +" + TunnelGroupRole + " " + netip.PrefixFrom(u, u.BitLen()).String() + " scram-sha-256\n")
+	}
+	b.WriteString("host all +" + TunnelGroupRole + " 0.0.0.0/0 reject\n")
+	b.WriteString("host all +" + TunnelGroupRole + " ::/0 reject\n")
+	b.WriteString(hbaTunnelEnd + "\n")
+	return b.String()
+}
+
+func stripTunnelHBABlock(content string) (string, error) {
+	start := strings.Index(content, hbaTunnelBegin)
+	if start < 0 {
+		return content, nil
+	}
+	rest := content[start+len(hbaTunnelBegin):]
+	endRel := strings.Index(rest, hbaTunnelEnd)
+	if endRel < 0 {
+		return "", errors.New("malformed pg_hba.conf: missing tunnel block end marker")
+	}
+	after := rest[endRel+len(hbaTunnelEnd):]
+	after = strings.TrimPrefix(after, "\n")
+	return content[:start] + after, nil
+}
+
+func readNoFollow(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+var hbaLocks sync.Map // hbaPath -> *sync.Mutex
+
+func lockHBAPath(path string) func() {
+	v, _ := hbaLocks.LoadOrStore(path, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (p *Server) writeHBAFile(hbaPath, updated string) error {
+	tmpPath := hbaPath + ".tmp"
+	_ = os.Remove(tmpPath)
+	if err := fsutil.WriteFresh(tmpPath, []byte(updated), 0o600); err != nil {
+		return err
+	}
+	if err := p.chown(tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, hbaPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// EnsureTunnelHBA idempotently installs the tunnel group pg_hba.conf rules at the top
+// of the file so local trust and remote hosts are rejected for JIT tunnel users.
+func (p *Server) EnsureTunnelHBA(s domain.Server) (bool, error) {
+	hbaPath := filepath.Join(s.DataDir, "pg_hba.conf")
+	unlock := lockHBAPath(hbaPath)
+	defer unlock()
+
+	raw, err := readNoFollow(hbaPath)
+	if err != nil {
+		return false, err
+	}
+	stripped, err := stripTunnelHBABlock(string(raw))
+	if err != nil {
+		return false, err
+	}
+	block := p.tunnelHBABlock()
+	rest := strings.TrimLeft(stripped, "\n")
+	updated := block + rest
+	if updated == string(raw) {
+		return false, nil
+	}
+	if err := p.writeHBAFile(hbaPath, updated); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (p *Server) ensureTunnelHBAIfPresent(s domain.Server) error {
+	_, err := p.EnsureTunnelHBA(s)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // Initialize creates a cluster with a trusted local superuser.
 func (p *Server) Initialize(ctx context.Context, s domain.Server) error {
 	if err := p.writeConfig(s); err != nil {
@@ -186,12 +303,22 @@ func (p *Server) Initialize(ctx context.Context, s domain.Server) error {
 	if _, err := p.Run.Run(ctx, "runuser", append([]string{"-u", p.User, "--", name}, args...)...); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(s.DataDir, "pg_hba.conf"), os.O_APPEND|os.O_WRONLY, 0)
+	hbaPath := filepath.Join(s.DataDir, "pg_hba.conf")
+	raw, err := readNoFollow(hbaPath)
+	if err != nil {
+		return err
+	}
+	stripped, err := stripTunnelHBABlock(string(raw))
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(hbaPath, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if _, err = f.WriteString(hbaRemote); err != nil {
+	updated := p.tunnelHBABlock() + strings.TrimLeft(stripped, "\n") + hbaRemote
+	if _, err = f.WriteString(updated); err != nil {
 		return err
 	}
 	return p.syncConf(s)
@@ -203,6 +330,9 @@ func (p *Server) PrepareClone(_ context.Context, s domain.Server) error {
 		if err := os.Remove(filepath.Join(s.DataDir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if err := p.ensureTunnelHBAIfPresent(s); err != nil {
+		return err
 	}
 	if err := p.syncConf(s); err != nil {
 		return err
@@ -225,6 +355,9 @@ func (p *Server) Start(ctx context.Context, s domain.Server) error {
 		if err := p.CheckOwner(s.DataDir); err != nil {
 			return err
 		}
+	}
+	if err := p.ensureTunnelHBAIfPresent(s); err != nil {
+		return err
 	}
 	if err := p.syncConf(s); err != nil {
 		return err
@@ -503,6 +636,108 @@ END`, uLit, uIdent, pwLit, oLit, oIdent)
 	return p.ownObjects(ctx, s)
 }
 
+// CreateTunnelUser ensures pg_hba hardening and creates a short-lived JIT tunnel
+// login with NOCREATEDB, VALID UNTIL, and membership in OwnerRole and TunnelGroupRole.
+func (p *Server) CreateTunnelUser(ctx context.Context, s domain.Server, user, password string, expiresAt time.Time) error {
+	if err := validateUser(user); err != nil {
+		return err
+	}
+	if user == Superuser || user == OwnerRole || user == TunnelGroupRole {
+		return fmt.Errorf("postgres cannot use reserved role %q for tunnel", user)
+	}
+	if strings.ContainsRune(password, 0) {
+		return errors.New("postgres password cannot contain NUL bytes")
+	}
+	if expiresAt.IsZero() {
+		return errors.New("postgres tunnel user expiry is required")
+	}
+	hbaChanged, err := p.EnsureTunnelHBA(s)
+	if err != nil {
+		return err
+	}
+	if hbaChanged {
+		if err := p.maintExec(ctx, s, "SELECT pg_reload_conf();"); err != nil {
+			return err
+		}
+	}
+	uLit, uIdent := quotePGLiteral(user), quotePGIdent(user)
+	pwLit := quotePGLiteral(password)
+	expLit := quotePGLiteral(expiresAt.UTC().Format("2006-01-02 15:04:05+00"))
+	oLit, oIdent := quotePGLiteral(OwnerRole), quotePGIdent(OwnerRole)
+	tLit, tIdent := quotePGLiteral(TunnelGroupRole), quotePGIdent(TunnelGroupRole)
+	body := fmt.Sprintf(`BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[5]s) THEN
+    CREATE ROLE %[6]s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[7]s) THEN
+    CREATE ROLE %[8]s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[1]s) THEN
+    ALTER ROLE %[2]s WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %[3]s VALID UNTIL %[4]s;
+  ELSE
+    CREATE ROLE %[2]s WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %[3]s VALID UNTIL %[4]s;
+  END IF;
+END`, uLit, uIdent, pwLit, expLit, oLit, oIdent, tLit, tIdent)
+	tag := dollarTag(body)
+	if err := p.maintExec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;\nGRANT %[3]s, %[4]s TO %[5]s;",
+		tag, body, oIdent, tIdent, uIdent)); err != nil {
+		return err
+	}
+	return p.ownObjects(ctx, s)
+}
+
+// TerminateUser closes all active sessions owned by user.
+func (p *Server) TerminateUser(ctx context.Context, s domain.Server, user string) error {
+	if err := validateUser(user); err != nil {
+		return err
+	}
+	if user == Superuser || user == OwnerRole || user == TunnelGroupRole {
+		return fmt.Errorf("postgres cannot terminate reserved role %q", user)
+	}
+	return p.maintExec(ctx, s, fmt.Sprintf(
+		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid();",
+		quotePGLiteral(user)))
+}
+
+// DropUsersByPrefix terminates and drops all roles whose name starts with prefix
+// unless present in activeUsers. Uses left(rolname, N) to avoid LIKE wildcard ambiguity.
+func (p *Server) DropUsersByPrefix(ctx context.Context, s domain.Server, prefix string, activeUsers map[string]bool) error {
+	if err := validateUser(prefix); err != nil {
+		return err
+	}
+	q := fmt.Sprintf("SELECT encode(convert_to(rolname, 'UTF8'), 'hex') FROM pg_catalog.pg_roles WHERE left(rolname, %d) = %s",
+		len([]rune(prefix)), quotePGLiteral(prefix))
+	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
+		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q)
+	out, err := p.Run.Run(ctx, name, args...)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		h := strings.TrimSpace(line)
+		if h == "" {
+			continue
+		}
+		raw, err := hex.DecodeString(h)
+		if err != nil {
+			continue
+		}
+		role := string(raw)
+		if role == Superuser || role == OwnerRole || role == TunnelGroupRole || activeUsers[role] {
+			continue
+		}
+		if err := p.TerminateUser(ctx, s, role); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := p.DropUser(ctx, s, role); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // DropUser removes an inherited branch login role from a cloned server after
 // transferring any remaining owned objects to OwnerRole and revoking grants, so
 // the parent's credentials cannot reach a forked child.
@@ -510,11 +745,12 @@ func (p *Server) DropUser(ctx context.Context, s domain.Server, user string) err
 	if err := validateUser(user); err != nil {
 		return err
 	}
-	if user == Superuser || user == OwnerRole {
+	if user == Superuser || user == OwnerRole || user == TunnelGroupRole {
 		return fmt.Errorf("postgres cannot drop reserved role %q", user)
 	}
 	uLit, uIdent := quotePGLiteral(user), quotePGIdent(user)
 	oLit, oIdent := quotePGLiteral(OwnerRole), quotePGIdent(OwnerRole)
+	tLit, tIdent := quotePGLiteral(TunnelGroupRole), quotePGIdent(TunnelGroupRole)
 	dbs, err := p.databases(ctx, s)
 	if err != nil {
 		return err
@@ -540,9 +776,12 @@ END`, uLit, uIdent, oLit, oIdent)
     IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[3]s) THEN
       REVOKE %[4]s FROM %[2]s;
     END IF;
+    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %[5]s) THEN
+      REVOKE %[6]s FROM %[2]s;
+    END IF;
     DROP ROLE %[2]s;
   END IF;
-END`, uLit, uIdent, oLit, oIdent)
+END`, uLit, uIdent, oLit, oIdent, tLit, tIdent)
 	return p.maintExec(ctx, s, fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;", dollarTag(dropBody), dropBody))
 }
 

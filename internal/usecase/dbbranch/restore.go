@@ -208,7 +208,11 @@ func (s *Service) beginRestore(ctx context.Context, n domain.Name, name, note st
 		Op: opRestore, Source: source, NewLine: domain.NextLine(lines), Note: note, Runtime: rt,
 	}
 	br.Status = domain.BranchRestoring
-	return br, in, s.Store.PutBranch(ctx, br)
+	if err := s.Store.PutBranch(ctx, br); err != nil {
+		return br, in, err
+	}
+	s.closeBranchTunnels(br.Name.String(), "branch_restored")
+	return br, in, nil
 }
 
 // runRestore does the work of in and settles the branch: ready when it
@@ -324,6 +328,7 @@ func (s *Service) continueRestore(ctx context.Context, brp *domain.Branch, in re
 		stopIfStarted()
 		return err
 	}
+	s.dropBranchTunnelUsers(ctx, srv, spec)
 	if err := s.clearIntent(ctx, br.Name); err != nil {
 		stopIfStarted()
 		return err
@@ -567,6 +572,7 @@ func (s *Service) retryRecorded(ctx context.Context, br domain.Branch) error {
 		stopIfStarted()
 		return err
 	}
+	s.dropBranchTunnelUsers(ctx, srv, spec)
 	br.Status, br.Error = domain.BranchReady, ""
 	if err := s.saveBranch(ctx, br); err != nil {
 		stopIfStarted()

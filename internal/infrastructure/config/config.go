@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -70,10 +71,37 @@ type Branch struct {
 
 // Console configures the web console.
 type Console struct {
-	Listen    string `toml:"listen"`
-	TLSCert   string `toml:"tls_cert"`
-	TLSKey    string `toml:"tls_key"`
-	PublicURL string `toml:"public_url"`
+	Listen         string   `toml:"listen"`
+	TLSCert        string   `toml:"tls_cert"`
+	TLSKey         string   `toml:"tls_key"`
+	PublicURL      string   `toml:"public_url"`
+	TrustedProxies []string `toml:"trusted_proxies"`
+}
+
+// ParseTrustedProxies parses IP addresses and CIDR prefixes accepted for X-Forwarded-For stripping.
+func ParseTrustedProxies(entries []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return nil, fmt.Errorf("empty entry")
+		}
+		if strings.Contains(s, "/") {
+			pfx, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q: %w", raw, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP %q: %w", raw, err)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }
 
 // Default returns the built-in configuration.
@@ -117,6 +145,9 @@ func Load(path string) (Config, error) {
 	}
 	if (cfg.Console.TLSCert == "") != (cfg.Console.TLSKey == "") {
 		return Config{}, fmt.Errorf("config %s: console.tls_cert and console.tls_key must both be set", path)
+	}
+	if _, err := ParseTrustedProxies(cfg.Console.TrustedProxies); err != nil {
+		return Config{}, fmt.Errorf("config %s: console.trusted_proxies: %w", path, err)
 	}
 	return cfg, nil
 }

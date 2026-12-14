@@ -622,6 +622,10 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodPost, "/v1/tokens", map[string]any{"name": "t1", "scope": "branches"}
 	case "token_delete":
 		return http.MethodDelete, "/v1/tokens/t1", nil
+	case "tunnel_list":
+		return http.MethodGet, "/v1/tunnels", nil
+	case "tunnel_revoke":
+		return http.MethodDelete, "/v1/tunnels/t1", nil
 	case "account_preference_read":
 		return http.MethodGet, "/v1/account/preferences", nil
 	case "account_preference_write":

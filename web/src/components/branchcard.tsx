@@ -54,6 +54,7 @@ export function BranchRow({
   href,
   onOpen,
   sql,
+  tunnel,
   extra,
   onChange,
   onDismiss,
@@ -75,6 +76,8 @@ export function BranchRow({
   onOpen?: () => void;
   // sql is the SQL runner section of the page.
   sql?: ReactNode;
+  // tunnel is the HTTPS tunnel quickstart and active session section.
+  tunnel?: ReactNode;
   // extra is a section of the page under its details (the transactions).
   extra?: ReactNode;
   onChange: () => void;
@@ -436,6 +439,7 @@ export function BranchRow({
                   ]
                 : []),
               ...(extra ? [{ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: extra }] : []),
+              ...(tunnel ? [{ id: "tunnel", label: "Tunnel", body: tunnel }] : []),
             ]}
           />
         </div>

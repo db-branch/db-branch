@@ -107,12 +107,12 @@ func (m *Server) existingSchemas(ctx context.Context, s domain.Server) ([]string
 	return names, nil
 }
 
-// mariaDBGrants is the GRANT statements that give user clientPrivileges on
+// mariaDBGrants is the GRANT statements that give user@host clientPrivileges on
 // each of the databases and on the patterns, as one SQL text.
-func mariaDBGrants(u string, schemas []string) string {
+func mariaDBGrants(u, host string, schemas []string) string {
 	var b strings.Builder
 	grant := func(target string) {
-		fmt.Fprintf(&b, "; GRANT %s ON %s.* TO %s@'%%'", clientPrivileges, quoteSchemaPattern(target), u)
+		fmt.Fprintf(&b, "; GRANT %s ON %s.* TO %s@%s", clientPrivileges, quoteSchemaPattern(target), u, host)
 	}
 	for _, n := range schemas {
 		grant(strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`).Replace(n))

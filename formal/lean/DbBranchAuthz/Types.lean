@@ -120,6 +120,8 @@ inductive Endpoint where
   | tokenRead
   | tokenWrite
   | tokenDelete
+  | tunnelList
+  | tunnelRevoke
   | accountPreferenceRead
   | accountPreferenceWrite
   | accountTokenRead

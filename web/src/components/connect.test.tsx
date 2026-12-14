@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { connectionFrom } from "../lib/connect";
+import { shellQuote } from "../lib/clientfiles";
 import { setLanguage } from "../lib/i18n";
 import { ClientFilePanel } from "./connect";
 
@@ -47,5 +48,22 @@ describe("ClientFilePanel", () => {
     const html = renderToStaticMarkup(<ClientFilePanel branch="alice-feat" conn={mysqlConn} proxy={null} reveal={false} />);
     expect(html).toContain("平文で保存されます");
     expect(html).toContain("DBeaver");
+  });
+
+  it("disables Direct and selects Tunnel (127.0.0.1) when directDbAccess is false", () => {
+    const html = renderToStaticMarkup(
+      <ClientFilePanel branch="pg-feat" conn={pgConn} proxy={null} reveal={false} directDbAccess={false} tunnelEnabled={true} />,
+    );
+    expect(html).toContain("Tunnel (127.0.0.1)");
+    expect(html).toContain("db-branch tunnel pg-feat --local-port 15432");
+    expect(html).toContain("&lt;jit-user&gt;");
+    expect(html).toContain("disabled");
+    expect(html).not.toContain("Include password");
+    expect(shellQuote("a;rm -rf /")).toBe("'a;rm -rf /'");
+    expect(shellQuote("feat'1")).toBe("'feat'\"'\"'1'");
+    const htmlDisabled = renderToStaticMarkup(
+      <ClientFilePanel branch="pg-feat" conn={pgConn} proxy={null} reveal={false} directDbAccess={false} tunnelEnabled={false} />,
+    );
+    expect(htmlDisabled).not.toContain("db-branch tunnel");
   });
 });

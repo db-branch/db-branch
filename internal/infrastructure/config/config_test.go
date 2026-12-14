@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestLoad_設定ファイルがなければ既定値で動く(t *testing.T) 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != config.Default() {
+	if !reflect.DeepEqual(got, config.Default()) {
 		t.Errorf("got %+v, want defaults %+v", got, config.Default())
 	}
 }
@@ -148,6 +149,23 @@ func TestLoad_コンソールTLS証明書と鍵は両方指定時のみ受理す
 		_, err := config.Load(writeFile(t, body))
 		if err == nil || !strings.Contains(err.Error(), "tls_cert") || !strings.Contains(err.Error(), "tls_key") {
 			t.Errorf("body %q: want error mentioning tls_cert and tls_key, got %v", body, err)
+		}
+	}
+}
+
+func TestLoad_信頼プロキシのIPとCIDRを検証する(t *testing.T) {
+	got, err := config.Load(writeFile(t, "[console]\ntrusted_proxies = [\"127.0.0.1\", \"10.0.0.0/8\", \"::1/128\"]\n"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"127.0.0.1", "10.0.0.0/8", "::1/128"}
+	if !reflect.DeepEqual(got.Console.TrustedProxies, want) {
+		t.Fatalf("TrustedProxies = %v, want %v", got.Console.TrustedProxies, want)
+	}
+	for _, bad := range []string{"", "not-an-ip", "10.0.0.1/99"} {
+		_, err := config.Load(writeFile(t, "[console]\ntrusted_proxies = [\""+bad+"\"]\n"))
+		if err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
+			t.Errorf("bad %q: want error mentioning trusted_proxies, got %v", bad, err)
 		}
 	}
 }

@@ -257,8 +257,18 @@ func initAgentServer(cfg config.Config, a *App, opts AgentOptions) (*operation.B
 		Version:    opts.Version,
 		Console:    web.Handler(),
 		LocalAddrs: httpapi.LocalInterfaceAddrs(),
-		Tunnels:    tunnel.NewManager(tunnel.Config{Enabled: true, LocalHost: cfg.Bind}),
+		Bind:       cfg.Bind,
 	}
+	if proxies, err := config.ParseTrustedProxies(cfg.Console.TrustedProxies); err == nil {
+		srv.TrustedProxies = proxies
+	}
+	srv.Tunnels = tunnel.NewManager(tunnel.Config{
+		Enabled:     true,
+		LocalHost:   cfg.Bind,
+		Provisioner: dbTunnelProvisioner{getSvc: a.Branches},
+		OnAudit:     func(ctx context.Context, ev tunnel.AuditEvent) { emitTunnelAudit(ctx, srv, srv.Log, ev) },
+		Log:         srv.Log,
+	})
 	system := nodesys.Default(execx.Runner{}.Run)
 	srv.System = system.Get
 	return bus, node, ops, srv
@@ -424,6 +434,18 @@ func wireBranchAndAuthServices(runCtx context.Context, a *App, cl *clusterRuntim
 	svc.OnBranchChanged = func(n domain.Name) {
 		if cl == nil {
 			srv.PublishBranch(runCtx, n)
+		}
+	}
+	svc.OnCloseBranchTunnels = func(branchName, reason string) {
+		if srv.Tunnels != nil {
+			srv.Tunnels.CloseBranchWithReason(branchName, reason)
+		}
+	}
+	if cl != nil {
+		srv.OnRevokeTunnels = func(ctx context.Context, target, reason string) {
+			if err := cl.store.RevokePrincipalTunnels(ctx, target, reason); err != nil && srv.Log != nil {
+				srv.Log.Warn("broadcasting tunnel revocation", "target", target, "reason", reason, "err", err)
+			}
 		}
 	}
 	if cl == nil {
@@ -710,6 +732,8 @@ func recoverAndStartLoops(runCtx context.Context, cfg config.Config, a *App, cl 
 	if err := svc.Recover(runCtx); err != nil {
 		log.Error("recovery finished with errors", "err", err)
 	}
+	sweepBranchTunnels(runCtx, a, srv.Tunnels, srv.Node, log)
+	go tunnelReapLoop(runCtx, srv.Tunnels)
 	go expireLoop(runCtx, log, opts.ExpireEvery, func() {
 		runPeriodicMaintenance(runCtx, cfg, a, cl, srv, svc, ops, tokens, oauthSvc, backups, log)
 	})
@@ -743,6 +767,7 @@ func runPeriodicMaintenance(runCtx context.Context, cfg config.Config, a *App, c
 	}
 	sweepExpiredTokens(runCtx, tokens, func() bool { return cl == nil || cl.store.IsLeader() }, log)
 	sweepExpiredOAuth(runCtx, oauthSvc, func() bool { return cl == nil || cl.store.IsLeader() }, log)
+	sweepBranchTunnels(runCtx, a, srv.Tunnels, srv.Node, log)
 }
 
 func awaitAgentShutdown(ctx context.Context, errs <-chan error, shutdownServers func(), log *slog.Logger) error {

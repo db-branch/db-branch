@@ -10,14 +10,23 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/pkg/ext"
+)
+
+const (
+	// JITUserPrefix identifies short-lived per-tunnel database logins created by the tunnel manager.
+	JITUserPrefix = "_t_"
+	jitCleanupTimeout = 10 * time.Second
 )
 
 var (
@@ -37,6 +46,29 @@ var (
 	ErrDisabled = errors.New("tunnel feature is disabled")
 )
 
+// CredentialProvisioner manages ephemeral per-session database accounts on branch servers.
+type CredentialProvisioner interface {
+	CreateJITUser(ctx context.Context, branch domain.Branch, host, user, password string, expiresAt time.Time) error
+	KillUser(ctx context.Context, branch domain.Branch, user string) error
+	DropJITUser(ctx context.Context, branch domain.Branch, host, user string) error
+	SweepJITUsers(ctx context.Context, branch domain.Branch, prefix string, activeUsers map[string]bool) error
+}
+
+// AuditEvent carries structured lifecycle details for tunnel audit sinks.
+type AuditEvent struct {
+	Action     string
+	Principal  ext.Principal
+	Branch     string
+	Remote     string
+	TunnelID   string
+	JITUser    string
+	Node       string
+	DurationMS int64
+	BytesTX    int64
+	BytesRX    int64
+	Reason     string
+}
+
 // Config controls tunnel limits and timeouts. Zero values fall back to safe defaults.
 type Config struct {
 	Enabled          bool
@@ -48,6 +80,9 @@ type Config struct {
 	MaxPerUser       int
 	MaxStreams       int
 	Clock            func() time.Time
+	Provisioner      CredentialProvisioner
+	OnAudit          func(ctx context.Context, ev AuditEvent)
+	Log              *slog.Logger
 }
 
 // DefaultConfig returns the Phase 1 default configuration.
@@ -97,6 +132,8 @@ func normalizeConfig(cfg Config) Config {
 type CreateInput struct {
 	Branch    domain.Branch
 	Principal ext.Principal
+	AuthID    string
+	ClientIP  string
 }
 
 // ConsumeInput authenticates a WebSocket upgrade for an existing tunnel session.
@@ -107,6 +144,28 @@ type ConsumeInput struct {
 	Principal  ext.Principal
 }
 
+// ListFilter narrows Manager.List results when fields are non-empty.
+type ListFilter struct {
+	Branch  string
+	OwnerID string
+}
+
+// Info is a secret-free summary of a pending or active tunnel session.
+type Info struct {
+	ID          string    `json:"id"`
+	Branch      string    `json:"branch"`
+	Node        string    `json:"node"`
+	OwnerID     string    `json:"owner_id"`
+	ClientIP    string    `json:"client_ip,omitempty"`
+	JITUser     string    `json:"jit_user,omitempty"`
+	State       string    `json:"state"`
+	CreatedAt   time.Time `json:"created_at"`
+	ConnectedAt time.Time `json:"connected_at,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	BytesTX     int64     `json:"bytes_tx"`
+	BytesRX     int64     `json:"bytes_rx"`
+}
+
 // Session describes an active or pending tunnel session.
 type Session struct {
 	ID          string
@@ -114,22 +173,23 @@ type Session struct {
 	BranchName  string
 	Node        string
 	OwnerID     string
+	AuthID      string
+	ClientIP    string
 	TargetHost  string
 	TargetPort  int
 	Engine      string
 	Database    string
 	User        string
 	Password    string
+	JIT         bool
 	CreatedAt   time.Time
+	ConnectedAt time.Time
 	ExpiresAt   time.Time
 	IdleTimeout time.Duration
 	MaxStreams  int
 	Context     context.Context
-	cancel      context.CancelFunc
-
-	ticketHash   [32]byte
-	pendingUntil time.Time
-	connected    bool
+	BytesTX     *atomic.Int64
+	BytesRX     *atomic.Int64
 }
 
 // TargetAddr returns the local host:port of the branch DB process.
@@ -137,32 +197,119 @@ func (s Session) TargetAddr() string {
 	return net.JoinHostPort(s.TargetHost, strconv.Itoa(s.TargetPort))
 }
 
+// Info converts Session state into a secret-free Info summary.
+func (s Session) Info(connected bool) Info {
+	state := "pending"
+	if connected {
+		state = "connected"
+	}
+	jitUser := ""
+	if s.JIT {
+		jitUser = s.User
+	}
+	var tx, rx int64
+	if s.BytesTX != nil {
+		tx = s.BytesTX.Load()
+	}
+	if s.BytesRX != nil {
+		rx = s.BytesRX.Load()
+	}
+	return Info{
+		ID:          s.ID,
+		Branch:      s.BranchName,
+		Node:        s.Node,
+		OwnerID:     s.OwnerID,
+		ClientIP:    s.ClientIP,
+		JITUser:     jitUser,
+		State:       state,
+		CreatedAt:   s.CreatedAt,
+		ConnectedAt: s.ConnectedAt,
+		ExpiresAt:   s.ExpiresAt,
+		BytesTX:     tx,
+		BytesRX:     rx,
+	}
+}
+
+type sessionEntry struct {
+	sess         Session
+	branch       domain.Branch
+	principal    ext.Principal
+	ticketHash   [32]byte
+	pendingUntil time.Time
+	connected    bool
+	cancel       context.CancelFunc
+
+	mu          sync.Mutex
+	closeReason string
+	cleanupOnce sync.Once
+	prov        CredentialProvisioner
+}
+
+type creatingEntry struct {
+	ownerID    string
+	authID     string
+	branchName string
+	aborted    bool
+}
+
+type cleanupItem struct {
+	entry   *sessionEntry
+	reason  string
+	clock   func() time.Time
+	onAudit func(context.Context, AuditEvent)
+	log     *slog.Logger
+}
+
 // Manager holds in-memory pending and active tunnel sessions on this node.
 type Manager struct {
 	mu       sync.Mutex
 	cfg      Config
-	sessions map[string]*Session
+	sessions map[string]*sessionEntry
+	creating map[string]*creatingEntry
 }
 
 // NewManager creates a Manager with normalized defaults.
 func NewManager(cfg Config) *Manager {
 	return &Manager{
 		cfg:      normalizeConfig(cfg),
-		sessions: map[string]*Session{},
+		sessions: map[string]*sessionEntry{},
+		creating: map[string]*creatingEntry{},
 	}
 }
 
 // SetConfig replaces active limits and timeouts for subsequent tunnels.
+// Disabling tunnels immediately closes and revokes active sessions.
 func (m *Manager) SetConfig(cfg Config) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.cfg.LocalHost != "" && strings.TrimSpace(cfg.LocalHost) == "" {
 		cfg.LocalHost = m.cfg.LocalHost
 	}
-	if m.cfg.Clock != nil && cfg.Clock == nil {
+	if cfg.Clock == nil {
 		cfg.Clock = m.cfg.Clock
 	}
+	if cfg.Provisioner == nil {
+		cfg.Provisioner = m.cfg.Provisioner
+	}
+	if cfg.OnAudit == nil {
+		cfg.OnAudit = m.cfg.OnAudit
+	}
+	if cfg.Log == nil {
+		cfg.Log = m.cfg.Log
+	}
+	wasEnabled := m.cfg.Enabled
 	m.cfg = normalizeConfig(cfg)
+	var items []cleanupItem
+	if wasEnabled && !m.cfg.Enabled {
+		for _, c := range m.creating {
+			c.aborted = true
+		}
+		for id, e := range m.sessions {
+			items = append(items, m.makeCleanupItemLocked(e, "tunnel_disabled"))
+			delete(m.sessions, id)
+		}
+	}
+	m.mu.Unlock()
+	runCleanups(items)
 }
 
 // Config returns a copy of the active tunnel configuration.
@@ -172,12 +319,128 @@ func (m *Manager) Config() Config {
 	return m.cfg
 }
 
-func (m *Manager) reapLocked(now time.Time) {
-	for id, s := range m.sessions {
-		if !s.connected && now.After(s.pendingUntil) {
+func (m *Manager) makeCleanupItemLocked(e *sessionEntry, reason string) cleanupItem {
+	return cleanupItem{
+		entry:   e,
+		reason:  reason,
+		clock:   m.cfg.Clock,
+		onAudit: m.cfg.OnAudit,
+		log:     m.cfg.Log,
+	}
+}
+
+func runCleanups(items []cleanupItem) {
+	if len(items) == 0 {
+		return
+	}
+	for _, it := range items {
+		if it.entry.cancel != nil {
+			it.entry.cancel()
+		}
+	}
+	if len(items) == 1 {
+		cleanupOne(items[0])
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, it := range items {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(item cleanupItem) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			cleanupOne(item)
+		}(it)
+	}
+	wg.Wait()
+}
+
+func cleanupOne(it cleanupItem) {
+	e := it.entry
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.cleanupOnce.Do(func() {
+		e.mu.Lock()
+		if e.closeReason == "" {
+			e.closeReason = it.reason
+		}
+		finalReason := e.closeReason
+		e.mu.Unlock()
+
+		cleanupJITUser(it)
+		emitTunnelCloseAudit(it, finalReason)
+	})
+}
+
+func cleanupJITUser(it cleanupItem) {
+	e := it.entry
+	if !e.sess.JIT || e.prov == nil {
+		return
+	}
+	dropCtx, cancel := context.WithTimeout(context.Background(), jitCleanupTimeout)
+	defer cancel()
+	if err := e.prov.KillUser(dropCtx, e.branch, e.sess.User); err != nil && it.log != nil {
+		it.log.Warn("killing tunnel JIT user", "branch", e.sess.BranchName, "user", e.sess.User, "err", err)
+	}
+	if err := e.prov.DropJITUser(dropCtx, e.branch, e.sess.TargetHost, e.sess.User); err != nil && it.log != nil {
+		it.log.Warn("dropping tunnel JIT user", "branch", e.sess.BranchName, "user", e.sess.User, "err", err)
+	}
+}
+
+func emitTunnelCloseAudit(it cleanupItem, finalReason string) {
+	if it.onAudit == nil {
+		return
+	}
+	e := it.entry
+	var durMS int64
+	if !e.sess.ConnectedAt.IsZero() && it.clock != nil {
+		if d := it.clock().Sub(e.sess.ConnectedAt); d > 0 {
+			durMS = d.Milliseconds()
+		}
+	}
+	jitUser := ""
+	if e.sess.JIT {
+		jitUser = e.sess.User
+	}
+	it.onAudit(context.Background(), AuditEvent{
+		Action:     "tunnel.close",
+		Principal:  e.principal,
+		Branch:     e.sess.BranchName,
+		Remote:     e.sess.ClientIP,
+		TunnelID:   e.sess.ID,
+		JITUser:    jitUser,
+		Node:       e.sess.Node,
+		DurationMS: durMS,
+		BytesTX:    e.sess.BytesTX.Load(),
+		BytesRX:    e.sess.BytesRX.Load(),
+		Reason:     finalReason,
+	})
+}
+
+func (m *Manager) collectExpiredLocked(now time.Time) []cleanupItem {
+	var items []cleanupItem
+	for id, e := range m.sessions {
+		if !e.connected && now.After(e.pendingUntil) {
+			items = append(items, m.makeCleanupItemLocked(e, "handshake_timeout"))
+			delete(m.sessions, id)
+			continue
+		}
+		if e.connected && !e.sess.ExpiresAt.IsZero() && now.After(e.sess.ExpiresAt) {
+			items = append(items, m.makeCleanupItemLocked(e, "max_ttl"))
 			delete(m.sessions, id)
 		}
 	}
+	return items
+}
+
+// Reap removes expired pending handshakes and expired active sessions and cleans up their JIT users.
+func (m *Manager) Reap() {
+	m.mu.Lock()
+	items := m.collectExpiredLocked(m.cfg.Clock())
+	m.mu.Unlock()
+	runCleanups(items)
 }
 
 func defaultDBForEngine(engine string) string {
@@ -195,6 +458,18 @@ func randomTunnelID() (string, error) {
 	return "tun_" + hex.EncodeToString(buf), nil
 }
 
+func randomJITCredentials() (user, password string, err error) {
+	uBuf := make([]byte, 6)
+	if _, err := rand.Read(uBuf); err != nil {
+		return "", "", err
+	}
+	pwBuf := make([]byte, 24)
+	if _, err := rand.Read(pwBuf); err != nil {
+		return "", "", err
+	}
+	return JITUserPrefix + hex.EncodeToString(uBuf), base64.RawURLEncoding.EncodeToString(pwBuf), nil
+}
+
 func randomTicket() (raw string, digest [32]byte, err error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -205,7 +480,7 @@ func randomTicket() (raw string, digest [32]byte, err error) {
 	return raw, digest, nil
 }
 
-// Create allocates a single-use tunnel session and ticket for a ready branch.
+// Create allocates a single-use tunnel session, ticket, and (when configured) ephemeral JIT DB credentials.
 func (m *Manager) Create(ctx context.Context, in CreateInput) (Session, error) {
 	if err := ctx.Err(); err != nil {
 		return Session{}, err
@@ -215,145 +490,376 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (Session, error) {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.cfg.Clock()
-	m.reapLocked(now)
+	expired := m.collectExpiredLocked(now)
+	cfg := m.cfg
+	if !cfg.Enabled {
+		m.mu.Unlock()
+		runCleanups(expired)
+		return Session{}, ErrDisabled
+	}
+	if err := m.checkLimitsLocked(in.Principal.ID, cfg); err != nil {
+		m.mu.Unlock()
+		runCleanups(expired)
+		return Session{}, err
+	}
+	id, ticket, digest, dbUser, dbPass, jit, err := allocateSessionSecrets(in.Branch, cfg.Provisioner != nil)
+	if err != nil {
+		m.mu.Unlock()
+		runCleanups(expired)
+		return Session{}, err
+	}
+	expiresAt := now.Add(cfg.MaxTTL)
+	reservation := &creatingEntry{ownerID: in.Principal.ID, authID: in.AuthID, branchName: in.Branch.Name.String()}
+	if jit {
+		m.creating[dbUser] = reservation
+	}
+	m.mu.Unlock()
+	runCleanups(expired)
 
-	if len(m.sessions) >= m.cfg.MaxPerNode {
-		return Session{}, fmt.Errorf("%w: max tunnels per node (%d) reached", ErrLimitExceeded, m.cfg.MaxPerNode)
+	if jit {
+		if err := m.provisionJIT(ctx, cfg.Provisioner, in.Branch, cfg.LocalHost, dbUser, dbPass, expiresAt); err != nil {
+			m.mu.Lock()
+			delete(m.creating, dbUser)
+			m.mu.Unlock()
+			return Session{}, err
+		}
+	}
+
+	return m.finishCreate(ctx, in, cfg, reservation, id, ticket, digest, dbUser, dbPass, jit, now, expiresAt)
+}
+
+func (m *Manager) checkLimitsLocked(ownerID string, cfg Config) error {
+	total := len(m.sessions) + len(m.creating)
+	if total >= cfg.MaxPerNode {
+		return fmt.Errorf("%w: max tunnels per node (%d) reached", ErrLimitExceeded, cfg.MaxPerNode)
 	}
 	userCount := 0
-	for _, s := range m.sessions {
-		if s.OwnerID == in.Principal.ID {
+	for _, e := range m.sessions {
+		if e.sess.OwnerID == ownerID {
 			userCount++
 		}
 	}
-	if userCount >= m.cfg.MaxPerUser {
-		return Session{}, fmt.Errorf("%w: max tunnels per user (%d) reached", ErrLimitExceeded, m.cfg.MaxPerUser)
+	for _, c := range m.creating {
+		if c.ownerID == ownerID {
+			userCount++
+		}
 	}
+	if userCount >= cfg.MaxPerUser {
+		return fmt.Errorf("%w: max tunnels per user (%d) reached", ErrLimitExceeded, cfg.MaxPerUser)
+	}
+	return nil
+}
 
-	id, err := randomTunnelID()
-	if err != nil {
-		return Session{}, err
+func allocateSessionSecrets(b domain.Branch, withJIT bool) (id, ticket string, digest [32]byte, user, pass string, jit bool, err error) {
+	if id, err = randomTunnelID(); err != nil {
+		return
 	}
-	ticket, digest, err := randomTicket()
-	if err != nil {
-		return Session{}, err
+	if ticket, digest, err = randomTicket(); err != nil {
+		return
 	}
+	if !withJIT {
+		return id, ticket, digest, b.User, b.Password, false, nil
+	}
+	if user, pass, err = randomJITCredentials(); err != nil {
+		return
+	}
+	return id, ticket, digest, user, pass, true, nil
+}
 
-	sess := &Session{
-		ID:          id,
-		BranchName:  in.Branch.Name.String(),
-		Node:        in.Branch.Node,
-		OwnerID:     in.Principal.ID,
-		TargetHost:  m.cfg.LocalHost,
-		TargetPort:  in.Branch.Port,
-		Engine:      string(in.Branch.Runtime.Engine),
-		Database:    defaultDBForEngine(string(in.Branch.Runtime.Engine)),
-		User:        in.Branch.User,
-		Password:    in.Branch.Password,
-		CreatedAt:   now,
-		ExpiresAt:   now.Add(m.cfg.MaxTTL),
-		IdleTimeout: m.cfg.IdleTimeout,
-		MaxStreams:  m.cfg.MaxStreams,
-		ticketHash:  digest,
-		pendingUntil: now.Add(m.cfg.HandshakeTimeout),
+func (m *Manager) provisionJIT(ctx context.Context, prov CredentialProvisioner, b domain.Branch, host, user, pass string, expiresAt time.Time) error {
+	if err := prov.CreateJITUser(ctx, b, host, user, pass, expiresAt); err != nil {
+		dropCtx, cancel := context.WithTimeout(context.Background(), jitCleanupTimeout)
+		if derr := prov.DropJITUser(dropCtx, b, host, user); derr != nil && m.cfg.Log != nil {
+			m.cfg.Log.Warn("rolling back tunnel JIT user", "branch", b.Name, "user", user, "err", derr)
+		}
+		cancel()
+		return err
 	}
-	m.sessions[id] = sess
-	out := *sess
+	return nil
+}
+
+func (m *Manager) finishCreate(
+	ctx context.Context,
+	in CreateInput, cfg Config, res *creatingEntry,
+	id, ticket string, digest [32]byte, dbUser, dbPass string, jit bool, now, expiresAt time.Time,
+) (Session, error) {
+	m.mu.Lock()
+	if jit {
+		delete(m.creating, dbUser)
+	}
+	aborted := res.aborted || !m.cfg.Enabled || ctx.Err() != nil
+	if aborted {
+		log := m.cfg.Log
+		m.mu.Unlock()
+		if jit && cfg.Provisioner != nil {
+			dropCtx, cancel := context.WithTimeout(context.Background(), jitCleanupTimeout)
+			if derr := cfg.Provisioner.DropJITUser(dropCtx, in.Branch, cfg.LocalHost, dbUser); derr != nil && log != nil {
+				log.Warn("dropping aborted tunnel JIT user", "branch", in.Branch.Name, "user", dbUser, "err", derr)
+			}
+			cancel()
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Session{}, ctxErr
+		}
+		return Session{}, ErrSessionNotFound
+	}
+	entry := &sessionEntry{
+		sess: Session{
+			ID:          id,
+			BranchName:  in.Branch.Name.String(),
+			Node:        in.Branch.Node,
+			OwnerID:     in.Principal.ID,
+			AuthID:      in.AuthID,
+			ClientIP:    in.ClientIP,
+			TargetHost:  cfg.LocalHost,
+			TargetPort:  in.Branch.Port,
+			Engine:      string(in.Branch.Runtime.Engine),
+			Database:    defaultDBForEngine(string(in.Branch.Runtime.Engine)),
+			User:        dbUser,
+			Password:    dbPass,
+			JIT:         jit,
+			CreatedAt:   now,
+			ExpiresAt:   expiresAt,
+			IdleTimeout: cfg.IdleTimeout,
+			MaxStreams:  cfg.MaxStreams,
+			BytesTX:     &atomic.Int64{},
+			BytesRX:     &atomic.Int64{},
+		},
+		branch:       in.Branch,
+		principal:    in.Principal,
+		ticketHash:   digest,
+		pendingUntil: now.Add(cfg.HandshakeTimeout),
+		prov:         cfg.Provisioner,
+	}
+	m.sessions[id] = entry
+	out := entry.sess
 	out.Ticket = ticket
+	m.mu.Unlock()
 	return out, nil
 }
 
 // Consume validates a pending session and ticket once, returning a live session context and cleanup release func.
 func (m *Manager) Consume(in ConsumeInput) (Session, func(), error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	now := m.cfg.Clock()
-	sess, ok := m.sessions[in.ID]
+	entry, ok := m.sessions[in.ID]
 	if !ok {
-		m.reapLocked(now)
+		expired := m.collectExpiredLocked(now)
+		m.mu.Unlock()
+		runCleanups(expired)
 		return Session{}, nil, ErrSessionNotFound
 	}
-	if !sess.connected && now.After(sess.pendingUntil) {
-		delete(m.sessions, in.ID)
-		m.reapLocked(now)
+	if !entry.connected && now.After(entry.pendingUntil) {
+		expired := m.collectExpiredLocked(now)
+		m.mu.Unlock()
+		runCleanups(expired)
 		return Session{}, nil, ErrHandshakeExpired
 	}
-	m.reapLocked(now)
+	expired := m.collectExpiredLocked(now)
 
-	if sess.BranchName != in.BranchName || sess.OwnerID != in.Principal.ID {
+	if entry.sess.BranchName != in.BranchName || entry.sess.OwnerID != in.Principal.ID {
+		m.mu.Unlock()
+		runCleanups(expired)
 		return Session{}, nil, fmt.Errorf("%w: tunnel belongs to another branch or user", ext.ErrForbidden)
 	}
-	if sess.connected {
+	if entry.connected {
+		m.mu.Unlock()
+		runCleanups(expired)
 		return Session{}, nil, ErrTicketUsed
 	}
 	gotDigest := sha256.Sum256([]byte(in.Ticket))
-	if subtle.ConstantTimeCompare(gotDigest[:], sess.ticketHash[:]) != 1 {
+	if subtle.ConstantTimeCompare(gotDigest[:], entry.ticketHash[:]) != 1 {
+		m.mu.Unlock()
+		runCleanups(expired)
 		return Session{}, nil, ErrInvalidTicket
 	}
 
-	sess.connected = true
-	sess.ticketHash = [32]byte{}
-	sessCtx, cancel := context.WithDeadline(context.Background(), sess.ExpiresAt)
-	sess.Context = sessCtx
-	sess.cancel = cancel
+	entry.connected = true
+	entry.sess.ConnectedAt = now
+	entry.ticketHash = [32]byte{}
+	sessCtx, cancel := context.WithDeadline(context.Background(), entry.sess.ExpiresAt)
+	entry.sess.Context = sessCtx
+	entry.cancel = cancel
+	out := entry.sess
+	m.mu.Unlock()
+	runCleanups(expired)
 
-	out := *sess
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			cancel()
-			m.mu.Lock()
-			delete(m.sessions, in.ID)
-			m.mu.Unlock()
-		})
-	}
+	release := func() { m.Release(in.ID, "client_close") }
 	return out, release, nil
 }
 
-// CloseBranch cancels and removes all pending and active tunnels for branchName.
-func (m *Manager) CloseBranch(branchName string) {
+// Release closes session id (if still active) with reason and cleans up its JIT credentials.
+func (m *Manager) Release(id, reason string) {
+	if reason == "" {
+		reason = "client_close"
+	}
 	m.mu.Lock()
-	var cancels []context.CancelFunc
-	for id, s := range m.sessions {
-		if s.BranchName == branchName {
-			if s.cancel != nil {
-				cancels = append(cancels, s.cancel)
-			}
+	entry, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	it := m.makeCleanupItemLocked(entry, reason)
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	cleanupOne(it)
+}
+
+// Revoke forcibly closes session id with reason, kills open DB connections, and drops its JIT login.
+func (m *Manager) Revoke(id, reason string) (Info, error) {
+	if reason == "" {
+		reason = "revoked"
+	}
+	m.mu.Lock()
+	entry, ok := m.sessions[id]
+	if !ok {
+		m.mu.Unlock()
+		return Info{}, ErrSessionNotFound
+	}
+	info := entry.sess.Info(entry.connected)
+	it := m.makeCleanupItemLocked(entry, reason)
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	cleanupOne(it)
+	return info, nil
+}
+
+// Get returns secret-free metadata for a single tunnel session if active or pending.
+func (m *Manager) Get(id string) (Info, bool) {
+	m.Reap()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.sessions[id]
+	if !ok {
+		return Info{}, false
+	}
+	return e.sess.Info(e.connected), true
+}
+
+// List returns secret-free metadata for all matching pending and active tunnel sessions.
+func (m *Manager) List(filter ListFilter) []Info {
+	m.Reap()
+	m.mu.Lock()
+	out := make([]Info, 0, len(m.sessions))
+	for _, e := range m.sessions {
+		if filter.Branch != "" && e.sess.BranchName != filter.Branch {
+			continue
+		}
+		if filter.OwnerID != "" && e.sess.OwnerID != filter.OwnerID {
+			continue
+		}
+		out = append(out, e.sess.Info(e.connected))
+	}
+	m.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (m *Manager) closeMatching(matchSession func(*sessionEntry) bool, matchCreating func(*creatingEntry) bool, reason string) int {
+	m.mu.Lock()
+	var items []cleanupItem
+	for _, c := range m.creating {
+		if matchCreating(c) {
+			c.aborted = true
+		}
+	}
+	for id, e := range m.sessions {
+		if matchSession(e) {
+			items = append(items, m.makeCleanupItemLocked(e, reason))
 			delete(m.sessions, id)
 		}
 	}
 	m.mu.Unlock()
-	for _, c := range cancels {
-		c()
+	runCleanups(items)
+	return len(items)
+}
+
+// CloseBranch cancels and removes all pending and active tunnels for branchName.
+func (m *Manager) CloseBranch(branchName string) {
+	m.CloseBranchWithReason(branchName, "branch_closed")
+}
+
+// CloseBranchWithReason terminates all tunnels for branchName with an explicit audit reason.
+func (m *Manager) CloseBranchWithReason(branchName, reason string) int {
+	return m.closeMatching(
+		func(e *sessionEntry) bool { return e.sess.BranchName == branchName },
+		func(c *creatingEntry) bool { return c.branchName == branchName },
+		reason,
+	)
+}
+
+// CloseOwner terminates all pending and active tunnels belonging to ownerID.
+func (m *Manager) CloseOwner(ownerID, reason string) int {
+	return m.closeMatching(
+		func(e *sessionEntry) bool { return e.sess.OwnerID == ownerID },
+		func(c *creatingEntry) bool { return c.ownerID == ownerID },
+		reason,
+	)
+}
+
+// CloseByAuthID terminates all pending and active tunnels tied to authID (session, token, or grant).
+func (m *Manager) CloseByAuthID(authID, reason string) int {
+	if authID == "" {
+		return 0
 	}
+	return m.closeMatching(
+		func(e *sessionEntry) bool { return e.sess.AuthID == authID },
+		func(c *creatingEntry) bool { return c.authID == authID },
+		reason,
+	)
 }
 
 // CloseAll terminates all pending and active tunnel sessions on shutdown.
 func (m *Manager) CloseAll() {
-	m.mu.Lock()
-	var cancels []context.CancelFunc
-	for id, s := range m.sessions {
-		if s.cancel != nil {
-			cancels = append(cancels, s.cancel)
-		}
-		delete(m.sessions, id)
-	}
-	m.mu.Unlock()
-	for _, c := range cancels {
-		c()
-	}
+	m.closeMatching(
+		func(*sessionEntry) bool { return true },
+		func(*creatingEntry) bool { return true },
+		"shutdown",
+	)
 }
 
-// Stats returns active and pending tunnel session counts after reaping expired handshakes.
-func (m *Manager) Stats() (active, pending int) {
+// ActiveJITUsers returns the set of JIT DB usernames currently active, pending, or being provisioned for branchName.
+func (m *Manager) ActiveJITUsers(branchName string) map[string]bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.reapLocked(m.cfg.Clock())
-	for _, s := range m.sessions {
-		if s.connected {
+	active := map[string]bool{}
+	for user, c := range m.creating {
+		if c.branchName == branchName {
+			active[user] = true
+		}
+	}
+	for _, e := range m.sessions {
+		if e.sess.JIT && e.sess.BranchName == branchName {
+			active[e.sess.User] = true
+		}
+	}
+	return active
+}
+
+// SweepBranch removes leftover JIT DB accounts on branch except those active, pending, or in-flight.
+func (m *Manager) SweepBranch(ctx context.Context, branch domain.Branch) error {
+	m.mu.Lock()
+	prov := m.cfg.Provisioner
+	m.mu.Unlock()
+	if prov == nil {
+		return nil
+	}
+	return prov.SweepJITUsers(ctx, branch, JITUserPrefix, m.ActiveJITUsers(branch.Name.String()))
+}
+
+// Stats returns active and pending tunnel session counts after reaping expired handshakes and TTLs.
+func (m *Manager) Stats() (active, pending int) {
+	m.Reap()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.sessions {
+		if e.connected {
 			active++
 		} else {
 			pending++

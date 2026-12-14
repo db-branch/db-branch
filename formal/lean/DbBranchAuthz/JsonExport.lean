@@ -116,6 +116,8 @@ def Endpoint.toString : Endpoint → String
   | .tokenRead              => "token_read"
   | .tokenWrite             => "token_write"
   | .tokenDelete            => "token_delete"
+  | .tunnelList             => "tunnel_list"
+  | .tunnelRevoke           => "tunnel_revoke"
   | .accountPreferenceRead  => "account_preference_read"
   | .accountPreferenceWrite => "account_preference_write"
   | .accountTokenRead           => "account_token_read"
@@ -200,6 +202,7 @@ def allEndpoints : List Endpoint :=
   , .baseSnapshotPatch, .baseSnapshotDelete
   , .routeUserRead, .routeUserWrite, .routeUserDelete
   , .tokenRead, .tokenWrite, .tokenDelete
+  , .tunnelList, .tunnelRevoke
   , .accountPreferenceRead, .accountPreferenceWrite
   , .accountTokenRead, .accountTokenCreate, .accountTokenDelete
   , .oauthProtectedResource, .oauthProtectedResourceMcp, .oauthAuthServer

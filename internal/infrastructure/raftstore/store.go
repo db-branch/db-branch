@@ -1182,3 +1182,8 @@ func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
 	}
 	return s.Apply(ctx, DeleteOAuthGrant(id))
 }
+
+// RevokePrincipalTunnels replicates an immediate tunnel revocation for ownerID to all nodes.
+func (s *Store) RevokePrincipalTunnels(ctx context.Context, ownerID, reason string) error {
+	return s.Apply(ctx, RevokePrincipalTunnels(ownerID, reason))
+}

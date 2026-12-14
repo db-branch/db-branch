@@ -118,6 +118,7 @@ func TestScoped_branchesトークンはホワイトリストの操作だけを�
 		"branch.checkpoint.read", "branch.checkpoint", "branch.restore",
 		"branch.checkpoint.delete", "branch.checkpoint_delete",
 		"branch.upgrade", "branch.merge", "branch.connect", "branch.tunnel", "branch.query",
+		"tunnel.read", "tunnel.revoke",
 		"base.read", "base.public", "runtime.read", "operation.read",
 		"event.read", "capability.read", "metrics.read",
 		"account.preference.read", "account.token.read", "mcp.use",

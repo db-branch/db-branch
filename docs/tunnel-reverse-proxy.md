@@ -85,6 +85,20 @@ backend db_branch
     server node1 127.0.0.1:7080 ssl verify required ca-file /var/lib/db-branch/tls/cert.pem alpn http/1.1
 ```
 
+## `trusted_proxies` とクライアント IP 監査
+
+リバースプロキシ（Nginx・Caddy・HAProxy 等）を経由すると、TCP の送信元 IP がプロキシ自身の IP（例: `127.0.0.1`）になります。`/etc/db-branch/config.toml` に信頼済みプロキシ CIDR を設定すると、`X-Forwarded-For` を**右端から左方向**へ信頼済みプロキシを取り除き、最初の非信頼 IP を実クライアント IP として監査ログ（`client_ip`）やレート制限に使用します。未設定または信頼外からの `X-Forwarded-For` は無視されるため、スプーフィングを防止できます。
+
+```toml
+[console]
+trusted_proxies = ["127.0.0.1/32", "::1/128", "10.0.0.0/8"]
+```
+
+## PostgreSQL `SSLRequest` のローカル TLS 終端と `bind = "127.0.0.1"` 閉じ込み
+
+- **PostgreSQL ローカル TLS 終端**: `db-branch tunnel` の `127.0.0.1` ローカルリスナーは、PostgreSQL クライアントの `SSLRequest` に対して手元のエフェメラル ECDSA 証明書で TLS を終端します（`psql sslmode=require` / `sslmode=prefer` がそのまま利用可能）。クライアント PC ↔ agent 間は TLS 1.3、ノード間は `:7070` mTLS で暗号化されており、DB プロセス直結はローカル通信のみとなります。
+- **Zero Trust 閉じ込み（`bind = "127.0.0.1"`）**: 各ノードの `/etc/db-branch/config.toml` で `bind = "127.0.0.1"` を設定すると、DB サーバーが外部インターフェースへ待ち受けなくなり、`GET /v1/capabilities` の `direct_db_access` が `false` になります。Web コンソールは直接接続 DSN（ホスト/ポート/資格情報）の露出を抑え、`db-branch tunnel` 経由の接続のみを案内します。
+
 ## HTTP プロキシ経由でのクライアント接続
 
 クライアント CLI（`db-branch tunnel`）は標準環境変数 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` を参照します（HTTP CONNECT トンネル経由で WebSocket over TLS 1.3 を張ります）。

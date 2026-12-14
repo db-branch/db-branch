@@ -244,6 +244,16 @@ func TestRelease_消した人の席を台帳から外し人数が実際に戻る
 	if u, _ := r.Usage(ctx); u.Used != 1 {
 		t.Errorf("Usage = %+v", u)
 	}
+	// Service tokens, anonymous, and local callers are never counted as seats.
+	for _, nonSeat := range []string{"token:ci-1", "anonymous", "local"} {
+		rFull := newRig(1, "user:a@x.io")
+		if err := rFull.AdmitLogin(ctx, nonSeat); err != nil {
+			t.Errorf("%q admitted unexpectedly failed: %v", nonSeat, err)
+		}
+		if err := rFull.RecordLogin(ctx, nonSeat); err != nil || rFull.store.touches != 0 {
+			t.Errorf("%q recorded seat touches=%d err=%v", nonSeat, rFull.store.touches, err)
+		}
+	}
 	// Without a paid module nothing is kept, so nothing is released; a failing store is reported.
 	r.paid = false
 	if err := r.Release(ctx, "user:b@x.io"); err != nil || len(r.store.seats) != 1 {

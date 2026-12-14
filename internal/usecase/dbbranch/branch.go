@@ -359,7 +359,30 @@ func (s *Service) transitionBranch(ctx context.Context, name domain.Name, check 
 		}
 	}
 	br.Status = to
-	return br, s.Store.PutBranch(ctx, br)
+	if err := s.Store.PutBranch(ctx, br); err != nil {
+		return br, err
+	}
+	switch to {
+	case domain.BranchPausing:
+		s.closeBranchTunnels(br.Name.String(), "branch_paused")
+	case domain.BranchDeleting:
+		s.closeBranchTunnels(br.Name.String(), "branch_deleted")
+	case domain.BranchResetting:
+		s.closeBranchTunnels(br.Name.String(), "branch_reset")
+	}
+	return br, nil
+}
+
+func (s *Service) closeBranchTunnels(branchName, reason string) {
+	if s.OnCloseBranchTunnels != nil {
+		s.OnCloseBranchTunnels(branchName, reason)
+	}
+}
+
+func (s *Service) dropBranchTunnelUsers(ctx context.Context, srv domain.DBServer, spec domain.Server) {
+	if cleaner, ok := srv.(domain.TunnelUserCleaner); ok {
+		_ = cleaner.DropUsersByPrefix(ctx, spec, "_t_", nil)
+	}
 }
 
 // ResetBranch discards every change since the reset point.
@@ -428,6 +451,7 @@ func (s *Service) doReset(ctx context.Context, br domain.Branch, report Reporter
 		_ = srv.Stop(context.WithoutCancel(ctx), spec, domain.StopImmediate)
 		return br, s.fail(ctx, br, err)
 	}
+	s.dropBranchTunnelUsers(ctx, srv, spec)
 	now := s.Clock()
 	br.Status, br.ResetAt, br.Error = domain.BranchReady, &now, ""
 	br.StatsUpdating, br.StatsWarning = false, ""
@@ -699,6 +723,19 @@ func (s *Service) putLoginRight(ctx context.Context, br domain.Branch, srv domai
 // GetBranch returns one branch.
 func (s *Service) GetBranch(ctx context.Context, name domain.Name) (domain.Branch, error) {
 	return s.Store.GetBranch(ctx, name)
+}
+
+// BranchServer resolves the DBServer implementation and Server descriptor for br.
+func (s *Service) BranchServer(ctx context.Context, br domain.Branch) (domain.DBServer, domain.Server, error) {
+	srv, err := s.server(br.Runtime)
+	if err != nil {
+		return nil, domain.Server{}, err
+	}
+	spec, err := s.branchSpec(ctx, br, s.branchDataset(br.Name), false, false)
+	if err != nil {
+		return nil, domain.Server{}, err
+	}
+	return srv, spec, nil
 }
 
 // ListBranches returns all branches.
