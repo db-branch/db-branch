@@ -787,7 +787,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who := ext.Principal{ID: in.Username, Name: in.Username}
-	client := ClientKey(r.RemoteAddr)
+	client := ClientKey(s.ClientIP(r))
 	ctx, note := withFallbackNote(auth.WithClient(r.Context(), client))
 	p, err := s.authenticator().Authenticate(ctx, ext.Credentials{Username: in.Username, Password: in.Password, Client: client})
 	var sess auth.Session
@@ -858,6 +858,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "logout_not_recorded", "the logout could not be recorded for every node; the session is still open, try again")
 			return
 		}
+		if aid := authIDOf(r); aid != "" {
+			s.revokeTunnels(r.Context(), "auth:"+aid, "logout")
+		} else if sess.ID != "" {
+			s.revokeTunnels(r.Context(), "auth:session:"+sess.ID, "logout")
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
@@ -919,6 +924,7 @@ func (s *Server) resetPassword(local bool) http.HandlerFunc {
 		if s.OnPasswordReset != nil {
 			s.OnPasswordReset()
 		}
+		s.revokeTunnels(r.Context(), domain.AdminUserID, "password_reset")
 		writeJSON(w, http.StatusOK, map[string]string{"password": password})
 	}
 }

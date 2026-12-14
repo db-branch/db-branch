@@ -111,7 +111,7 @@ func TestTunnel_ローカル待ち受けとexec環境変数と終了時自動ク
 	if !sess.isClosed() {
 		t.Error("tunnel was not closed when --exec finished")
 	}
-	if gotDial.LocalListen != "127.0.0.1:15432" || gotDial.Ticket != "tik_once" || gotDial.WSPath != "/v1/branches/feat-1/tunnels/tun_123/connect" {
+	if gotDial.LocalListen != "127.0.0.1:15432" || gotDial.Ticket != "tik_once" || gotDial.WSPath != "/v1/branches/feat-1/tunnels/tun_123/connect" || !gotDial.PostgresTLS {
 		t.Errorf("unexpected DialTunnel opts: %+v", gotDial)
 	}
 	if gotExecName == "" || len(gotExecArgs) < 2 {

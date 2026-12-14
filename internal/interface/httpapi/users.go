@@ -183,6 +183,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 			fail(w, rerr)
 			return
 		}
+		s.revokeTunnels(r.Context(), id, "user_disabled")
+	} else if in.Password != nil && *in.Password != "" {
+		s.revokeTunnels(r.Context(), id, "password_changed")
 	}
 	writeJSON(w, http.StatusOK, userView(u))
 }
@@ -208,6 +211,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.revokeTunnels(r.Context(), id, "user_deleted")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -239,5 +243,6 @@ func (s *Server) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.revokeTunnels(r.Context(), id, "password_reset")
 	writeJSON(w, http.StatusOK, map[string]any{"user": userView(u), "password": pw})
 }

@@ -845,6 +845,81 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+  /v1/tunnels:
+    get:
+      tags: [branches]
+      operationId: listTunnels
+      summary: List pending and active HTTPS WebSocket tunnels
+      x-dbb-action: tunnel.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Lists active and pending HTTPS WebSocket tunnel sessions across the cluster (non-admins only see their own tunnels; secrets are never included). Unpaginated scatter-gather (`next_cursor` is currently always `null`).
+
+        **Action:** `tunnel.read`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - name: branch
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        '200':
+          description: Matching tunnel sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/TunnelInfo'}
+                  next_cursor: {type: string, nullable: true}
+                required: [items, next_cursor]
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: 'feature_not_supported: the tunnel module is not installed, enabled, or licensed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/tunnels/{id}:
+    delete:
+      tags: [branches]
+      operationId: revokeTunnel
+      summary: Forcefully disconnect an active or pending tunnel
+      x-dbb-action: tunnel.revoke
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Cancels the WebSocket tunnel, terminates active DB connections for the JIT user, and drops the ephemeral JIT account. Non-admins may only revoke their own tunnels.
+
+        **Action:** `tunnel.revoke`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Tunnel revoked and JIT user dropped.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked: {type: boolean}
+                  tunnel: {$ref: '#/components/schemas/TunnelInfo'}
+                required: [revoked, tunnel]
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'feature_not_supported: the tunnel module is not installed, enabled, or licensed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/branches/{name}/checkpoints:
     get:
       tags: [checkpoints]
@@ -4854,6 +4929,22 @@ components:
         user: {type: string}
         password: {type: string}
         ws_path: {type: string}
+    TunnelInfo:
+      type: object
+      required: [id, branch, node, owner_id, state, created_at, expires_at, bytes_tx, bytes_rx]
+      properties:
+        id: {type: string}
+        branch: {type: string}
+        node: {type: string}
+        owner_id: {type: string}
+        client_ip: {type: string}
+        jit_user: {type: string}
+        state: {type: string, enum: [pending, connected]}
+        created_at: {type: string, format: date-time}
+        connected_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        bytes_tx: {type: integer, format: int64}
+        bytes_rx: {type: integer, format: int64}
     QueryResult:
       type: object
       properties:
@@ -5894,6 +5985,12 @@ components:
         record:
           type: boolean
           description: 'A branch can be created with `record: true` (a recording module is loaded and licensed).'
+        tunnel:
+          type: boolean
+          description: 'HTTPS WebSocket DB tunnels can be opened (the `tunnel` module is installed, enabled, and licensed).'
+        direct_db_access:
+          type: boolean
+          description: 'Whether direct database TCP ports are reachable outside the host (`false` when bound only to loopback).'
         warnings:
           type: array
           items: {type: string}

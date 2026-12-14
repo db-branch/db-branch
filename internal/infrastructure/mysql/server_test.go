@@ -1503,3 +1503,110 @@ func Test管理用SQLは同一セッションでsql_log_binを0にして流し�
 		}
 	}
 }
+
+func TestJIT資格情報の作成削除強制終了と掃除(t *testing.T) {
+	// MySQL 8.4: CreateUserForHost restricts host and applies partial_revokes on that host.
+	f := newFixture(t).with("8.4.13")
+	if err := f.srv.CreateUserForHost(ctx, f.spec, "_t_0123456789ab", "pw_secret", "127.0.0.1"); err != nil {
+		t.Fatalf("CreateUserForHost: %v", err)
+	}
+	joined := strings.Join(f.sys.stdin, "\n")
+	if !strings.Contains(joined, "'_t_0123456789ab'@'127.0.0.1'") || strings.Contains(joined, "'_t_0123456789ab'@'%'") {
+		t.Fatalf("host scoping wrong in stdin:\n%s", joined)
+	}
+	if !strings.Contains(joined, "REVOKE ") || !strings.Contains(joined, "ON mysql.* FROM '_t_0123456789ab'@'127.0.0.1'") {
+		t.Fatalf("missing partial_revokes for restricted host:\n%s", joined)
+	}
+
+	// Empty host must be rejected.
+	if err := f.srv.CreateUserForHost(ctx, f.spec, "_t_0123456789ab", "pw", ""); err == nil {
+		t.Fatal("empty host must fail")
+	}
+
+	// MariaDB: grants target user@host too.
+	fm := newFixture(t).with("mariadb:11.4.2")
+	fm.sys.outputs = map[string]string{"SCHEMATA": "617070\n"}
+	if err := fm.srv.CreateUserForHost(ctx, fm.spec, "_t_0123456789ab", "pw", "127.0.0.1"); err != nil {
+		t.Fatalf("MariaDB CreateUserForHost: %v", err)
+	}
+	if !strings.Contains(strings.Join(fm.sys.stdin, "\n"), "TO '_t_0123456789ab'@'127.0.0.1'") {
+		t.Fatalf("MariaDB grant missing host: %v", fm.sys.stdin)
+	}
+
+	// KillUser queries PROCESSLIST and issues KILL for each numeric ID.
+	fk := newFixture(t).with("8.4.13")
+	fk.sys.outputs = map[string]string{"PROCESSLIST": "42\n99\n"}
+	if err := fk.srv.KillUser(ctx, fk.spec, "_t_0123456789ab"); err != nil {
+		t.Fatalf("KillUser: %v", err)
+	}
+	if !strings.Contains(strings.Join(fk.sys.stdin, "\n"), "KILL 42") || !strings.Contains(strings.Join(fk.sys.stdin, "\n"), "KILL 99") {
+		t.Fatalf("KillUser did not KILL processes: %v", fk.sys.stdin)
+	}
+
+	// DropUserForHost drops user@host without binlog.
+	fd := newFixture(t).with("8.4.13")
+	if err := fd.srv.DropUserForHost(ctx, fd.spec, "_t_0123456789ab", "127.0.0.1"); err != nil {
+		t.Fatalf("DropUserForHost: %v", err)
+	}
+	if !strings.Contains(fd.sys.stdin[0], "DROP USER IF EXISTS '_t_0123456789ab'@'127.0.0.1'") || !strings.Contains(fd.sys.stdin[0], "sql_log_bin = 0") {
+		t.Fatalf("DropUserForHost stdin = %q", fd.sys.stdin[0])
+	}
+
+	// DropUsersByPrefix skips active users and kills+drops stale _t_* accounts using exact LEFT match.
+	fs := newFixture(t).with("8.4.13")
+	fs.sys.outputs = map[string]string{
+		"mysql.user":  "5f745f616374697665\t3132372e302e302e31\n5f745f7374616c65\t3132372e302e302e31\n",
+		"PROCESSLIST": "77\n",
+	}
+	if err := fs.srv.DropUsersByPrefix(ctx, fs.spec, "_t_", map[string]bool{"_t_active": true}); err != nil {
+		t.Fatalf("DropUsersByPrefix: %v", err)
+	}
+	allSweep := strings.Join(fs.sys.stdin, "\n")
+	if !strings.Contains(allSweep, "LEFT(User, 3) = '_t_'") {
+		t.Fatalf("expected LEFT(User, 3) query, got:\n%s", allSweep)
+	}
+	if strings.Contains(allSweep, "_t_active") {
+		t.Fatalf("active user must not be dropped:\n%s", allSweep)
+	}
+	if !strings.Contains(allSweep, "KILL 77") || !strings.Contains(allSweep, "DROP USER IF EXISTS '_t_stale'@'127.0.0.1'") {
+		t.Fatalf("stale user not killed/dropped:\n%s", allSweep)
+	}
+
+	// Validation & error paths for host-scoped JIT helpers.
+	for _, err := range []error{
+		f.srv.CreateUserForHost(ctx, f.spec, "", "pw", "127.0.0.1"),
+		f.srv.CreateUserForHost(ctx, f.spec, "_t_u", "pw", "bad\x00host"),
+		f.srv.DropUserForHost(ctx, f.spec, "", "127.0.0.1"),
+		f.srv.DropUserForHost(ctx, f.spec, "_t_u", ""),
+		f.srv.DropUserForHost(ctx, f.spec, "root", "127.0.0.1"),
+		f.srv.KillUser(ctx, f.spec, ""),
+		f.srv.DropUsersByPrefix(ctx, f.spec, "", nil),
+	} {
+		if err == nil {
+			t.Fatal("expected validation error")
+		}
+	}
+	f56d := newFixture(t).with("5.6.51")
+	if err := f56d.srv.DropUserForHost(ctx, f56d.spec, "_t_u", "127.0.0.1"); err != nil || !strings.Contains(f56d.sys.stdin[0], "DELETE FROM mysql.user") {
+		t.Fatalf("5.6 DropUserForHost: err=%v stdin=%v", err, f56d.sys.stdin)
+	}
+	fKill := newFixture(t).with("8.4.13")
+	fKill.sys.outputs = map[string]string{"PROCESSLIST": "notanint\n88\n"}
+	fKill.sys.failOn = "KILL 88"
+	if err := fKill.srv.KillUser(ctx, fKill.spec, "_t_u"); err == nil {
+		t.Fatal("expected KILL error")
+	}
+	fKillErr := newFixture(t).with("8.4.13")
+	fKillErr.sys.failOn = "PROCESSLIST"
+	if err := fKillErr.srv.KillUser(ctx, fKillErr.spec, "_t_u"); err == nil {
+		t.Fatal("expected query error in KillUser")
+	}
+	fSwp := newFixture(t).with("8.4.13")
+	fSwp.sys.outputs = map[string]string{
+		"mysql.user": "shortrow\nzzzz\t31\n726f6f74\t25\n5f745f64\tbadhex\n5f745f65\t3132372e302e302e31\n",
+	}
+	fSwp.sys.failOn = "DROP USER"
+	if err := fSwp.srv.DropUsersByPrefix(ctx, fSwp.spec, "_t_", nil); err == nil {
+		t.Fatal("expected DropUsersByPrefix DROP USER error")
+	}
+}

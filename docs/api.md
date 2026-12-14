@@ -272,7 +272,7 @@ PUT  /v1/auth/password     {"current_password":"...","new_password":"..."} → 2
 - **スコープと認可（ホワイトリスト）**:
   - `full`: 管理者と同等（ソケット限定操作を除く）
   - `branches`: 明示的なホワイトリストにある操作のみを許可し、それ以外はすべて `403 forbidden` で拒否する
-    - ブランチ操作: `branch.read`, `branch.create`, `branch.extend`, `branch.delete`, `branch.reset`, `branch.pause`, `branch.resume`, `branch.fork`, `branch.recreate`, `branch.checkpoint.read`, `branch.checkpoint`, `branch.restore`, `branch.checkpoint.delete`, `branch.upgrade`, `branch.merge`, `branch.connect`, `branch.tunnel`, `branch.query`（互換のため旧名別名 `branch.update`, `branch.checkpoint_delete` も同様に許可）
+    - ブランチ・トンネル操作: `branch.read`, `branch.create`, `branch.extend`, `branch.delete`, `branch.reset`, `branch.pause`, `branch.resume`, `branch.fork`, `branch.recreate`, `branch.checkpoint.read`, `branch.checkpoint`, `branch.restore`, `branch.checkpoint.delete`, `branch.upgrade`, `branch.merge`, `branch.connect`, `branch.tunnel`, `branch.query`, `tunnel.read`, `tunnel.revoke`（互換のため旧名別名 `branch.update`, `branch.checkpoint_delete` も同様に許可）
     - 参照系・MCP: `base.read`, `base.public`, `runtime.read`, `operation.read`, `event.read`, `capability.read`, `metrics.read`, `account.preference.read`, `account.token.read`, `mcp.use`
     - 拒否対象の例: 拡張モジュール API（`ext.<module>.read` / `ext.<module>.write`）、ライセンス（`license.*`）、クラスタ構成・ノード情報（`cluster.*`）、モジュール管理（`module.*`）、更新管理（`update.*`）、設定・トークン・ルートユーザー・バックアップ・ベース変更・リフレッシュ設定（`setting.*`, `token.*`, `route-user.*`, `backup.*`, `base.refresh*` 等）
 - **失効と期限切れ GC**:
@@ -304,8 +304,10 @@ PUT  /v1/auth/password     {"current_password":"...","new_password":"..."} → 2
 | `POST` | `/v1/branches/{name}/recreate` | 202 オペレーション | `branch.recreate` |
 | `GET` | `/v1/branches/{name}/dsn` | 200 接続文字列（パスワード入り） | `branch.connect` |
 | `POST` | `/v1/branches/{name}/query` | 200 クエリ結果 | `branch.query` |
-| `POST` | `/v1/branches/{name}/tunnels` | 201 トンネルセッション＋使い捨てチケット作成（要 `tunnel` モジュール） | `branch.tunnel` |
+| `POST` | `/v1/branches/{name}/tunnels` | 201 トンネルセッション＋使い捨てチケット＋JIT DB 資格情報作成（要 `tunnel` モジュール・席数枠検査） | `branch.tunnel` |
 | `GET` | `/v1/branches/{name}/tunnels/{id}/connect` | 101 WebSocket+yamux ストリーム接続（Cookie 不可・Origin 拒否・HTTP/1.1 必須） | `branch.tunnel` |
+| `GET` | `/v1/tunnels` | 200 アクティブトンネル一覧（非管理者は自分のみ、チケット・パスワードは非返却） | `tunnel.read` |
+| `DELETE` | `/v1/tunnels/{id}` | 200 トンネル即時失効＋DB 接続強制切断＋JIT ユーザー削除（所有者または管理者） | `tunnel.revoke` |
 | `GET` | `/v1/branches/{name}/checkpoints` | 200 一覧（全ての線のチェックポイント。古い順） | `branch.checkpoint.read` |
 | `POST` | `/v1/branches/{name}/checkpoints` | 201 チェックポイント（スナップショットは一瞬なので同期） | `branch.checkpoint` |
 | `POST` | `/v1/branches/{name}/checkpoints/{checkpoint}/restore` | 202 オペレーション | `branch.restore` |

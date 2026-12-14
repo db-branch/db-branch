@@ -808,3 +808,238 @@ func TestStart_ctxキャンセル時に即座に待機中断し起動途中ユ�
 		t.Error("StartUpgraded unit left active after cancel")
 	}
 }
+
+func TestEnsureTunnelHBA_ローカルtrust迂回とリモート接続をブロックし冪等に更新する(t *testing.T) {
+	f := newFixture(t)
+	hbaPath := filepath.Join(f.spec.DataDir, "pg_hba.conf")
+	orig := "local all all trust\nhost all all 0.0.0.0/0 scram-sha-256\n"
+	if err := os.WriteFile(hbaPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := f.srv.EnsureTunnelHBA(f.spec)
+	if err != nil || !changed {
+		t.Fatalf("first EnsureTunnelHBA = (%v, %v), want (true, nil)", changed, err)
+	}
+	b, _ := os.ReadFile(hbaPath)
+	got := string(b)
+	idxBlock := strings.Index(got, "local all +db_branch_tunnel_users reject")
+	idxOrig := strings.Index(got, "local all all trust")
+	if idxBlock < 0 || idxOrig < 0 || idxBlock > idxOrig {
+		t.Fatalf("tunnel reject rule must precede local trust:\n%s", got)
+	}
+	for _, want := range []string{
+		"host all +db_branch_tunnel_users 127.0.0.1/32 scram-sha-256",
+		"host all +db_branch_tunnel_users ::1/128 scram-sha-256",
+		"host all +db_branch_tunnel_users 0.0.0.0/0 reject",
+		"host all +db_branch_tunnel_users ::/0 reject",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in pg_hba.conf:\n%s", want, got)
+		}
+	}
+
+	// Second call is a no-op.
+	changed, err = f.srv.EnsureTunnelHBA(f.spec)
+	if err != nil || changed {
+		t.Fatalf("second EnsureTunnelHBA = (%v, %v), want (false, nil)", changed, err)
+	}
+
+	// Specific non-loopback Bind replaces existing block cleanly.
+	f.srv.Bind = "10.0.1.5"
+	changed, err = f.srv.EnsureTunnelHBA(f.spec)
+	if err != nil || !changed {
+		t.Fatalf("Bind change EnsureTunnelHBA = (%v, %v), want (true, nil)", changed, err)
+	}
+	b, _ = os.ReadFile(hbaPath)
+	got = string(b)
+	if strings.Count(got, "# BEGIN db-branch tunnel") != 1 || !strings.Contains(got, "10.0.1.5/32 scram-sha-256") {
+		t.Fatalf("updated pg_hba.conf malformed:\n%s", got)
+	}
+}
+
+func TestPGJIT資格情報の作成終了削除と掃除(t *testing.T) {
+	f := newFixture(t)
+	hbaPath := filepath.Join(f.spec.DataDir, "pg_hba.conf")
+	if err := os.WriteFile(hbaPath, []byte("local all all trust\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Date(2026, 12, 15, 1, 2, 3, 0, time.UTC)
+	if err := f.srv.CreateTunnelUser(ctx, f.spec, "_t_0123456789ab", "pw_secret", exp); err != nil {
+		t.Fatalf("CreateTunnelUser: %v", err)
+	}
+	joined := strings.Join(f.sys.stdin, "\n")
+	for _, want := range []string{
+		"SELECT pg_reload_conf()",
+		`"db_branch_tunnel_users"`,
+		`"_t_0123456789ab"`,
+		"NOCREATEDB",
+		"VALID UNTIL '2026-12-15 01:02:03+00'",
+		`GRANT "db_branch_owner", "db_branch_tunnel_users" TO "_t_0123456789ab"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in psql stdin:\n%s", want, joined)
+		}
+	}
+
+	// TerminateUser kills active backends for that role.
+	ft := newFixture(t)
+	if err := ft.srv.TerminateUser(ctx, ft.spec, "_t_0123456789ab"); err != nil {
+		t.Fatalf("TerminateUser: %v", err)
+	}
+	if !strings.Contains(strings.Join(ft.sys.stdin, "\n"), "pg_terminate_backend(pid)") ||
+		!strings.Contains(strings.Join(ft.sys.stdin, "\n"), "'_t_0123456789ab'") {
+		t.Fatalf("TerminateUser stdin = %v", ft.sys.stdin)
+	}
+
+	// DropUsersByPrefix skips active users and terminates + drops stale _t_* roles.
+	fs := newFixture(t)
+	fs.sys.outputs = map[string]string{
+		"pg_roles":  "5f745f616374697665\n5f745f7374616c65\n",
+		"datname":   "postgres\n",
+	}
+	if err := fs.srv.DropUsersByPrefix(ctx, fs.spec, "_t_", map[string]bool{"_t_active": true}); err != nil {
+		t.Fatalf("DropUsersByPrefix: %v", err)
+	}
+	if !fs.sys.called("left(rolname, 3) = '_t_'") {
+		t.Fatalf("expected left(rolname, 3) query, calls = %v", fs.sys.calls)
+	}
+	allSweep := strings.Join(fs.sys.stdin, "\n")
+	if strings.Contains(allSweep, "_t_active") {
+		t.Fatalf("active role must not be touched:\n%s", allSweep)
+	}
+	if !strings.Contains(allSweep, "pg_terminate_backend(pid)") || !strings.Contains(allSweep, `DROP ROLE "_t_stale"`) {
+		t.Fatalf("stale role not terminated/dropped:\n%s", allSweep)
+	}
+
+	// Validation, reserved roles, and error paths.
+	if err := f.srv.CreateTunnelUser(ctx, f.spec, "", "pw", exp); err == nil {
+		t.Fatal("empty role should fail")
+	}
+	if err := f.srv.CreateTunnelUser(ctx, f.spec, "db_branch_tunnel_users", "pw", exp); err == nil {
+		t.Fatal("reserved role should fail")
+	}
+	if err := f.srv.CreateTunnelUser(ctx, f.spec, "_t_u", "pw\x00x", exp); err == nil {
+		t.Fatal("NUL password should fail")
+	}
+	if err := f.srv.CreateTunnelUser(ctx, f.spec, "_t_u", "pw", time.Time{}); err == nil {
+		t.Fatal("zero expiry should fail")
+	}
+	fReloadErr := newFixture(t)
+	_ = os.WriteFile(filepath.Join(fReloadErr.spec.DataDir, "pg_hba.conf"), []byte("local all all trust\n"), 0o600)
+	fReloadErr.sys.failOn = "psql"
+	if err := fReloadErr.srv.CreateTunnelUser(ctx, fReloadErr.spec, "_t_u", "pw", exp); err == nil {
+		t.Fatal("pg_reload_conf failure should fail")
+	}
+	fMissingHBA := newFixture(t)
+	if err := fMissingHBA.srv.CreateTunnelUser(ctx, fMissingHBA.spec, "_t_u", "pw", exp); err == nil {
+		t.Fatal("missing pg_hba.conf should fail")
+	}
+	fCreateFail := newFixture(t)
+	_ = os.WriteFile(filepath.Join(fCreateFail.spec.DataDir, "pg_hba.conf"), []byte("local all all trust\n"), 0o600)
+	if _, err := fCreateFail.srv.EnsureTunnelHBA(fCreateFail.spec); err != nil {
+		t.Fatal(err)
+	}
+	fCreateFail.sys.failOn = "psql"
+	if err := fCreateFail.srv.CreateTunnelUser(ctx, fCreateFail.spec, "_t_u", "pw", exp); err == nil {
+		t.Fatal("CREATE ROLE psql failure should fail")
+	}
+	fQueryErr := newFixture(t)
+	fQueryErr.sys.failOn = "pg_roles"
+	if err := fQueryErr.srv.DropUsersByPrefix(ctx, fQueryErr.spec, "_t_", nil); err == nil {
+		t.Fatal("pg_roles query failure should fail")
+	}
+	for _, err := range []error{
+		ft.srv.TerminateUser(ctx, ft.spec, ""),
+		ft.srv.TerminateUser(ctx, ft.spec, "db_branch_tunnel_users"),
+		fs.srv.DropUsersByPrefix(ctx, fs.spec, "", nil),
+	} {
+		if err == nil {
+			t.Fatal("expected PG validation error")
+		}
+	}
+	fsBad := newFixture(t)
+	fsBad.sys.outputs = map[string]string{"pg_roles": "\nnot_hex\n706f737467726573\n5f745f78\n"}
+	fsBad.sys.failOn = "pg_database"
+	if err := fsBad.srv.DropUsersByPrefix(ctx, fsBad.spec, "_t_", nil); err == nil {
+		t.Fatal("expected DROP ROLE error")
+	}
+	hbaNoEnd := filepath.Join(fsBad.spec.DataDir, "pg_hba.conf")
+	_ = os.WriteFile(hbaNoEnd, []byte("# BEGIN db-branch tunnel\nlocal all all trust\n"), 0o600)
+	if changed, err := fsBad.srv.EnsureTunnelHBA(fsBad.spec); err == nil || changed {
+		t.Fatalf("EnsureTunnelHBA without end marker = (%v, %v), want error", changed, err)
+	}
+	// localhost bind uses loopback HBA rules.
+	fLocal := newFixture(t)
+	fLocal.srv.Bind = "localhost"
+	_ = os.WriteFile(filepath.Join(fLocal.spec.DataDir, "pg_hba.conf"), []byte("local all all trust\n"), 0o600)
+	if changed, err := fLocal.srv.EnsureTunnelHBA(fLocal.spec); err != nil || !changed {
+		t.Fatalf("localhost EnsureTunnelHBA = (%v, %v)", changed, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(fLocal.spec.DataDir, "pg_hba.conf")); !strings.Contains(string(b), "127.0.0.1/32 scram-sha-256") {
+		t.Fatalf("localhost pg_hba missing 127.0.0.1 rule:\n%s", b)
+	}
+	// Chown failure during EnsureTunnelHBA cleans up .tmp and keeps original file untouched.
+	fChownErr := newFixture(t)
+	_ = os.WriteFile(filepath.Join(fChownErr.spec.DataDir, "pg_hba.conf"), []byte("local all all trust\n"), 0o600)
+	fChownErr.srv.Chown = func(string) error { return errors.New("chown failed") }
+	if changed, err := fChownErr.srv.EnsureTunnelHBA(fChownErr.spec); err == nil || changed {
+		t.Fatalf("chown failure EnsureTunnelHBA = (%v, %v), want error", changed, err)
+	}
+	if _, err := os.Stat(filepath.Join(fChownErr.spec.DataDir, "pg_hba.conf.tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected pg_hba.conf.tmp removed, stat err = %v", err)
+	}
+	// TerminateUser failure aborts DropUsersByPrefix instead of dropping live role.
+	fTermErr := newFixture(t)
+	fTermErr.sys.outputs = map[string]string{"pg_roles": "5f745f78\n"}
+	fTermErr.sys.failOn = "psql"
+	_ = fTermErr.srv.DropUsersByPrefix(ctx, fTermErr.spec, "_t_", nil)
+	fTermErr2 := newFixture(t)
+	fTermErr2.sys.outputs = map[string]string{"pg_roles": "5f745f78\n"}
+	fTermErr2.sys.onCall = func(call string) {
+		if strings.Contains(call, "-f -") {
+			fTermErr2.sys.failOn = "psql"
+		}
+	}
+	if err := fTermErr2.srv.DropUsersByPrefix(ctx, fTermErr2.spec, "_t_", nil); err == nil {
+		t.Fatal("TerminateUser failure must fail DropUsersByPrefix")
+	}
+	// Symlinked pg_hba.conf must be rejected by O_NOFOLLOW.
+	fSym := newFixture(t)
+	_ = os.WriteFile(filepath.Join(fSym.spec.DataDir, "real_hba"), []byte("local all all trust\n"), 0o600)
+	_ = os.Symlink("real_hba", filepath.Join(fSym.spec.DataDir, "pg_hba.conf"))
+	if _, err := fSym.srv.EnsureTunnelHBA(fSym.spec); err == nil {
+		t.Fatal("symlinked pg_hba.conf must fail O_NOFOLLOW")
+	}
+	// Multiple idle DropUsersByPrefix errors are joined with errors.Join.
+	fJoin := newFixture(t)
+	fJoin.sys.outputs = map[string]string{"pg_roles": "5f745f61\n5f745f62\n"}
+	fJoin.sys.onCall = func(call string) {
+		if strings.Contains(call, "-f -") {
+			fJoin.sys.failOn = "psql"
+		}
+	}
+	if err := fJoin.srv.DropUsersByPrefix(ctx, fJoin.spec, "_t_", nil); err == nil {
+		t.Fatal("expected joined error")
+	}
+	// DropUser failure after TerminateUser succeeds also gets collected.
+	fDropErr := newFixture(t)
+	fDropErr.sys.outputs = map[string]string{"pg_roles": "5f745f61\n"}
+	fDropErr.sys.failOn = "pg_database"
+	if err := fDropErr.srv.DropUsersByPrefix(ctx, fDropErr.spec, "_t_", nil); err == nil {
+		t.Fatal("expected DropUser error")
+	}
+	// PrepareClone and Initialize reject malformed pg_hba.conf without truncating.
+	fCloneMal := newFixture(t)
+	_ = os.WriteFile(filepath.Join(fCloneMal.spec.DataDir, "pg_hba.conf"), []byte("# BEGIN db-branch tunnel\nbroken\n"), 0o600)
+	if err := fCloneMal.srv.PrepareClone(ctx, fCloneMal.spec); err == nil {
+		t.Fatal("PrepareClone with malformed tunnel HBA must fail")
+	}
+	fInitMal := newFixture(t)
+	fInitMal.sys.initdb = func(dataDir string) {
+		_ = os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte("# BEGIN db-branch tunnel\nbroken\n"), 0o600)
+	}
+	if err := fInitMal.srv.Initialize(ctx, fInitMal.spec); err == nil {
+		t.Fatal("Initialize with malformed tunnel HBA must fail")
+	}
+}

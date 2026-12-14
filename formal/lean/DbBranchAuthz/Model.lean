@@ -7,7 +7,7 @@ def Endpoint.isGet : Endpoint → Bool
   | .userList | .userGet
   | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead | .branchTunnelConnect
   | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
-  | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
+  | .routeUserRead | .tokenRead | .tunnelList | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
   | .oauthAuthorize | .oauthConsentRead
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
@@ -89,6 +89,8 @@ def Endpoint.action : Endpoint → String
   | .routeUserDelete => "route-user.delete"
   | .tokenRead => "token.read"
   | .tokenWrite | .tokenDelete => "token.write"
+  | .tunnelList => "tunnel.read"
+  | .tunnelRevoke => "tunnel.revoke"
   | .accountPreferenceRead => "account.preference.read"
   | .accountPreferenceWrite => "account.preference.write"
   | .accountTokenRead | .oauthConsentRead => "account.token.read"
@@ -128,7 +130,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .healthz | .readyz | .tlsPem | .authMethods | .authSession
   | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead | .branchTunnelConnect
   | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
-  | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
+  | .routeUserRead | .tokenRead | .tunnelList | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
   | .oauthAuthorize | .oauthConsentRead
   | .userList | .userGet
@@ -141,7 +143,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .authPassword | .baseReplicas | .baseConfigWrite | .baseRefreshWrite
   | .routeUserWrite | .accountPreferenceWrite | .settingWrite | .licenseWrite => "PUT"
   | .branchDelete | .branchCheckpointDelete | .baseDelete | .baseRefreshDelete
-  | .baseSnapshotDelete | .routeUserDelete | .userDelete | .tokenDelete | .accountTokenDelete
+  | .baseSnapshotDelete | .routeUserDelete | .userDelete | .tokenDelete | .tunnelRevoke | .accountTokenDelete
   | .moduleRemove | .updateCancel | .runtimeRemove | .runtimeExtRemove | .clusterRemove => "DELETE"
   | _ => "POST"
 
@@ -198,6 +200,8 @@ def Endpoint.routePath : Endpoint → String
   | .routeUserWrite | .routeUserDelete => "/v1/route-users/{name}"
   | .tokenRead | .tokenWrite => "/v1/tokens"
   | .tokenDelete => "/v1/tokens/{id}"
+  | .tunnelList => "/v1/tunnels"
+  | .tunnelRevoke => "/v1/tunnels/{id}"
   | .accountPreferenceRead | .accountPreferenceWrite => "/v1/account/preferences"
   | .accountTokenRead | .accountTokenCreate => "/v1/account/tokens"
   | .accountTokenDelete => "/v1/account/tokens/{id}"
@@ -261,6 +265,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .baseSnapshotPatch | .baseSnapshotDelete => "base"
   | .routeUserRead | .routeUserWrite | .routeUserDelete => "route-user"
   | .tokenRead | .tokenWrite | .tokenDelete => "token"
+  | .tunnelList | .tunnelRevoke => "tunnel"
   | .accountPreferenceRead | .accountPreferenceWrite
   | .accountTokenRead | .accountTokenCreate | .accountTokenDelete
   | .oauthConsentRead | .oauthConsentWrite => "account"
@@ -313,6 +318,7 @@ def isDotReadAction (action : String) : Bool :=
   action == "branch.read" || action == "branch.checkpoint.read" ||
   action == "base.read" || action == "base.config.read" || action == "base.refresh.read" ||
   action == "route-user.read" || action == "user.read" || action == "token.read" ||
+  action == "tunnel.read" ||
   action == "account.token.read" || action == "account.preference.read" ||
   action == "setting.read" || action == "license.read" ||
   action == "module.read" || action == "update.read" ||
@@ -335,6 +341,7 @@ def branchesAllowedList : List String :=
     "branch.checkpoint", "branch.restore", "branch.checkpoint.delete",
     "branch.checkpoint_delete", "branch.upgrade", "branch.merge",
     "branch.connect", "branch.tunnel", "branch.query",
+    "tunnel.read", "tunnel.revoke",
     "base.read", "base.public", "runtime.read", "operation.read",
     "event.read", "capability.read", "metrics.read",
     "account.preference.read", "account.token.read", "mcp.use" ]

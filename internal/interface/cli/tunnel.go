@@ -21,6 +21,7 @@ type TunnelDialOptions struct {
 	WSPath      string
 	Ticket      string
 	LocalListen string
+	PostgresTLS bool
 }
 
 // TunnelSession manages one active client-side multiplexed tunnel listener.
@@ -88,6 +89,7 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 		WSPath:      res.WSPath,
 		Ticket:      res.Ticket,
 		LocalListen: fmt.Sprintf("127.0.0.1:%d", localPort),
+		PostgresTLS: res.Engine == "postgres",
 	})
 	if err != nil {
 		return fmt.Errorf("connect tunnel: %w", err)

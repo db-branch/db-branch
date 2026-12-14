@@ -355,6 +355,8 @@ var branchesAllowed = map[string]bool{
 	"branch.merge":             true,
 	"branch.connect":           true,
 	"branch.tunnel":            true,
+	"tunnel.read":              true,
+	"tunnel.revoke":            true,
 	"branch.query":             true,
 	"base.read":                true,
 	"base.public":              true,

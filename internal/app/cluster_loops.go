@@ -19,6 +19,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/membership"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/runtime"
+	"github.com/db-branch/db-branch/internal/usecase/tunnel"
 )
 
 // runtimeLoop installs the runtimes the cluster asks for that this node
@@ -298,8 +299,14 @@ func (c *clusterRuntime) publish(ctx context.Context, srv *httpapi.Server, bus *
 				if c.moduleChanged != nil {
 					c.moduleChanged()
 				}
+				if srv.Tunnels != nil && cmd.Module != nil && cmd.Module.Name == "tunnel" && !cmd.Module.Wanted {
+					go srv.Tunnels.CloseAll()
+				}
 			case "delete_module":
 				bus.PublishTo(operation.Audience{Action: "module.read"}, "module.updated", map[string]string{"name": cmd.Name})
+				if srv.Tunnels != nil && cmd.Name == "tunnel" {
+					go srv.Tunnels.CloseAll()
+				}
 			case "put_settings":
 				bus.PublishTo(operation.Audience{Action: "setting.read"}, "setting.updated", map[string]string{"scope": cmd.Name})
 			case "put_update_check", "start_rollout", "record_rollout":
@@ -308,6 +315,9 @@ func (c *clusterRuntime) publish(ctx context.Context, srv *httpapi.Server, bus *
 				bus.PublishTo(operation.Audience{Owner: cmd.Operation.Owner}, "operation.updated", *cmd.Operation)
 			case "put_branch", "insert_branch":
 				srv.PublishBranch(ctx, cmd.Branch.Name)
+				if srv.Tunnels != nil && cmd.Branch.Status != domain.BranchReady {
+					go srv.Tunnels.CloseBranchWithReason(cmd.Branch.Name.String(), "branch_"+string(cmd.Branch.Status))
+				}
 			case "migrate_branch_owner":
 				if cmd.BranchOwner != nil {
 					if n, err := domain.ParseName(cmd.BranchOwner.Name); err == nil {
@@ -318,6 +328,11 @@ func (c *clusterRuntime) publish(ctx context.Context, srv *httpapi.Server, bus *
 				if n, err := domain.ParseName(cmd.Name); err == nil {
 					srv.PublishBranch(ctx, n)
 				}
+				if srv.Tunnels != nil {
+					go srv.Tunnels.CloseBranchWithReason(cmd.Name, "branch_deleted")
+				}
+			case "revoke_principal_tunnels", "revoke_session", "delete_token", "delete_oauth_grant", "put_user", "delete_user", "set_admin":
+				publishTunnelRevocation(srv.Tunnels, cmd)
 			case "put_base", "insert_base":
 				srv.PublishBase(ctx, cmd.Base.Name)
 				c.replicateNow()
@@ -419,4 +434,34 @@ func branchUsage(ctx context.Context, pool string) map[string]domain.Usage {
 func svcCheckpoints(a *App) bool {
 	svc, err := a.Branches()
 	return err == nil && svc.CheckpointsAvailable()
+}
+
+func publishTunnelRevocation(tm *tunnel.Manager, cmd raftstore.Command) {
+	if tm == nil {
+		return
+	}
+	go func() {
+		switch cmd.Op {
+		case "revoke_principal_tunnels":
+			if authID, ok := strings.CutPrefix(cmd.Name, "auth:"); ok {
+				tm.CloseByAuthID(authID, cmd.Key)
+			} else {
+				tm.CloseOwner(cmd.Name, cmd.Key)
+			}
+		case "revoke_session":
+			tm.CloseByAuthID("session:"+cmd.Name, "logout")
+		case "delete_token":
+			tm.CloseByAuthID("token:"+cmd.Name, "token_revoked")
+		case "delete_oauth_grant":
+			tm.CloseByAuthID("oauth:"+cmd.Name, "token_revoked")
+		case "put_user":
+			if cmd.User != nil && cmd.User.Disabled {
+				tm.CloseOwner(cmd.User.ID, "user_disabled")
+			}
+		case "delete_user":
+			tm.CloseOwner(cmd.Name, "user_deleted")
+		case "set_admin":
+			tm.CloseOwner(domain.AdminUserID, "password_reset")
+		}
+	}()
 }

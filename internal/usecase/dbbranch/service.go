@@ -139,6 +139,9 @@ type Service struct {
 	// OnBranchChanged is called after a background task updates a branch's
 	// metadata (e.g. background statistics completion). Nil: no-op.
 	OnBranchChanged func(domain.Name)
+	// OnCloseBranchTunnels is called before stopping, deleting, resetting, restoring,
+	// merging, or upgrading a branch so active tunnels and JIT logins are closed first.
+	OnCloseBranchTunnels func(branchName, reason string)
 
 	// mounts are the directories OpenLine handed out and not yet closed.
 	mounts lineMounts

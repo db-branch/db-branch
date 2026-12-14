@@ -449,3 +449,56 @@ func TestPrivilege_序列は_root_service_isolated_の順で_未知の値は無�
 		}
 	}
 }
+
+func TestEvent_MetaはJSONとgobの両方で後方互換を保つ(t *testing.T) {
+	b, err := json.Marshal(ext.Event{Action: "branch.create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "meta") {
+		t.Errorf("empty Meta should be omitted in JSON: %s", b)
+	}
+
+	ev := ext.Event{
+		Action: "tunnel.open",
+		Meta:   map[string]string{"tunnel_id": "tun_1", "jit_user": "_t_0123456789ab"},
+	}
+	b, err = json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"meta":{"jit_user":"_t_0123456789ab","tunnel_id":"tun_1"}`) {
+		t.Errorf("json = %s", b)
+	}
+
+	type legacyEvent struct {
+		Time      time.Time
+		Node      string
+		Principal ext.Principal
+		Action    string
+		Resource  ext.Resource
+		Outcome   string
+		Status    int
+		Remote    string
+	}
+	var wire bytes.Buffer
+	if err := gob.NewEncoder(&wire).Encode(ev); err != nil {
+		t.Fatal(err)
+	}
+	var old legacyEvent
+	if err := gob.NewDecoder(&wire).Decode(&old); err != nil {
+		t.Fatalf("legacy receiver failed to decode new Event: %v", err)
+	}
+	if old.Action != "tunnel.open" {
+		t.Errorf("old.Action = %q", old.Action)
+	}
+
+	wire.Reset()
+	if err := gob.NewEncoder(&wire).Encode(legacyEvent{Action: "branch.delete"}); err != nil {
+		t.Fatal(err)
+	}
+	var fresh ext.Event
+	if err := gob.NewDecoder(&wire).Decode(&fresh); err != nil || fresh.Action != "branch.delete" || fresh.Meta != nil {
+		t.Errorf("new receiver failed to decode legacy Event: %+v, %v", fresh, err)
+	}
+}

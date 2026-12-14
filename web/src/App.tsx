@@ -25,14 +25,15 @@ import { Cluster } from "./pages/Cluster";
 import { Modules } from "./pages/Modules";
 import { Settings } from "./pages/Settings";
 import { Storage } from "./pages/Storage";
+import { Tunnels } from "./pages/Tunnels";
 import { Users } from "./pages/Users";
 
-const pages = { branches: Branches, bases: Bases, storage: Storage, cluster: Cluster, users: Users, settings: Settings } as const;
+const pages = { branches: Branches, bases: Bases, storage: Storage, cluster: Cluster, tunnels: Tunnels, users: Users, settings: Settings } as const;
 type Page = keyof typeof pages;
 
 // Who sees each page: maintainers get branches, bases and the cluster;
 // settings and users are for admins.
-const pageAction: Record<Page, string> = { branches: "branch.read", bases: "base.read", storage: "cluster.read", cluster: "cluster.read", users: "user.read", settings: "setting.write" };
+const pageAction: Record<Page, string> = { branches: "branch.read", bases: "base.read", storage: "cluster.read", cluster: "cluster.read", tunnels: "tunnel.read", users: "user.read", settings: "setting.write" };
 export const visiblePages = (hideUsers = false) =>
   (Object.keys(pages) as Page[]).filter((p) => !(hideUsers && p === "users") && (isAdmin() || can(pageAction[p])));
 

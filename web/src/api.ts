@@ -473,8 +473,25 @@ export type Capabilities = {
   modules: string[];
   pages: ModulePage[];
   record?: boolean;
+  tunnel?: boolean;
+  direct_db_access?: boolean;
   engines?: Record<string, EngineCap>;
   warnings?: string[];
+};
+
+export type TunnelInfo = {
+  id: string;
+  branch: string;
+  node: string;
+  owner_id: string;
+  client_ip?: string;
+  jit_user?: string;
+  state: "pending" | "connected";
+  created_at: string;
+  connected_at?: string;
+  expires_at: string;
+  bytes_tx: number;
+  bytes_rx: number;
 };
 
 let csrf = "";
@@ -745,4 +762,7 @@ export const api = {
   oauthConsent: (flow: string) => call<OAuthConsentInfo>("GET", `/v1/oauth/consent?flow=${encodeURIComponent(flow)}`),
   oauthDecide: (flow: string, decision: "approve" | "deny") =>
     call<{ redirect_to: string }>("POST", "/v1/oauth/consent", { flow, decision }),
+  tunnels: (branch?: string) =>
+    call<{ items: TunnelInfo[] }>("GET", `/v1/tunnels${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`).then((r) => r.items),
+  revokeTunnel: (id: string) => call<{ revoked: boolean }>("DELETE", `/v1/tunnels/${encodeURIComponent(id)}`),
 };

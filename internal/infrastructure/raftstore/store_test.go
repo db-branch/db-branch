@@ -407,6 +407,17 @@ func TestStore_適用したコマンドを各ノードで通知する(t *testing
 			t.Fatalf("no notification for %s", want)
 		}
 	}
+	if err := s.RevokePrincipalTunnels(ctx, "user:alice@example.com", "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seen:
+		if got != "revoke_principal_tunnels" {
+			t.Errorf("got %s, want revoke_principal_tunnels", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no notification for revoke_principal_tunnels")
+	}
 }
 
 func TestStore_フォロワーは書いた直後に自分で読める(t *testing.T) {

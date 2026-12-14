@@ -286,6 +286,8 @@ type Event struct {
 	Status int `json:"status"`
 	// Remote is the client address ("" for the local socket).
 	Remote string `json:"remote,omitempty"`
+	// Meta holds structured string attributes (e.g. tunnel_id, jit_user, bytes_tx, bytes_rx).
+	Meta map[string]string `json:"meta,omitempty"`
 }
 
 // AuditSink receives every changing action and every denial. Record must not

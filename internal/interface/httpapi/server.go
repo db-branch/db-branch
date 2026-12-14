@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -281,6 +282,12 @@ type Server struct {
 	AuditLicensed func(ctx context.Context) bool
 	// Log receives audit events and audit failures. Optional.
 	Log             *slog.Logger
+	// TrustedProxies lists reverse-proxy IPs/CIDRs whose X-Forwarded-For header is trusted.
+	TrustedProxies []netip.Prefix
+	// Bind is the agent's listen/DB bind address (when loopback, direct_db_access is false).
+	Bind string
+	// OnRevokeTunnels broadcasts immediate tunnel revocations across the cluster. Optional.
+	OnRevokeTunnels func(ctx context.Context, target, reason string)
 	inner           internalMux
 	requests        requestCounter
 	oauthRegLimiter IPLimiter
@@ -427,6 +434,8 @@ func (s *Server) routes(mux router, local bool) {
 	r("POST /v1/branches/{name}/query", "branch.query", s.named(s.queryBranch))
 	r("POST /v1/branches/{name}/tunnels", "branch.tunnel", s.named(s.createTunnel))
 	r("GET /v1/branches/{name}/tunnels/{id}/connect", "branch.tunnel", s.named(s.connectTunnel))
+	r("GET /v1/tunnels", "tunnel.read", s.listTunnels)
+	r("DELETE /v1/tunnels/{id}", "tunnel.revoke", s.revokeTunnel)
 
 	r("GET /v1/bases", "base.read", s.withService(s.listBases))
 	r("GET /v1/public/bases", "base.public", s.withService(s.publicBases))
@@ -569,9 +578,9 @@ func (s *Server) resolvePrincipal(ctx context.Context, p ext.Principal) (ext.Pri
 
 func (s *Server) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hasHeaderFold(r.Header, forwardedHeader, principalHeader) {
+		if hasHeaderFold(r.Header, forwardedHeader, principalHeader, authIDHeader, clientIPHeader) {
 			r = r.Clone(r.Context())
-			delHeadersFold(r.Header, forwardedHeader, principalHeader)
+			delHeadersFold(r.Header, forwardedHeader, principalHeader, authIDHeader, clientIPHeader)
 		}
 		if r.URL.Path == "/v1/auth/login" {
 			next.ServeHTTP(w, r)
@@ -582,15 +591,17 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			// tokens pass through s.authenticator(). No CSRF: browsers never send
 			// Authorization headers on their own.
 			var (
-				p   ext.Principal
-				err error
+				p      ext.Principal
+				authID string
+				err    error
 			)
 			if strings.HasPrefix(tok, oauth.AccessTokenPrefix) {
-				p, err = s.authenticateOAuthBearer(r.Context(), r, tok)
+				p, authID, err = s.authenticateOAuthBearer(r.Context(), r, tok)
 			} else {
 				p, err = s.authenticator().Authenticate(r.Context(), ext.Credentials{Token: tok})
 				if err == nil {
 					p, err = s.resolvePrincipal(r.Context(), p)
+					authID = tokenAuthID(tok)
 				}
 			}
 			if err != nil || p.ID == LocalPrincipal.ID {
@@ -603,7 +614,11 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
+			ctx := withPrincipal(r.Context(), p)
+			if authID != "" {
+				ctx = withAuthID(ctx, authID)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		if isTunnelConnectPath(r.URL.Path) {
@@ -661,6 +676,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxKey{}, sess)
+		if sess.ID != "" {
+			ctx = withAuthID(ctx, "session:"+sess.ID)
+		}
 		p := ext.Principal{ID: sess.User, Name: sess.Name, Roles: sess.Roles}
 		if resolved, rerr := s.resolvePrincipal(r.Context(), p); rerr != nil {
 			if !isLogout {
@@ -908,11 +926,23 @@ func (s *Server) activeRuntimeModules() []string {
 	return append([]string{}, s.RuntimeModules...)
 }
 
+func (s *Server) directDBAccess() bool {
+	b := strings.TrimSpace(s.Bind)
+	if strings.EqualFold(b, "localhost") {
+		return false
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(b, "[]")); err == nil {
+		return !addr.Unmap().IsLoopback()
+	}
+	return true
+}
+
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	modules := s.activeModules()
 	probe := s.recordProbe(r.Context())
 	out := map[string]any{"version": s.Version, "node": s.Node, "modules": modules, "pages": s.modulePages(),
-		"record": recordAvailable(probe), "tunnel": s.tunnelAvailable(), "engines": s.engineViews(r.Context(), probe)}
+		"record": recordAvailable(probe), "tunnel": s.tunnelAvailable(), "direct_db_access": s.directDBAccess(),
+		"engines": s.engineViews(r.Context(), probe)}
 	if len(s.RuntimeWarnings) > 0 {
 		out["warnings"] = s.RuntimeWarnings
 	}

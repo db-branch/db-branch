@@ -43,7 +43,7 @@ func TestProtocolModuleForget_プロトコル22が予約されている(t *testi
 
 func TestDefaultListedModules_既定はaudit_auth_history_proxysql(t *testing.T) {
 	got := domain.DefaultListedModules()
-	want := []string{"audit", "auth", "history", "proxysql"}
+	want := []string{"audit", "auth", "history", "proxysql", "tunnel"}
 	if len(got) != len(want) {
 		t.Fatalf("DefaultListedModules() = %v, want %v", got, want)
 	}
@@ -52,7 +52,7 @@ func TestDefaultListedModules_既定はaudit_auth_history_proxysql(t *testing.T)
 			t.Errorf("DefaultListedModules()[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
-	if domain.DefaultListedModulesSetting != "audit,auth,history,proxysql" {
+	if domain.DefaultListedModulesSetting != "audit,auth,history,proxysql,tunnel" {
 		t.Errorf("DefaultListedModulesSetting = %q", domain.DefaultListedModulesSetting)
 	}
 }

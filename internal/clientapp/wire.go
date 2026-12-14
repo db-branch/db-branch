@@ -80,17 +80,20 @@ func Configure(a *cli.App) {
 			_ = wsClient.Close()
 			return nil, err
 		}
-		return &wiredTunnelSession{ln: ln, client: wsClient}, nil
+		return &wiredTunnelSession{ln: ln, client: wsClient, postgresTLS: opts.PostgresTLS}, nil
 	}
 }
 
 type wiredTunnelSession struct {
-	ln     net.Listener
-	client *tunnelws.Client
+	ln          net.Listener
+	client      *tunnelws.Client
+	postgresTLS bool
 }
 
-func (s *wiredTunnelSession) Addr() string                    { return s.ln.Addr().String() }
-func (s *wiredTunnelSession) Serve(ctx context.Context) error { return s.client.ServeListener(ctx, s.ln) }
+func (s *wiredTunnelSession) Addr() string { return s.ln.Addr().String() }
+func (s *wiredTunnelSession) Serve(ctx context.Context) error {
+	return s.client.ServeListenerWithOptions(ctx, s.ln, tunnelws.ListenerOptions{PostgresTLS: s.postgresTLS})
+}
 func (s *wiredTunnelSession) Close() error {
 	lerr := s.ln.Close()
 	cerr := s.client.Close()

@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"net"
+	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -119,4 +121,68 @@ func ClientKey(remoteAddr string) string {
 		return p.String()
 	}
 	return ip.String()
+}
+
+func parseAddrOnly(raw string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		host = raw
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func inTrustedProxies(ip netip.Addr, proxies []netip.Prefix) bool {
+	for _, p := range proxies {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientIP returns the caller's IP address, stripping trusted reverse proxies
+// from X-Forwarded-For right-to-left when the direct peer is in TrustedProxies.
+func (s *Server) ClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if forwardedFromNode(r) {
+		if cip := clientIPFromContext(r.Context()); cip != "" {
+			return cip
+		}
+	}
+	if r.RemoteAddr == "@" {
+		return "@"
+	}
+	peer, ok := parseAddrOnly(r.RemoteAddr)
+	if !ok {
+		return r.RemoteAddr
+	}
+	if !inTrustedProxies(peer, s.TrustedProxies) {
+		return peer.String()
+	}
+	vals := r.Header.Values("X-Forwarded-For")
+	if len(vals) == 0 {
+		return peer.String()
+	}
+	var hops []string
+	for _, v := range vals {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	lastValid := peer
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, ok := parseAddrOnly(hops[i])
+		if !ok {
+			return lastValid.String()
+		}
+		if !inTrustedProxies(hop, s.TrustedProxies) {
+			return hop.String()
+		}
+		lastValid = hop
+	}
+	return lastValid.String()
 }

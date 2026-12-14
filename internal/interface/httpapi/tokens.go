@@ -103,10 +103,12 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 	if !s.withTokens(w) {
 		return
 	}
-	if err := s.Tokens.Revoke(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if err := s.Tokens.Revoke(r.Context(), id); err != nil {
 		fail(w, err)
 		return
 	}
+	s.revokeTunnels(r.Context(), "auth:token:"+id, "token_revoked")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -261,6 +263,7 @@ func (s *Server) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		s.revokeTunnels(r.Context(), "auth:oauth:"+id, "token_revoked")
 		s.audit(r, p, "oauth.token.revoke", ext.Resource{Kind: "oauth", Name: id}, ext.OutcomeOK, http.StatusNoContent)
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -269,5 +272,6 @@ func (s *Server) revokeMyToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.revokeTunnels(r.Context(), "auth:token:"+id, "token_revoked")
 	w.WriteHeader(http.StatusNoContent)
 }

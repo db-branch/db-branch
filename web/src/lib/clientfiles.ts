@@ -148,6 +148,26 @@ export function connectionForProxy(conn: Connection, proxy: { host: string; port
   };
 }
 
+// tunnelLocalPort returns the conventional local loopback port used for `db-branch tunnel --local-port`.
+export function tunnelLocalPort(engine: string): number {
+  return normalizeEngine(engine) === "postgres" ? 15432 : 13306;
+}
+
+// connectionForTunnel adapts a Connection to target a local 127.0.0.1 tunnel listener with placeholder JIT credentials.
+export function connectionForTunnel(conn: Connection): Connection {
+  const port = tunnelLocalPort(conn.engine);
+  const user = "<jit-user>";
+  const dbPath = conn.database ? encodeURIComponent(conn.database) : "";
+  return {
+    ...conn,
+    host: "127.0.0.1",
+    port,
+    user,
+    password: "",
+    url: `${conn.engine}://${encodeURIComponent(user)}@127.0.0.1:${port}/${dbPath}`,
+  };
+}
+
 function jdbcSchemeFor(engine: string): string {
   const norm = normalizeEngine(engine);
   return norm === "postgres" ? "postgresql" : engine.toLowerCase();
@@ -499,4 +519,9 @@ export function generateClientOutput(id: ClientId, conn: Connection, branch: str
         clipboard: { labelKey: "Copy URL", text: buildTablePlusUrl(conn, opts), passwordMode: "plaintext" },
       };
   }
+}
+
+export function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9._:/@-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, `'"'"'`)}'`;
 }

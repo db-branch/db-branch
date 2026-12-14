@@ -2,11 +2,18 @@
 package tunnelws
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,6 +39,16 @@ type ServerOptions struct {
 	KeepAliveInterval time.Duration
 	MaxStreams        int
 	DialTarget        func(ctx context.Context, addr string) (net.Conn, error)
+	BytesTX           *atomic.Int64
+	BytesRX           *atomic.Int64
+	OnClose           func(reason string)
+}
+
+// ListenerOptions configures the local TCP listener run by Client.ServeListenerWithOptions.
+type ListenerOptions struct {
+	// PostgresTLS intercepts PostgreSQL SSLRequest frames on 127.0.0.1 and
+	// terminates TLS locally with an ephemeral self-signed certificate.
+	PostgresTLS bool
 }
 
 // ServeHTTP upgrades the HTTP/1.1 connection to WebSocket and multiplexes yamux streams to opts.TargetAddr.
@@ -84,7 +101,9 @@ func ServeWebSocketConn(ctx context.Context, wsConn *websocket.Conn, opts Server
 	lastActivity.Store(time.Now().UnixNano())
 	touch := func() { lastActivity.Store(time.Now().UnixNano()) }
 
+	var idleTriggered atomic.Bool
 	stopIdle := startIdleMonitor(sessCtx, opts.IdleTimeout, &lastActivity, func() {
+		idleTriggered.Store(true)
 		cancel()
 		_ = mux.Close()
 	})
@@ -95,7 +114,24 @@ func ServeWebSocketConn(ctx context.Context, wsConn *websocket.Conn, opts Server
 		_ = mux.Close()
 	}()
 
-	return acceptMuxStreams(sessCtx, cancel, mux, opts.TargetAddr, maxStreams, dialFn, touch)
+	err = acceptMuxStreams(sessCtx, cancel, mux, opts, dialFn, touch)
+	if opts.OnClose != nil {
+		opts.OnClose(determineCloseReason(ctx, &idleTriggered))
+	}
+	return err
+}
+
+func determineCloseReason(parent context.Context, idleTriggered *atomic.Bool) string {
+	if idleTriggered.Load() {
+		return "idle_timeout"
+	}
+	if errors.Is(parent.Err(), context.DeadlineExceeded) {
+		return "max_ttl"
+	}
+	if parent.Err() != nil {
+		return "revoked"
+	}
+	return "client_close"
 }
 
 func defaultDialTarget(ctx context.Context, addr string) (net.Conn, error) {
@@ -144,7 +180,7 @@ func startIdleMonitor(ctx context.Context, idleTimeout time.Duration, lastActivi
 	return func() { close(done) }
 }
 
-func acceptMuxStreams(ctx context.Context, cancel context.CancelFunc, mux *yamux.Session, targetAddr string, maxStreams int, dialFn func(context.Context, string) (net.Conn, error), touch func()) error {
+func acceptMuxStreams(ctx context.Context, cancel context.CancelFunc, mux *yamux.Session, opts ServerOptions, dialFn func(context.Context, string) (net.Conn, error), touch func()) error {
 	var active atomic.Int32
 	var wg sync.WaitGroup
 	defer func() {
@@ -161,7 +197,7 @@ func acceptMuxStreams(ctx context.Context, cancel context.CancelFunc, mux *yamux
 			return err
 		}
 		touch()
-		if int(active.Add(1)) > maxStreams {
+		if int(active.Add(1)) > opts.MaxStreams && opts.MaxStreams > 0 {
 			active.Add(-1)
 			_ = stream.Close()
 			continue
@@ -170,15 +206,15 @@ func acceptMuxStreams(ctx context.Context, cancel context.CancelFunc, mux *yamux
 		go func(st net.Conn) {
 			defer wg.Done()
 			defer active.Add(-1)
-			relayToTarget(ctx, st, targetAddr, dialFn, touch)
+			relayToTarget(ctx, st, opts, dialFn, touch)
 		}(stream)
 	}
 }
 
-func relayToTarget(ctx context.Context, stream net.Conn, targetAddr string, dialFn func(context.Context, string) (net.Conn, error), touch func()) {
+func relayToTarget(ctx context.Context, stream net.Conn, opts ServerOptions, dialFn func(context.Context, string) (net.Conn, error), touch func()) {
 	defer stream.Close()
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	target, err := dialFn(dialCtx, targetAddr)
+	target, err := dialFn(dialCtx, opts.TargetAddr)
 	cancel()
 	if err != nil {
 		return
@@ -189,7 +225,7 @@ func relayToTarget(ctx context.Context, stream net.Conn, targetAddr string, dial
 		_ = stream.Close()
 	})
 	defer stop()
-	relayBidirectional(stream, target, touch)
+	relayBidirectional(stream, target, touch, opts.BytesTX, opts.BytesRX)
 }
 
 // DialOptions configures a client-side WebSocket+yamux tunnel connection.
@@ -287,8 +323,21 @@ func (c *Client) Close() error {
 
 // ServeListener accepts local TCP connections on ln and forwards each over a multiplexed yamux stream.
 func (c *Client) ServeListener(ctx context.Context, ln net.Listener) error {
-	serveCtx, cancel := context.WithCancel(ctx)
+	return c.ServeListenerWithOptions(ctx, ln, ListenerOptions{})
+}
 
+// ServeListenerWithOptions accepts local TCP connections on ln with optional protocol handling
+// (such as local PostgreSQL SSLRequest TLS termination) and forwards streams over yamux.
+func (c *Client) ServeListenerWithOptions(ctx context.Context, ln net.Listener, opts ListenerOptions) error {
+	var localTLS *tls.Config
+	if opts.PostgresTLS {
+		var err error
+		if localTLS, err = ephemeralLocalTLSConfig(); err != nil {
+			return err
+		}
+	}
+
+	serveCtx, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
 		case <-serveCtx.Done():
@@ -312,38 +361,127 @@ func (c *Client) ServeListener(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		stream, err := c.mux.OpenStream()
-		if err != nil {
-			_ = conn.Close()
-			if serveCtx.Err() != nil || c.mux.IsClosed() {
-				return nil
-			}
-			return err
-		}
 		wg.Add(1)
-		go func(local net.Conn, remote net.Conn) {
+		go func(raw net.Conn) {
 			defer wg.Done()
-			defer local.Close()
-			defer remote.Close()
-			stop := context.AfterFunc(serveCtx, func() {
-				_ = local.Close()
-				_ = remote.Close()
-			})
-			defer stop()
-			relayBidirectional(local, remote, nil)
-		}(conn, stream)
+			c.handleLocalConn(serveCtx, raw, localTLS)
+		}(conn)
 	}
+}
+
+func (c *Client) handleLocalConn(ctx context.Context, raw net.Conn, localTLS *tls.Config) {
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() {
+		_ = raw.Close()
+	})
+	defer stop()
+	local := raw
+	if localTLS != nil {
+		prepared, err := preparePostgresConn(ctx, raw, localTLS)
+		if err != nil {
+			return
+		}
+		local = prepared
+		if prepared != raw {
+			defer prepared.Close()
+		}
+	}
+	remote, err := c.mux.OpenStream()
+	if err != nil {
+		return
+	}
+	defer remote.Close()
+	stopRemote := context.AfterFunc(ctx, func() {
+		_ = remote.Close()
+	})
+	defer stopRemote()
+	relayBidirectional(local, remote, nil, nil, nil)
+}
+
+var pgSSLRequest = []byte{0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f}
+
+func preparePostgresConn(ctx context.Context, conn net.Conn, localTLS *tls.Config) (net.Conn, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var hdr [8]byte
+	n, err := io.ReadFull(conn, hdr[:])
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(hdr[:n], pgSSLRequest) {
+		if _, err := conn.Write([]byte{'S'}); err != nil {
+			return nil, err
+		}
+		tlsConn := tls.Server(conn, localTLS)
+		_ = tlsConn.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return nil, err
+		}
+		_ = tlsConn.SetDeadline(time.Time{})
+		return tlsConn, nil
+	}
+	return &prefixConn{Conn: conn, prefix: hdr[:n]}, nil
+}
+
+type prefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (p *prefixConn) Read(b []byte) (int, error) {
+	if len(p.prefix) > 0 {
+		n := copy(b, p.prefix)
+		p.prefix = p.prefix[n:]
+		return n, nil
+	}
+	return p.Conn.Read(b)
+}
+
+func ephemeralLocalTLSConfig() (*tls.Config, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS12,
+	}, nil
 }
 
 type activityReader struct {
 	r     io.Reader
 	touch func()
+	bytes *atomic.Int64
 }
 
 func (a activityReader) Read(p []byte) (int, error) {
 	n, err := a.r.Read(p)
-	if n > 0 && a.touch != nil {
-		a.touch()
+	if n > 0 {
+		if a.bytes != nil {
+			a.bytes.Add(int64(n))
+		}
+		if a.touch != nil {
+			a.touch()
+		}
 	}
 	return n, err
 }
@@ -354,19 +492,19 @@ func closeWrite(c net.Conn) {
 	}
 }
 
-func relayBidirectional(a, b net.Conn, touch func()) {
+func relayBidirectional(a, b net.Conn, touch func(), aToBBytes, bToABytes *atomic.Int64) {
 	var wg sync.WaitGroup
 	wg.Add(2)
-	copySide := func(dst, src net.Conn) {
+	copySide := func(dst, src net.Conn, counter *atomic.Int64) {
 		defer wg.Done()
 		var r io.Reader = src
-		if touch != nil {
-			r = activityReader{r: src, touch: touch}
+		if touch != nil || counter != nil {
+			r = activityReader{r: src, touch: touch, bytes: counter}
 		}
 		_, _ = io.Copy(dst, r)
 		closeWrite(dst)
 	}
-	go copySide(a, b)
-	go copySide(b, a)
+	go copySide(b, a, aToBBytes)
+	go copySide(a, b, bToABytes)
 	wg.Wait()
 }

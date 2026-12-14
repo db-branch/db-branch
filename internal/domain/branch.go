@@ -523,6 +523,12 @@ type CloneUserCleaner interface {
 	DropUser(ctx context.Context, s Server, user string) error
 }
 
+// TunnelUserCleaner is a DBServer that can drop ephemeral JIT tunnel logins
+// (for example on branch fork, reset, restore, or startup sweep).
+type TunnelUserCleaner interface {
+	DropUsersByPrefix(ctx context.Context, s Server, prefix string, activeUsers map[string]bool) error
+}
+
 // LiveCheckpointer is an optional DBServer capability that flushes dirty pages
 // to disk (for example PostgreSQL CHECKPOINT) immediately before taking a live
 // ZFS snapshot, so restoring from that snapshot replays minimal WAL.

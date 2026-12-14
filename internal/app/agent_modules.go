@@ -549,6 +549,9 @@ func (a *settingsApplier) runOneModuleTask(t moduleCfgTask, timeout time.Duratio
 		if a.problems.set(t.mod.Info.Name, err.Error()) {
 			a.log.Warn("configuring module", "module", t.mod.Info.Name, "err", err)
 		}
+		if t.mod.Info.Name == "tunnel" && a.tunnels != nil {
+			a.tunnels.CloseAll()
+		}
 		return
 	}
 	if a.problems.set(t.mod.Info.Name, "") {
@@ -563,6 +566,9 @@ func (a *settingsApplier) reportModuleTimeouts(tasks []moduleCfgTask, timeout ti
 		if a.inFlight[t.mod.Info.Name] {
 			if a.problems.set(t.mod.Info.Name, fmt.Sprintf("configure timed out after %s", timeout)) {
 				a.log.Warn("configuring module timed out", "module", t.mod.Info.Name, "timeout", timeout)
+			}
+			if t.mod.Info.Name == "tunnel" && a.tunnels != nil {
+				a.tunnels.CloseAll()
 			}
 		}
 	}

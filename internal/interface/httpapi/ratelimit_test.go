@@ -1,6 +1,8 @@
 package httpapi_test
 
 import (
+	"net/http"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -121,5 +123,67 @@ func TestClientKey_ポート抜きのアドレスでIPv6は前半64ビットに�
 		if got := httpapi.ClientKey(in); got != want {
 			t.Errorf("ClientKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestServer_ClientIP_信頼プロキシのみXForwardedForを右から剥がす(t *testing.T) {
+	req := func(remote, xff string) *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, "http://example.test/", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+
+	// Empty TrustedProxies ignores X-Forwarded-For completely.
+	plain := &httpapi.Server{}
+	if got := plain.ClientIP(req("192.0.2.7:5555", "198.51.100.1")); got != "192.0.2.7" {
+		t.Fatalf("empty TrustedProxies got %q, want 192.0.2.7", got)
+	}
+
+	srv := &httpapi.Server{
+		TrustedProxies: []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("10.0.0.0/8"),
+			netip.MustParsePrefix("::1/128"),
+		},
+	}
+	// Untrusted peer cannot spoof XFF.
+	if got := srv.ClientIP(req("203.0.113.9:1234", "198.51.100.1")); got != "203.0.113.9" {
+		t.Errorf("untrusted peer got %q, want 203.0.113.9", got)
+	}
+	// Trusted peer strips trusted proxies right-to-left and keeps spoofed leftmost intact.
+	if got := srv.ClientIP(req("10.1.2.3:443", "1.1.1.1, 198.51.100.42, 10.2.3.4, 127.0.0.1")); got != "198.51.100.42" {
+		t.Errorf("right-to-left got %q, want 198.51.100.42", got)
+	}
+	// Multiple X-Forwarded-For header lines are handled in order.
+	rMulti := req("127.0.0.1:443", "198.51.100.10")
+	rMulti.Header.Add("X-Forwarded-For", "10.9.8.7")
+	if got := srv.ClientIP(rMulti); got != "198.51.100.10" {
+		t.Errorf("multi-header got %q, want 198.51.100.10", got)
+	}
+	// Malformed entry blocks spoofed upstream entries and falls back safely.
+	if got := srv.ClientIP(req("10.0.0.5:80", "198.51.100.5, not-an-ip, 10.0.0.2")); got != "10.0.0.2" {
+		t.Errorf("malformed XFF fallback got %q, want 10.0.0.2", got)
+	}
+	if got := srv.ClientIP(req("[::1]:9999", "not-an-ip")); got != "::1" {
+		t.Errorf("malformed single XFF got %q, want ::1", got)
+	}
+	if got := srv.ClientIP(nil); got != "" {
+		t.Errorf("nil req = %q", got)
+	}
+	rUnix := req("@", "")
+	if got := srv.ClientIP(rUnix); got != "@" {
+		t.Errorf("unix @ = %q", got)
+	}
+	if got := srv.ClientIP(req("unparsable", "")); got != "unparsable" {
+		t.Errorf("unparsable = %q", got)
+	}
+	if got := srv.ClientIP(req("127.0.0.1:443", "")); got != "127.0.0.1" {
+		t.Errorf("trusted peer without XFF = %q", got)
+	}
+	if got := srv.ClientIP(req("127.0.0.1:443", "10.0.0.2")); got != "10.0.0.2" {
+		t.Errorf("all trusted XFF = %q", got)
 	}
 }

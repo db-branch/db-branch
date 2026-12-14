@@ -901,4 +901,19 @@ theorem prop9_oauth_consent_requires_console_session
       · simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin, Decision.deny] at hAllow
       · simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin, Decision.deny] at hAllow
 
+/-- TUNNEL-P2: Tunnel list (`tunnel.read`) and revoke (`tunnel.revoke`) deny
+    anonymous callers, are permitted for `scope:branches` tokens, and
+    under `viewerReadsOnly` allow `tunnel.read` while denying `tunnel.revoke`.
+    Note: handler-level owner/admin scoping on active session entries (`OwnerID == p.ID`
+    for non-admins) and `auth` module role restrictions (`viewer` denied on all tunnel
+    actions) are enforced in `httpapi/tunnels.go` and `DbBranchAuthzModules` respectively. -/
+theorem prop_tunnel_list_revoke_authz :
+    evalRequest ⟨.publicHTTP, .none, .anonymous, false, .valid, .tunnelList, .other⟩ = Decision.deny .unauthenticated ∧
+    evalRequest ⟨.publicHTTP, .none, .anonymous, false, .valid, .tunnelRevoke, .other⟩ = Decision.deny .unauthenticated ∧
+    evalRequest ⟨.publicHTTP, .bearerToken, .scopeBranches, true, .valid, .tunnelList, .other⟩ = Decision.allow ∧
+    evalRequest ⟨.publicHTTP, .bearerToken, .scopeBranches, true, .valid, .tunnelRevoke, .other⟩ = Decision.allow ∧
+    viewerReadsOnlyRoles (personalTokenRoles "branches" ["viewer"]) Endpoint.tunnelList.action = true ∧
+    viewerReadsOnlyRoles (personalTokenRoles "branches" ["viewer"]) Endpoint.tunnelRevoke.action = false := by
+  decide
+
 end DbBranchAuthz.Theorems

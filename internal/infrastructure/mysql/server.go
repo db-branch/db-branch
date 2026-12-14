@@ -3,6 +3,7 @@ package mysql
 import (
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
@@ -85,6 +86,7 @@ var (
 	_ domain.DBServer             = (*Server)(nil)
 	_ domain.CloneHistoryResetter = (*Server)(nil)
 	_ domain.CloneUserCleaner     = (*Server)(nil)
+	_ domain.TunnelUserCleaner    = (*Server)(nil)
 	_ domain.ConfigValidator      = (*Server)(nil)
 	_ domain.ConfigInspector      = (*Server)(nil)
 )
@@ -851,11 +853,30 @@ func validateLogin(user, password string) error {
 const clientPrivileges = "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, " +
 	"CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER"
 
+func validateHost(host string) error {
+	if host == "" {
+		return errors.New("mysql login host cannot be empty")
+	}
+	if strings.ContainsRune(host, 0) {
+		return errors.New("mysql login host cannot contain NUL bytes")
+	}
+	return nil
+}
+
 // CreateUser makes a client account that may connect from anywhere with
 // clientPrivileges, syncs its password, and takes back any extra privileges
 // an older branch account may have had.
 func (m *Server) CreateUser(ctx context.Context, s domain.Server, user, password string) error {
+	return m.CreateUserForHost(ctx, s, user, password, "%")
+}
+
+// CreateUserForHost creates a client account scoped to host (e.g. "127.0.0.1")
+// without writing credentials or grants to the binary log.
+func (m *Server) CreateUserForHost(ctx context.Context, s domain.Server, user, password, host string) error {
 	if err := validateLogin(user, password); err != nil {
+		return err
+	}
+	if err := validateHost(host); err != nil {
 		return err
 	}
 	var schemas []string
@@ -865,7 +886,7 @@ func (m *Server) CreateUser(ctx context.Context, s domain.Server, user, password
 			return err
 		}
 	}
-	if err := m.createUser(ctx, s, user, password, schemas); err != nil {
+	if err := m.createUserForHost(ctx, s, user, password, host, schemas); err != nil {
 		return err
 	}
 	if isMariaDB(s) || !partialRevokes(s.Runtime.Version) {
@@ -876,7 +897,8 @@ func (m *Server) CreateUser(ctx context.Context, s domain.Server, user, password
 	if err := m.Exec(ctx, s, "SET GLOBAL partial_revokes = ON"); err != nil {
 		return err
 	}
-	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+"REVOKE %s ON mysql.* FROM %s@'%%'", clientPrivileges, quoteMySQL(user)))
+	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+"REVOKE %s ON mysql.* FROM %s@%s",
+		clientPrivileges, quoteMySQL(user), quoteMySQL(host)))
 }
 
 // partialRevokes says whether the runtime can take a privilege away on one
@@ -898,17 +920,17 @@ func partialRevokes(version string) bool {
 	return err == nil && patch >= 16
 }
 
-func (m *Server) createUser(ctx context.Context, s domain.Server, user, password string, schemas []string) error {
-	u, pw := quoteMySQL(user), quoteMySQL(password)
+func (m *Server) createUserForHost(ctx context.Context, s domain.Server, user, password, host string, schemas []string) error {
+	u, pw, h := quoteMySQL(user), quoteMySQL(password), quoteMySQL(host)
 	series := domain.MySQLSeries(s.Runtime.Version)
 	if !isMariaDB(s) && !seriesAtLeast(series, "5.7") {
 		// 5.6: no CREATE USER IF NOT EXISTS (GRANT ... IDENTIFIED BY makes the account), and the
 		// install script left anonymous accounts and root for other hosts without a password.
 		return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
 			"DELETE FROM mysql.user WHERE User = '' OR (User = 'root' AND Host <> 'localhost'); FLUSH PRIVILEGES; "+
-			"GRANT USAGE ON *.* TO %[1]s@'%%' IDENTIFIED BY %[2]s; "+
-			"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@'%%'; "+
-			"GRANT %[3]s ON *.* TO %[1]s@'%%'", u, pw, clientPrivileges))
+			"GRANT USAGE ON *.* TO %[1]s@%[4]s IDENTIFIED BY %[2]s; "+
+			"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@%[4]s; "+
+			"GRANT %[3]s ON *.* TO %[1]s@%[4]s", u, pw, clientPrivileges, h))
 	}
 	// On 8.4 without mysql_native_password and on 9.x, ALTER USER without a
 	// plugin fails (Error 1524) if an existing account still uses the unloaded
@@ -922,15 +944,15 @@ func (m *Server) createUser(ctx context.Context, s domain.Server, user, password
 	if !isMariaDB(s) && (seriesAtLeast(series, "9.0") || (series == "8.4" && !s.LegacyAuth)) {
 		alterAuth = "IDENTIFIED WITH caching_sha2_password BY " + pw
 	}
-	grants := fmt.Sprintf("GRANT %s ON *.* TO %s@'%%'", clientPrivileges, u)
+	grants := fmt.Sprintf("GRANT %s ON *.* TO %s@%s", clientPrivileges, u, h)
 	if isMariaDB(s) {
 		// No privileges ON *.*: see mariadb_grant.go.
-		grants = fmt.Sprintf("GRANT USAGE ON *.* TO %s@'%%'", u) + mariaDBGrants(u, schemas)
+		grants = fmt.Sprintf("GRANT USAGE ON *.* TO %s@%s", u, h) + mariaDBGrants(u, h, schemas)
 	}
 	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
-		"CREATE USER IF NOT EXISTS %[1]s@'%%' IDENTIFIED BY %[2]s; "+
-		"ALTER USER %[1]s@'%%' %[3]s; "+
-		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@'%%'; %[4]s", u, pw, alterAuth, grants))
+		"CREATE USER IF NOT EXISTS %[1]s@%[5]s IDENTIFIED BY %[2]s; "+
+		"ALTER USER %[1]s@%[5]s %[3]s; "+
+		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM %[1]s@%[5]s; %[4]s", u, pw, alterAuth, grants, h))
 }
 
 // LoginPlugins lists the authentication plugins the accounts named user use
@@ -1036,18 +1058,88 @@ func (m *Server) ResetCloneHistory(ctx context.Context, s domain.Server) error {
 // DropUser removes an inherited branch login from a cloned server so the
 // parent's credentials cannot reach a forked child.
 func (m *Server) DropUser(ctx context.Context, s domain.Server, user string) error {
+	return m.DropUserForHost(ctx, s, user, "%")
+}
+
+// DropUserForHost removes user@host without recording to the binary log.
+func (m *Server) DropUserForHost(ctx context.Context, s domain.Server, user, host string) error {
 	if err := validateLogin(user, ""); err != nil {
+		return err
+	}
+	if err := validateHost(host); err != nil {
 		return err
 	}
 	if user == "root" {
 		return errors.New("mysql cannot drop root login")
 	}
-	u := quoteMySQL(user)
+	u, h := quoteMySQL(user), quoteMySQL(host)
 	if !isMariaDB(s) && !seriesAtLeast(domain.MySQLSeries(s.Runtime.Version), "5.7") {
 		return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+
-			"DELETE FROM mysql.user WHERE User = %s AND Host = '%%'; FLUSH PRIVILEGES", u))
+			"DELETE FROM mysql.user WHERE User = %s AND Host = %s; FLUSH PRIVILEGES", u, h))
 	}
-	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+"DROP USER IF EXISTS %s@'%%'", u))
+	return m.execNoBinlog(ctx, s, fmt.Sprintf(allowBackslashEscapes+"DROP USER IF EXISTS %s@%s", u, h))
+}
+
+// KillUser terminates every active MySQL/MariaDB session running as user.
+func (m *Server) KillUser(ctx context.Context, s domain.Server, user string) error {
+	if err := validateLogin(user, ""); err != nil {
+		return err
+	}
+	rows, err := m.query(ctx, s, fmt.Sprintf(allowBackslashEscapes+
+		"SELECT ID FROM information_schema.PROCESSLIST WHERE USER = %s", quoteMySQL(user)))
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		id, err := strconv.ParseUint(strings.TrimSpace(r[0]), 10, 64)
+		if err != nil {
+			continue
+		}
+		if err := m.Exec(ctx, s, fmt.Sprintf("KILL %d", id)); err != nil &&
+			!strings.Contains(err.Error(), "Unknown thread id") &&
+			!strings.Contains(err.Error(), "1094") {
+			return err
+		}
+	}
+	return nil
+}
+
+// DropUsersByPrefix kills and drops all accounts whose username begins with prefix
+// unless present in activeUsers. Uses LEFT(User, N) so SQL wildcard characters are literal.
+func (m *Server) DropUsersByPrefix(ctx context.Context, s domain.Server, prefix string, activeUsers map[string]bool) error {
+	if err := validateLogin(prefix, ""); err != nil {
+		return err
+	}
+	q := fmt.Sprintf(allowBackslashEscapes+
+		"SELECT HEX(User), HEX(Host) FROM mysql.user WHERE LEFT(User, %d) = %s",
+		len([]rune(prefix)), quoteMySQL(prefix))
+	rows, err := m.query(ctx, s, q)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range rows {
+		if len(r) < 2 {
+			continue
+		}
+		uBytes, errU := hex.DecodeString(r[0])
+		hBytes, errH := hex.DecodeString(r[1])
+		if errU != nil || errH != nil {
+			continue
+		}
+		user, host := string(uBytes), string(hBytes)
+		if user == "root" || activeUsers[user] {
+			continue
+		}
+		if err := m.KillUser(ctx, s, user); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := m.DropUserForHost(ctx, s, user, host); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // logReadLimit bounds what is read of the error log: the service user can grow

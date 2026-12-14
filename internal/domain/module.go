@@ -71,7 +71,7 @@ const (
 	// modules appear in the console and GET /v1/modules available list.
 	ModulesListedSetting = "modules.listed"
 	// DefaultListedModulesSetting is the default value of ModulesListedSetting.
-	DefaultListedModulesSetting = "audit,auth,history,proxysql"
+	DefaultListedModulesSetting = "audit,auth,history,proxysql,tunnel"
 )
 
 var (

@@ -168,10 +168,16 @@ func (s *Server) forwardTo(r *http.Request, node string) (*recorder, error) {
 	out := r.Clone(r.Context())
 	// Drop hop-by-hop Connection (so ReverseProxy cannot be tricked into stripping
 	// our internal forwarding headers) and any non-canonical copies before setting them.
-	delHeadersFold(out.Header, "Connection", forwardedHeader, principalHeader)
+	delHeadersFold(out.Header, "Connection", forwardedHeader, principalHeader, authIDHeader, clientIPHeader)
 	out.Header.Set(forwardedHeader, s.Node)
 	if b, err := json.Marshal(principalOf(r)); err == nil {
 		out.Header.Set(principalHeader, string(b))
+	}
+	if aid := authIDOf(r); aid != "" {
+		out.Header.Set(authIDHeader, aid)
+	}
+	if cip := s.ClientIP(r); cip != "" && cip != "@" {
+		out.Header.Set(clientIPHeader, cip)
 	}
 	rec := &recorder{header: http.Header{}, status: http.StatusOK}
 	h.ServeHTTP(rec, out)

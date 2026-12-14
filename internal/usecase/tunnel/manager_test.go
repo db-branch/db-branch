@@ -3,7 +3,10 @@ package tunnel_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 func TestManager_セッション作成と使い捨てチケット消費と上限管理が動作する(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	m := tunnel.NewManager(tunnel.Config{
+		Enabled:          true,
 		LocalHost:        "127.0.0.1",
 		HandshakeTimeout: 30 * time.Second,
 		IdleTimeout:      10 * time.Minute,
@@ -205,4 +209,438 @@ func TestManager_設定更新とpostgres既定DBとCloseAllでアクティブセ
 func s4ID(t *testing.T, _ *tunnel.Manager, _ domain.Branch, _ ext.Principal) string {
 	t.Helper()
 	return "tun_none"
+}
+
+type fakeProvisioner struct {
+	mu      sync.Mutex
+	ops     []string
+	created []string
+	dropped []string
+	killed  []string
+	active  map[string]bool
+	hook    func(op, user string) error
+}
+
+func (f *fakeProvisioner) CreateJITUser(_ context.Context, _ domain.Branch, host, user, password string, _ time.Time) error {
+	if f.hook != nil {
+		if err := f.hook("create", user); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if host == "" || password == "" {
+		return errors.New("missing host or password")
+	}
+	f.ops = append(f.ops, "create:"+user+"@"+host)
+	f.created = append(f.created, user)
+	return nil
+}
+
+func (f *fakeProvisioner) KillUser(_ context.Context, _ domain.Branch, user string) error {
+	if f.hook != nil {
+		if err := f.hook("kill", user); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ops = append(f.ops, "kill:"+user)
+	f.killed = append(f.killed, user)
+	return nil
+}
+
+func (f *fakeProvisioner) DropJITUser(_ context.Context, _ domain.Branch, host, user string) error {
+	if f.hook != nil {
+		if err := f.hook("drop", user); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ops = append(f.ops, "drop:"+user+"@"+host)
+	f.dropped = append(f.dropped, user)
+	return nil
+}
+
+func (f *fakeProvisioner) SweepJITUsers(_ context.Context, _ domain.Branch, prefix string, activeUsers map[string]bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.active = make(map[string]bool, len(activeUsers))
+	for k, v := range activeUsers {
+		f.active[k] = v
+	}
+	f.ops = append(f.ops, "sweep:"+prefix)
+	return nil
+}
+
+func (f *fakeProvisioner) opsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ops...)
+}
+
+func (f *fakeProvisioner) activeSnapshot() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]bool, len(f.active))
+	for k, v := range f.active {
+		out[k] = v
+	}
+	return out
+}
+
+func TestManager_JIT資格情報作成一覧失効掃除と同時作成保護が動く(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	prov := &fakeProvisioner{}
+	var audits []tunnel.AuditEvent
+	var auditMu sync.Mutex
+	m := tunnel.NewManager(tunnel.Config{
+		Enabled:          true,
+		LocalHost:        "127.0.0.1",
+		HandshakeTimeout: 30 * time.Second,
+		IdleTimeout:      5 * time.Minute,
+		MaxTTL:           time.Hour,
+		MaxPerNode:       10,
+		MaxPerUser:       5,
+		Provisioner:      prov,
+		Clock:            func() time.Time { return now },
+		OnAudit: func(_ context.Context, ev tunnel.AuditEvent) {
+			auditMu.Lock()
+			audits = append(audits, ev)
+			auditMu.Unlock()
+		},
+	})
+	defer m.CloseAll()
+
+	alice := ext.Principal{ID: "user:alice", Name: "alice", Roles: []string{"developer"}}
+	bob := ext.Principal{ID: "user:bob", Name: "bob", Roles: []string{"developer"}}
+	bName, _ := domain.ParseName("feat-jit")
+	br := domain.Branch{
+		Name: bName, Node: "n1", Status: domain.BranchReady, Port: 3307,
+		Runtime: domain.RuntimeRef{Engine: "mysql"}, User: "branch_u", Password: "branch_static_password",
+	}
+
+	s1, err := m.Create(context.Background(), tunnel.CreateInput{
+		Branch: br, Principal: alice, AuthID: "session:s1", ClientIP: "198.51.100.1",
+	})
+	if err != nil {
+		t.Fatalf("Create s1: %v", err)
+	}
+	if !strings.HasPrefix(s1.User, tunnel.JITUserPrefix) || len(s1.User) != 15 {
+		t.Fatalf("JIT user = %q, want _t_<12hex> (len 15)", s1.User)
+	}
+	if s1.Password == br.Password || len(s1.Password) < 32 {
+		t.Fatalf("JIT password unsafe (len=%d)", len(s1.Password))
+	}
+
+	live, _, err := m.Consume(tunnel.ConsumeInput{ID: s1.ID, BranchName: "feat-jit", Ticket: s1.Ticket, Principal: alice})
+	if err != nil {
+		t.Fatalf("Consume s1: %v", err)
+	}
+	live.BytesTX.Add(120)
+	live.BytesRX.Add(340)
+
+	// Get returns session info and false when absent.
+	if info, ok := m.Get(s1.ID); !ok || info.ID != s1.ID {
+		t.Fatalf("Get(%s) = (%+v, %v)", s1.ID, info, ok)
+	}
+	if _, ok := m.Get("tun_unknown"); ok {
+		t.Fatal("Get unknown must return false")
+	}
+
+	// List returns metadata only (no Password/Ticket) and tracks byte counts.
+	list := m.List(tunnel.ListFilter{OwnerID: alice.ID, Branch: "feat-jit"})
+	if len(list) != 1 || list[0].JITUser != s1.User || list[0].BytesTX != 120 || list[0].BytesRX != 340 || list[0].State != "connected" {
+		t.Fatalf("List = %+v", list)
+	}
+	if other := m.List(tunnel.ListFilter{Branch: "other"}); len(other) != 0 {
+		t.Fatalf("List other branch = %+v", other)
+	}
+
+	// Revoke closes context, kills DB user BEFORE dropping JIT user, and emits tunnel.close audit.
+	now = now.Add(15 * time.Second)
+	if _, err := m.Revoke(s1.ID, "admin_revoke"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if _, err := m.Revoke("tun_unknown", ""); !errors.Is(err, tunnel.ErrSessionNotFound) {
+		t.Fatalf("Revoke unknown = %v, want ErrSessionNotFound", err)
+	}
+	if live.Context.Err() == nil {
+		t.Fatal("Revoke must cancel session context")
+	}
+	ops := prov.opsSnapshot()
+	if len(ops) < 3 || ops[1] != "kill:"+s1.User || ops[2] != "drop:"+s1.User+"@127.0.0.1" {
+		t.Fatalf("ops order = %v, want kill then drop", ops)
+	}
+	auditMu.Lock()
+	if len(audits) != 1 || audits[0].Action != "tunnel.close" || audits[0].Reason != "admin_revoke" || audits[0].BytesTX != 120 || audits[0].DurationMS != 15000 {
+		t.Fatalf("audits = %+v", audits)
+	}
+	auditMu.Unlock()
+
+	// Handshake timeout via Reap drops pending JIT user and audits handshake_timeout.
+	s2, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: bob, AuthID: "token:t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Second)
+	m.Reap()
+	if got := m.List(tunnel.ListFilter{}); len(got) != 0 {
+		t.Fatalf("expected pending session reaped, got %+v", got)
+	}
+
+	// CloseByAuthID & CloseOwner revoke exact matching sessions.
+	if n := m.CloseByAuthID("", "noop"); n != 0 {
+		t.Fatalf("CloseByAuthID empty closed %d, want 0", n)
+	}
+	s3, _ := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: bob, AuthID: "token:t1"})
+	s4, _ := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: bob, AuthID: "session:other"})
+	if n := m.CloseByAuthID("token:t1", "token_revoked"); n != 1 {
+		t.Fatalf("CloseByAuthID closed %d, want 1", n)
+	}
+	if got := m.List(tunnel.ListFilter{OwnerID: bob.ID}); len(got) != 1 || got[0].ID != s4.ID {
+		t.Fatalf("expected only s4 remaining, got %+v", got)
+	}
+	if n := m.CloseOwner(bob.ID, "user_disabled"); n != 1 {
+		t.Fatalf("CloseOwner closed %d, want 1", n)
+	}
+	_ = s2
+	_ = s3
+
+	// Active session max_ttl expires and cleans up JIT user on Reap.
+	sTTL, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveTTL, _, err := m.Consume(tunnel.ConsumeInput{ID: sTTL.ID, BranchName: "feat-jit", Ticket: sTTL.Ticket, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	m.Reap()
+	if liveTTL.Context.Err() == nil {
+		t.Fatal("max_ttl expiry must cancel active session")
+	}
+
+	// Provisioner failure rolls back with DropJITUser and releases creating reservation.
+	prov.hook = func(op, _ string) error {
+		if op == "create" {
+			return errors.New("db down")
+		}
+		return nil
+	}
+	beforeOps := len(prov.opsSnapshot())
+	if _, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); err == nil {
+		t.Fatal("provisioner failure must fail Create")
+	}
+	afterOps := prov.opsSnapshot()[beforeOps:]
+	if len(afterOps) == 0 || !strings.HasPrefix(afterOps[0], "drop:") {
+		t.Fatalf("expected rollback DropJITUser on create failure, got %v", afterOps)
+	}
+	prov.hook = nil
+
+	// In-flight Create reserves JIT username against concurrent SweepJITUsers and drops cleanly if revoked mid-create.
+	entered := make(chan string, 1)
+	releaseCreate := make(chan struct{})
+	prov.hook = func(op, user string) error {
+		if op == "create" {
+			entered <- user
+			<-releaseCreate
+		}
+		return nil
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+		errCh <- err
+	}()
+	inFlightUser := <-entered
+	if err := m.SweepBranch(context.Background(), br); err != nil {
+		t.Fatal(err)
+	}
+	if !prov.activeSnapshot()[inFlightUser] {
+		t.Fatalf("SweepJITUsers missing in-flight user %q: active=%v", inFlightUser, prov.activeSnapshot())
+	}
+	m.CloseOwner(alice.ID, "user_disabled")
+	close(releaseCreate)
+	if err := <-errCh; err == nil {
+		t.Fatal("Create racing with CloseOwner must abort and drop user")
+	}
+
+	// Disabling tunnel closes any active session immediately and rejects new Create.
+	prov.hook = nil
+	s5, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live5, _, err := m.Consume(tunnel.ConsumeInput{ID: s5.ID, BranchName: "feat-jit", Ticket: s5.Ticket, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetConfig(tunnel.Config{Enabled: false})
+	if live5.Context.Err() == nil {
+		t.Fatal("SetConfig(Enabled: false) must cancel active tunnel")
+	}
+	if _, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); !errors.Is(err, tunnel.ErrDisabled) {
+		t.Fatalf("Create when disabled = %v, want ErrDisabled", err)
+	}
+
+	// Re-enable to cover List sorting/filtering, Release empty/missing, CloseByAuthID, CloseBranchWithReason, CloseAll, and SweepBranch(nil).
+	m.SetConfig(tunnel.Config{Enabled: true, MaxPerNode: 5, MaxPerUser: 5, HandshakeTimeout: time.Minute, MaxTTL: time.Hour, LocalHost: "127.0.0.1"})
+	sA, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice, AuthID: "auth-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	br2 := br
+	br2.Name, _ = domain.ParseName("feat-two")
+	sB, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br2, Principal: alice, AuthID: "auth-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.List(tunnel.ListFilter{Branch: "feat-two"}); len(got) != 1 || got[0].ID != sB.ID {
+		t.Fatalf("List branch filter = %+v", got)
+	}
+	// OwnerID filter + equal-timestamp sort tiebreaker + MaxPerUser check with creating entries.
+	fixed := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	mFixed := tunnel.NewManager(tunnel.Config{
+		Enabled: true, MaxPerNode: 5, MaxPerUser: 2,
+		HandshakeTimeout: time.Minute, MaxTTL: time.Hour, LocalHost: "127.0.0.1",
+		Clock: func() time.Time { return fixed },
+	})
+	bob2 := ext.Principal{ID: "user:bob2@x.io", Name: "bob2"}
+	if _, err := mFixed.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mFixed.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mFixed.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: bob2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mFixed.List(tunnel.ListFilter{OwnerID: alice.ID}); len(got) != 2 || got[0].ID == got[1].ID {
+		t.Fatalf("List OwnerID / ID tiebreak = %+v", got)
+	}
+	// Trigger checkLimitsLocked creating count and closeMatching creating predicates.
+	slowProv := &fakeProvisioner{}
+	waitCh := make(chan string, 1)
+	unblockCh := make(chan struct{})
+	slowProv.hook = func(op, user string) error {
+		if op == "create" {
+			waitCh <- user
+			<-unblockCh
+		}
+		return nil
+	}
+	mLim := tunnel.NewManager(tunnel.Config{
+		Enabled: true, MaxPerNode: 5, MaxPerUser: 1,
+		HandshakeTimeout: time.Minute, MaxTTL: time.Hour, LocalHost: "127.0.0.1",
+		Provisioner: slowProv,
+	})
+	doneFirst := make(chan error, 1)
+	go func() {
+		_, e := mLim.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice, AuthID: "aid-1"})
+		doneFirst <- e
+	}()
+	_ = <-waitCh
+	if _, err := mLim.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); !errors.Is(err, tunnel.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded while in-flight, got %v", err)
+	}
+	_ = mLim.ActiveJITUsers("feat-jit")
+	_ = mLim.ActiveJITUsers("other-branch")
+	mLim.CloseByAuthID("aid-1", "tok_rev")
+	mLim.CloseBranchWithReason("feat-jit", "br_closed")
+	mLim.CloseAll()
+	close(unblockCh)
+	_ = <-doneFirst
+
+	// Cancelled Create context after provisionJIT cleans up JIT user + logs failures.
+	logBuf := slog.New(slog.NewTextHandler(io.Discard, nil))
+	errProv := &fakeProvisioner{
+		hook: func(op, _ string) error {
+			if op == "create" || op == "kill" || op == "drop" {
+				return errors.New("db error")
+			}
+			return nil
+		},
+	}
+	mLog := tunnel.NewManager(tunnel.Config{
+		Enabled: true, MaxPerNode: 5, MaxPerUser: 5,
+		HandshakeTimeout: time.Minute, MaxTTL: time.Hour, LocalHost: "127.0.0.1",
+		Provisioner: errProv, Log: logBuf,
+	})
+	_, _ = mLog.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	cancelCtx, cancelCreate := context.WithCancel(context.Background())
+	errProv.hook = func(op, _ string) error {
+		if op == "create" {
+			cancelCreate()
+			return nil
+		}
+		return errors.New("cleanup failed")
+	}
+	if _, err := mLog.Create(cancelCtx, tunnel.CreateInput{Branch: br, Principal: alice}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after Create, got %v", err)
+	}
+	// Multi-session parallel cleanup & Kill/Drop failure warning logging.
+	errProv.hook = func(op, _ string) error {
+		if op == "kill" || op == "drop" {
+			return errors.New("drop err")
+		}
+		return nil
+	}
+	if _, err := mLog.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mLog.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice}); err != nil {
+		t.Fatal(err)
+	}
+	// Rollback DropJITUser failure during Create logs cleanly too.
+	errProv.hook = func(op, _ string) error {
+		if op == "create" || op == "drop" {
+			return errors.New("create and drop fail")
+		}
+		return nil
+	}
+	_, _ = mLog.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	mLog.CloseAll()
+	if got := mLog.Stats; got != nil {
+		_, _ = got()
+	}
+	// Trigger equal-CreatedAt sort tiebreak across several sessions + SetConfig preserving Log.
+	fixed2 := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	mSort := tunnel.NewManager(tunnel.Config{
+		Enabled: true, MaxPerNode: 20, MaxPerUser: 20,
+		HandshakeTimeout: time.Minute, MaxTTL: time.Hour, LocalHost: "127.0.0.1",
+		Clock: func() time.Time { return fixed2 },
+		Log:   logBuf,
+	})
+	for i := 0; i < 6; i++ {
+		_, _ = mSort.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	}
+	_ = mSort.List(tunnel.ListFilter{})
+	mSort.SetConfig(tunnel.Config{Enabled: false})
+	if n := m.CloseByAuthID("", "noop"); n != 0 {
+		t.Fatalf("CloseByAuthID empty = %d", n)
+	}
+	if n := m.CloseByAuthID("auth-a", "token_revoked"); n != 1 {
+		t.Fatalf("CloseByAuthID(auth-a) = %d", n)
+	}
+	m.Release(sB.ID, "")
+	m.Release("missing", "noop")
+	if _, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br2, Principal: alice, AuthID: "auth-c"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := m.CloseBranchWithReason("feat-two", "paused"); n != 1 {
+		t.Fatalf("CloseBranchWithReason = %d", n)
+	}
+	if _, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice, AuthID: "auth-d"}); err != nil {
+		t.Fatal(err)
+	}
+	m.CloseAll()
+	if err := m.SweepBranch(context.Background(), br); err != nil {
+		t.Fatalf("SweepBranch(nil prov) = %v", err)
+	}
+	if _, err := m.Revoke(sA.ID, ""); !errors.Is(err, tunnel.ErrSessionNotFound) {
+		t.Fatalf("Revoke already closed = %v", err)
+	}
 }

@@ -459,6 +459,7 @@ func (s *Service) dropInheritedUsers(ctx context.Context, br domain.Branch, srv 
 			return fmt.Errorf("drop inherited user %s: %w", u, err)
 		}
 	}
+	s.dropBranchTunnelUsers(ctx, srv, spec)
 	return nil
 }
 

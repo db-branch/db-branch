@@ -202,7 +202,11 @@ func (s *Service) beginUpgrade(ctx context.Context, req UpgradeRequest) (domain.
 		return br, err
 	}
 	br.Status = domain.BranchUpgrading
-	return br, s.Store.PutBranch(ctx, br)
+	if err := s.Store.PutBranch(ctx, br); err != nil {
+		return br, err
+	}
+	s.closeBranchTunnels(br.Name.String(), "branch_upgraded")
+	return br, nil
 }
 
 // settleUpgrade puts a branch whose upgrade did not start back to ready.

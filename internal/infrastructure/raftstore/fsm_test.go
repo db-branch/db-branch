@@ -692,7 +692,7 @@ func TestProtocol_未使用の版を予約せず新機能は現行より大き�
 		t.Fatal("fsm.go reserves protocol numbers; new features take the next number above Protocol instead")
 	}
 	// Every protocol a domain constant names is one this binary speaks.
-	for _, p := range []int{domain.ProtocolBranchRuntime, domain.ProtocolBranchPause, domain.ProtocolRuntimeModules, domain.ProtocolModuleForget, domain.ProtocolBranchOwnerID, domain.ProtocolSessionRevocation, domain.ProtocolBranchFork, domain.ProtocolBranchMerge, domain.ProtocolJoinToken, domain.ProtocolPersonalTokenRoles} {
+	for _, p := range []int{domain.ProtocolBranchRuntime, domain.ProtocolBranchPause, domain.ProtocolRuntimeModules, domain.ProtocolModuleForget, domain.ProtocolBranchOwnerID, domain.ProtocolSessionRevocation, domain.ProtocolBranchFork, domain.ProtocolBranchMerge, domain.ProtocolJoinToken, domain.ProtocolPersonalTokenRoles, domain.ProtocolDBConfigOverride, domain.ProtocolTunnelRevocation} {
 		if p > raftstore.Protocol {
 			t.Fatalf("protocol %d is above Protocol %d", p, raftstore.Protocol)
 		}
@@ -1229,5 +1229,25 @@ func TestFSM_以前の版が書いた試用の開始は読み飛ばして何も�
 	}
 	if len(f.State().Settings) != 0 {
 		t.Errorf("settings = %v", f.State().Settings)
+	}
+}
+
+func TestFSM_revoke_principal_tunnelsはProtocol40を要求しOnApplyを呼ぶ(t *testing.T) {
+	cmd := raftstore.RevokePrincipalTunnels("user:alice@example.com", "user_disabled")
+	if got := cmd.Needs(); got != domain.ProtocolTunnelRevocation {
+		t.Fatalf("Needs() = %d, want %d", got, domain.ProtocolTunnelRevocation)
+	}
+	if raftstore.Protocol != domain.ProtocolTunnelRevocation {
+		t.Fatalf("Protocol = %d, want %d", raftstore.Protocol, domain.ProtocolTunnelRevocation)
+	}
+	f := raftstore.NewFSM()
+	var seen []raftstore.Command
+	f.OnApply = func(c raftstore.Command) { seen = append(seen, c) }
+	apply(t, f, cmd)
+	if len(seen) != 1 || seen[0].Op != "revoke_principal_tunnels" || seen[0].Name != "user:alice@example.com" || seen[0].Key != "user_disabled" {
+		t.Fatalf("seen = %+v", seen)
+	}
+	if _, ok := f.Apply(&raft.Log{Data: []byte(`{"op":"revoke_principal_tunnels"}`)}).(error); !ok {
+		t.Error("revoke_principal_tunnels without owner id must fail")
 	}
 }
