@@ -666,6 +666,7 @@ export const ja: Record<string, string> = {
   "Wrong user name or password.": "ユーザー名またはパスワードが違います。",
   "Password sign-in is turned off. Sign in with SSO.": "パスワードでのログインは無効です。SSO でログインしてください。",
   "That node is not in the cluster.": "そのノードはクラスターにありません。",
+  "The target cluster node is unreachable.": "対象のクラスターノードに接続できません。",
   "The license key is invalid.": "ライセンスキーが無効です。",
   "The request or input is invalid.": "入力内容またはリクエストが正しくありません。",
   "Content-Length is required for the upload.": "ファイルサイズ（Content-Length）が指定されていません。",
@@ -738,6 +739,7 @@ export const ja: Record<string, string> = {
   "Content-Type must be application/json.": "Content-Type には application/json を指定してください。",
   "This module is no longer offered, so it cannot be installed.": "このモジュールは提供を終了したため、導入できません。",
   "This upgrade path is not allowed.": "このアップグレード経路は許可されていません。",
+  "HTTP/1.1 is required for this connection.": "この接続には HTTP/1.1 が必要です。",
   "The password is too weak. Use at least 12 characters.": "パスワードが短すぎるか脆弱です。12 文字以上にしてください。",
 
   // Users page sentences
