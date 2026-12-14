@@ -10,15 +10,18 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/clientapp"
+	"github.com/db-branch/db-branch/internal/infrastructure/tunnelws"
 	"github.com/db-branch/db-branch/internal/interface/cli"
 )
 
@@ -85,4 +88,73 @@ func TestConfigure_リモートフックを構築し疎通できる(t *testing.T
 	if err := c.Do(context.Background(), "GET", "/v1/capabilities", nil, &out); err != nil || out.Version != "1.0.0" {
 		t.Fatalf("Do = (%+v, %v)", out, err)
 	}
+	opts := cli.RemoteOptions{URL: srv.URL, PinnedSHA256: sum.SHA256}
+	if err := app.OAuthJSON(context.Background(), opts, "/oauth/register", map[string]any{}, &out); err != nil || out.Version != "1.0.0" {
+		t.Fatalf("OAuthJSON = (%+v, %v)", out, err)
+	}
+	if err := app.OAuthPostForm(context.Background(), opts, "/oauth/token", url.Values{"k": {"v"}}, &out); err != nil || out.Version != "1.0.0" {
+		t.Fatalf("OAuthPostForm = (%+v, %v)", out, err)
+	}
+
+	// DialTunnel error cases & live WebSocket+yamux forwarding.
+	if _, err := app.DialTunnel(context.Background(), cli.TunnelDialOptions{Remote: cli.RemoteOptions{URL: "http://bad"}}); err == nil {
+		t.Error("DialTunnel invalid URL should fail")
+	}
+	echoLn, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer echoLn.Close()
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) { defer conn.Close(); _, _ = io.Copy(conn, conn) }(c)
+		}
+	}()
+	wsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = tunnelws.ServeHTTP(r.Context(), w, r, tunnelws.ServerOptions{TargetAddr: echoLn.Addr().String(), IdleTimeout: 5 * time.Second})
+	}))
+	wsSrv.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	wsSrv.StartTLS()
+	defer wsSrv.Close()
+
+	if _, err := app.DialTunnel(context.Background(), cli.TunnelDialOptions{
+		Remote:      cli.RemoteOptions{URL: wsSrv.URL, Token: "dbb_1", PinnedSHA256: "0000"},
+		WSPath:      "/connect",
+		LocalListen: "127.0.0.1:0",
+	}); err == nil {
+		t.Error("DialTunnel with mismatched TLS pin should fail")
+	}
+	if _, err := app.DialTunnel(context.Background(), cli.TunnelDialOptions{
+		Remote:      cli.RemoteOptions{URL: wsSrv.URL, Token: "dbb_1", PinnedSHA256: sum.SHA256},
+		WSPath:      "/connect",
+		LocalListen: "bad-listen-addr",
+	}); err == nil {
+		t.Error("DialTunnel with invalid LocalListen should fail")
+	}
+
+	sess, err := app.DialTunnel(context.Background(), cli.TunnelDialOptions{
+		Remote: cli.RemoteOptions{URL: wsSrv.URL, Token: "dbb_1", PinnedSHA256: sum.SHA256},
+		WSPath: "/v1/branches/main/tunnels/tun_1/connect", Ticket: "tik", LocalListen: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("DialTunnel = %v", err)
+	}
+	tCtx, tCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- sess.Serve(tCtx) }()
+
+	tc, err := net.DialTimeout("tcp", sess.Addr(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tc.Write([]byte("wire"))
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(tc, buf); err != nil || string(buf) != "wire" {
+		t.Fatalf("wire echo = (%q, %v)", buf, err)
+	}
+	_ = tc.Close()
+	tCancel()
+	_ = sess.Close()
+	<-done
 }

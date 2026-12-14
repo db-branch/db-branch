@@ -97,13 +97,16 @@ func (a *App) readLoginToken(tokenFlag string, tokenStdin bool) (string, error) 
 
 func (a *App) loginCommand() *cobra.Command {
 	var tokenFlag, trustSHAFlag string
-	var tokenStdin, noUse bool
+	var tokenStdin, noUse, oauthFlow, noBrowser bool
 
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Save a remote db-branch server URL and API token to a profile",
+		Short: "Save a remote db-branch server URL and credentials to a profile",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if oauthFlow && (tokenFlag != "" || tokenStdin) {
+				return errors.New("cannot combine --oauth with --token or --token-stdin")
+			}
 			cfgStore, secStore, err := a.clientStores()
 			if err != nil {
 				return err
@@ -122,9 +125,12 @@ func (a *App) loginCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			token, err := a.readLoginToken(tokenFlag, tokenStdin)
-			if err != nil {
-				return err
+			var token string
+			if !oauthFlow {
+				token, err = a.readLoginToken(tokenFlag, tokenStdin)
+				if err != nil {
+					return err
+				}
 			}
 			caCert := firstNonEmpty(a.caFlag, a.getenv("DB_BRANCH_CA"))
 			trustPin := firstNonEmpty(trustSHAFlag, a.getenv("DB_BRANCH_TLS_SHA256"))
@@ -139,6 +145,15 @@ func (a *App) loginCommand() *cobra.Command {
 			pinnedSHA, err := a.resolveLoginTLS(cmd.Context(), serverURL, caCert, trustPin, existing, hasExisting)
 			if err != nil {
 				return err
+			}
+			secretToSave := token
+			if oauthFlow {
+				token, secretToSave, err = a.runOAuthLogin(cmd.Context(), RemoteOptions{
+					URL: serverURL, CACert: caCert, PinnedSHA256: pinnedSHA,
+				}, noBrowser)
+				if err != nil {
+					return err
+				}
 			}
 			c, err := a.buildRemoteClient(RemoteOptions{
 				URL: serverURL, Token: token, CACert: caCert, PinnedSHA256: pinnedSHA,
@@ -164,7 +179,7 @@ func (a *App) loginCommand() *cobra.Command {
 				return fmt.Errorf("login authentication check failed: %w", err)
 			}
 
-			storage, warn, err := secStore.Save(profName, token)
+			storage, warn, err := secStore.Save(profName, secretToSave)
 			if err != nil {
 				return fmt.Errorf("save token: %w", err)
 			}
@@ -197,6 +212,8 @@ func (a *App) loginCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&tokenFlag, "token", "", "API token (insecure in process lists; prefer --token-stdin or prompt)")
 	cmd.Flags().BoolVar(&tokenStdin, "token-stdin", false, "read API token from standard input")
+	cmd.Flags().BoolVar(&oauthFlow, "oauth", false, "sign in interactively using OAuth 2.1 (PKCE) in a browser")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print authorization URL instead of launching a browser (with --oauth)")
 	cmd.Flags().StringVar(&trustSHAFlag, "trust-sha256", "", "trust a self-signed server certificate matching this SHA-256 fingerprint")
 	cmd.Flags().BoolVar(&noUse, "no-use", false, "do not switch current_profile to this profile")
 	return cmd
@@ -269,7 +286,7 @@ func (a *App) logoutCommand() *cobra.Command {
 		Use:   "logout",
 		Short: "Remove saved local API token(s) from the keychain or credentials file",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfgStore, secStore, err := a.clientStores()
 			if err != nil {
 				return err
@@ -291,13 +308,24 @@ func (a *App) logoutCommand() *cobra.Command {
 				}
 				targets = []string{name}
 			}
+			hadStaticToken := false
 			for _, name := range targets {
+				rawSecret, _ := secStore.Load(name)
+				isOAuth, warn := a.revokeStoredOAuth(cmd.Context(), cfg.Profiles[name], rawSecret)
+				if warn != "" {
+					fmt.Fprintf(a.Stderr, "Warning: %s\n", warn)
+				}
+				if !isOAuth && rawSecret != "" {
+					hadStaticToken = true
+				}
 				if err := secStore.Delete(name); err != nil {
 					return err
 				}
 				fmt.Fprintf(a.Stdout, "Removed local credentials for profile %q.\n", name)
 			}
-			fmt.Fprintln(a.Stderr, "Note: server-side API tokens are not revoked automatically; revoke them on the server if no longer needed.")
+			if hadStaticToken {
+				fmt.Fprintln(a.Stderr, "Note: server-side API tokens are not revoked automatically; revoke them on the server if no longer needed.")
+			}
 			return nil
 		},
 	}

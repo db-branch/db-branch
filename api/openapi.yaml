@@ -78,9 +78,11 @@ info:
     | 422 | `upgrade_not_allowed` | The branch upgrade is not one db-branch does |
     | 422 | `query_failed` | The SQL statement failed |
     | 422 | `invalid_license`, `license_unusable`, `restore_failed` | The key or backup cannot be used |
+    | 426 | `upgrade_required` | HTTP/1.1 is required for the WebSocket tunnel upgrade |
     | 403 | `seat_limit` | The license's seats (people who signed in during the last 30 days) are used up: a new person cannot be added or sign in for the first time. Nobody already counted, and never the built-in `admin`, is refused |
-    | 429 | `rate_limited`, `quota_exceeded` | Too many attempts (`Retry-After`), or per-user branch quota reached |
+    | 429 | `rate_limited`, `quota_exceeded` | Too many attempts (`Retry-After`), or per-user branch or tunnel quota reached |
     | 501 | `not_implemented`, `cannot_verify` | Not available on this node or build |
+    | 502 | `node_unreachable` | The member node holding the branch could not be reached for tunnel forwarding |
     | 502 | `signature_invalid` | Upstream repository PGP/GPG signature verification failed |
     | 502 | `upstream_unreachable` | Upstream package repository or downloads page could not be reached |
     | 502 | `download_failed` | Downloading or verifying an archive's SHA-256 digest or size failed |
@@ -757,6 +759,84 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
         '422':
           description: 'query_failed: the statement failed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/branches/{name}/tunnels:
+    post:
+      tags: [branches]
+      operationId: createTunnel
+      summary: Create an HTTPS WebSocket tunnel session for a branch
+      x-dbb-action: branch.tunnel
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Allocates a short-lived single-use tunnel session and ticket to forward the database port of a `ready` branch over HTTPS WebSocket (`GET /v1/branches/{name}/tunnels/{id}/connect`). Requires the `tunnel` module to be installed, enabled, and licensed.
+
+        **Action:** `branch.tunnel`. Allowed for `full` and `branches` tokens, branch owners, teammates sharing branches, and admins (even on `open` branches, non-owners are refused).
+      parameters:
+        - {$ref: '#/components/parameters/BranchName'}
+      responses:
+        '201':
+          description: Tunnel session created with single-use WebSocket ticket and credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TunnelSession'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'conflict: the branch is not `ready`; or feature_not_supported: the tunnel module is not installed, enabled, or licensed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '429':
+          description: 'quota_exceeded: per-node or per-user tunnel limit reached.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/branches/{name}/tunnels/{id}/connect:
+    get:
+      tags: [branches]
+      operationId: connectTunnel
+      summary: Upgrade to a multiplexed WebSocket tunnel stream for a branch
+      x-dbb-action: branch.tunnel
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Upgrades an HTTP/1.1 Bearer-authenticated request to WebSocket carrying `yamux` multiplexed TCP streams to the branch's database port. Strictly forbids Cookie auth and browser `Origin` headers, and requires the single-use `X-Db-Branch-Tunnel-Ticket` header from `POST /v1/branches/{name}/tunnels`.
+
+        **Action:** `branch.tunnel`. Allowed for `full` and `branches` tokens and the user who created the tunnel session.
+      parameters:
+        - {$ref: '#/components/parameters/BranchName'}
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '101':
+          description: Switching Protocols to WebSocket binary yamux stream.
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: not_found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 'feature_not_supported: the tunnel module is not installed, enabled, or licensed.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '426':
+          description: 'upgrade_required: HTTP/1.1 is required for WebSocket upgrade.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502':
+          description: 'node_unreachable: failed to relay tunnel upgrade to the branch owner node.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -4760,6 +4840,20 @@ components:
       required: [sql]
       additionalProperties: false
       example: {sql: 'SELECT id, email FROM users ORDER BY id', max_rows: 100}
+    TunnelSession:
+      type: object
+      required: [tunnel_id, ticket, expires_in, max_ttl, engine, host, user, password, ws_path]
+      properties:
+        tunnel_id: {type: string}
+        ticket: {type: string, description: Single-use secret passed in X-Db-Branch-Tunnel-Ticket on /connect.}
+        expires_in: {type: integer, description: Handshake timeout in seconds.}
+        max_ttl: {type: integer, description: Maximum tunnel lifetime in seconds.}
+        engine: {type: string}
+        host: {type: string}
+        database: {type: string}
+        user: {type: string}
+        password: {type: string}
+        ws_path: {type: string}
     QueryResult:
       type: object
       properties:

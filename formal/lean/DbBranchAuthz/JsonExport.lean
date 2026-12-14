@@ -68,6 +68,8 @@ def Endpoint.toString : Endpoint → String
   | .branchConfigRead       => "branch_config_read"
   | .branchDSN              => "branch_dsn"
   | .branchQuery            => "branch_query"
+  | .branchTunnelCreate     => "branch_tunnel_create"
+  | .branchTunnelConnect    => "branch_tunnel_connect"
   | .branchCreate           => "branch_create"
   | .branchReset            => "branch_reset"
   | .branchDelete           => "branch_delete"
@@ -187,7 +189,7 @@ def allEndpoints : List Endpoint :=
   [ .healthz, .readyz, .tlsPem, .authMethods
   , .authLogin, .authSession, .authLogout, .authPassword, .authReset
   , .userList, .userCreate, .userGet, .userPatch, .userResetPassword, .userDelete
-  , .branchList, .branchGet, .branchConfigRead, .branchDSN, .branchQuery, .branchCreate
+  , .branchList, .branchGet, .branchConfigRead, .branchDSN, .branchQuery, .branchTunnelCreate, .branchTunnelConnect, .branchCreate
   , .branchReset, .branchDelete, .branchExtend, .branchPause, .branchResume
   , .branchCheckpointRead, .branchCheckpointCreate, .branchCheckpointDelete
   , .branchRestore, .branchUpgrade, .branchFork, .branchMerge, .branchRecreate
@@ -298,6 +300,7 @@ def Feature.toString : Feature → String
   | .masking => "masking"
   | .history => "history"
   | .diff    => "diff"
+  | .tunnel  => "tunnel"
 
 def LicenseState.toString : LicenseState → String
   | .valid     => "valid"
@@ -309,7 +312,7 @@ def allPlans : List Plan :=
   [.lite, .team, .business, .startup, .growth, .enterprise, .emptyPlan, .unknownPlan]
 
 def allFeatures : List Feature :=
-  [.users, .audit, .sso, .masking, .history, .diff]
+  [.users, .audit, .sso, .masking, .history, .diff, .tunnel]
 
 def moduleSets : List (List String) :=
   [[], ["*"], ["masking"], ["diff"], ["masking", "diff"]]

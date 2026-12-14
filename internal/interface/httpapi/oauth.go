@@ -42,6 +42,7 @@ type OAuth interface {
 const (
 	pathOAuthProtectedResource    = "/.well-known/oauth-protected-resource"
 	pathOAuthProtectedResourceMCP = "/.well-known/oauth-protected-resource/v1/mcp"
+	pathOAuthProtectedResourceV1  = "/.well-known/oauth-protected-resource/v1"
 	pathOAuthAuthServer           = "/.well-known/oauth-authorization-server"
 	pathOAuthRegister             = "/oauth/register"
 	pathOAuthAuthorize            = "/oauth/authorize"
@@ -68,7 +69,7 @@ type oauthFlow struct {
 
 func (s *Server) handleOAuthPublic(w http.ResponseWriter, r *http.Request) bool {
 	switch r.URL.Path {
-	case pathOAuthProtectedResource, pathOAuthProtectedResourceMCP:
+	case pathOAuthProtectedResource, pathOAuthProtectedResourceMCP, pathOAuthProtectedResourceV1:
 		if r.Method == http.MethodGet {
 			s.oauthProtectedResource(w, r)
 			return true
@@ -203,13 +204,19 @@ func (s *Server) oauthProtectedResource(w http.ResponseWriter, r *http.Request) 
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	resource := origin + "/v1/mcp"
+	resourceName := "db-branch MCP"
+	if r.URL.Path == pathOAuthProtectedResourceV1 {
+		resource = origin + "/v1"
+		resourceName = "db-branch CLI"
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":                 origin + "/v1/mcp",
+		"resource":                 resource,
 		"authorization_servers":    []string{origin},
 		"scopes_supported":         []string{domain.ScopeBranches},
 		"bearer_methods_supported": []string{"header"},
-		"resource_name":            "db-branch MCP",
+		"resource_name":            resourceName,
 	})
 }
 
@@ -351,13 +358,11 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirectErr("invalid_scope", err.Error())
 		return
 	}
-	wantResource := origin + "/v1/mcp"
-	resource := q.Get("resource")
-	if resource != "" && resource != wantResource {
-		redirectErr("invalid_target", "resource must be "+wantResource)
+	resource, ok := validateOAuthTargetResource(origin, q.Get("resource"), true)
+	if !ok {
+		redirectErr("invalid_target", "resource must be "+origin+"/v1/mcp or "+origin+"/v1")
 		return
 	}
-	resource = wantResource
 
 	flowID := randomHex(12)
 	flow := oauthFlow{
@@ -521,10 +526,9 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
 	}
-	wantResource := origin + "/v1/mcp"
-	resource := r.PostForm.Get("resource")
-	if resource != "" && resource != wantResource {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource must be "+wantResource)
+	resource, ok := validateOAuthTargetResource(origin, r.PostForm.Get("resource"), false)
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource must be "+origin+"/v1/mcp or "+origin+"/v1")
 		return
 	}
 
@@ -644,13 +648,36 @@ func (s *Server) authenticateOAuthBearer(ctx context.Context, r *http.Request, r
 	if err != nil {
 		return ext.Principal{}, err
 	}
-	if r.URL.Path != "/v1/mcp" {
-		return ext.Principal{}, ext.ErrUnauthenticated
-	}
 	if !s.oauthResourceAllowed(ctx, r, grant.Resource) {
 		return ext.Principal{}, ext.ErrUnauthenticated
 	}
 	return s.resolvePrincipal(ctx, p)
+}
+
+func validateOAuthTargetResource(origin, raw string, defaultToMCP bool) (string, bool) {
+	wantMCP := origin + "/v1/mcp"
+	wantV1 := origin + "/v1"
+	switch raw {
+	case "":
+		if defaultToMCP {
+			return wantMCP, true
+		}
+		return "", true
+	case wantMCP, wantV1:
+		return raw, true
+	default:
+		return "", false
+	}
+}
+
+func oauthResourcePathMatches(reqPath, resPath string) bool {
+	if resPath == "/v1/mcp" {
+		return reqPath == "/v1/mcp"
+	}
+	if resPath == "/v1" {
+		return (reqPath == "/v1" || strings.HasPrefix(reqPath, "/v1/")) && reqPath != "/v1/mcp" && !strings.HasPrefix(reqPath, "/v1/mcp/")
+	}
+	return false
 }
 
 func (s *Server) oauthResourceAllowed(ctx context.Context, r *http.Request, grantResource string) bool {
@@ -658,14 +685,17 @@ func (s *Server) oauthResourceAllowed(ctx context.Context, r *http.Request, gran
 	if err != nil {
 		return false
 	}
-	if grantResource == origin+"/v1/mcp" {
-		return true
+	switch grantResource {
+	case origin + "/v1/mcp":
+		return oauthResourcePathMatches(r.URL.Path, "/v1/mcp")
+	case origin + "/v1":
+		return oauthResourcePathMatches(r.URL.Path, "/v1")
 	}
 	// In multi-node cluster mode without an explicit PublicURL, allow a grant
-	// minted on another member node's /v1/mcp endpoint.
+	// minted on another member node's /v1/mcp or /v1 endpoint.
 	if s.Cluster != nil && (s.PublicURL == nil || strings.TrimSpace(s.PublicURL()) == "") {
 		u, uerr := url.Parse(grantResource)
-		if uerr == nil && strings.EqualFold(u.Scheme, "https") && u.Path == "/v1/mcp" && u.RawQuery == "" && u.Fragment == "" {
+		if uerr == nil && strings.EqualFold(u.Scheme, "https") && oauthResourcePathMatches(r.URL.Path, u.Path) && u.RawQuery == "" && u.Fragment == "" {
 			if s.isAllowedOAuthHost(ctx, u.Hostname(), u.Port()) {
 				return true
 			}

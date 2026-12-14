@@ -174,7 +174,8 @@ theorem prop2_branches_token_denies_all_unlisted_endpoints (req : AuthRequest)
         cases hGet : req.endpoint.isGet <;>
         cases hMust : req.endpoint.allowedBeforePasswordChange <;>
         cases hMask : (req.endpoint == .baseMask) <;>
-        simp [evalRequest, hChan, hAuth, hSess, hNotPre, hNotLogin, hNotPubExt, hGet, hMust, hMask,
+        cases hTun : (req.endpoint == .branchTunnelConnect) <;>
+        simp [evalRequest, hChan, hAuth, hSess, hNotPre, hNotLogin, hNotPubExt, hGet, hMust, hMask, hTun,
           hRole, Decision.deny, evalGuarded_scopeBranches_denied _ _ _ _ _ _ _ _ hNotAllowed]
     · cases hMask : (req.endpoint == .baseMask) <;>
         simp [evalRequest, hChan, hAuth, hNotPre, hNotLogin, hNotPubExt, hRole, hMask, Decision.deny,
@@ -370,11 +371,13 @@ theorem prop5_socket_only_public_http_denied (req : AuthRequest)
     cases hEp : req.endpoint <;> simp_all [Endpoint.isSocketOnly, Endpoint.allowedBeforePasswordChange]
   have hNotGet : req.endpoint.isGet = false := by
     cases hEp : req.endpoint <;> simp_all [Endpoint.isSocketOnly, Endpoint.isGet]
+  have hNotTunnel : (req.endpoint == .branchTunnelConnect) = false := by
+    cases hEp : req.endpoint <;> simp_all [Endpoint.isSocketOnly]
   cases hAuth : req.authKind
   · simp [evalRequest, hChan, hAuth, hNotPre, hNotLogin, hNotPubExt, hNotAnon, Decision.deny]
   · cases hSess : req.sessState <;>
       cases hMask : (req.endpoint == .baseMask) <;>
-      simp [evalRequest, hChan, hAuth, hSess, hNotPre, hNotLogin, hNotPubExt, hNotMust, hNotGet, hMask,
+      simp [evalRequest, hChan, hAuth, hSess, hNotPre, hNotLogin, hNotPubExt, hNotMust, hNotGet, hNotTunnel, hMask,
         Decision.deny, evalGuarded_socketOnly_false _ _ _ _ _ _ _ _ hSockOnly]
   · cases hLocRole : (req.role == .localPrincipal) <;>
       cases hMask : (req.endpoint == .baseMask) <;>
@@ -427,10 +430,11 @@ theorem prop6_must_change_other_endpoints_denied (req : AuthRequest)
     (hMust : req.sessState = .mustChange)
     (hNotPre : req.endpoint.isPreMuxPublic = false)
     (hNotLogin : req.endpoint.isLogin = false)
-    (hNotAllowed : req.endpoint.allowedBeforePasswordChange = false) :
+    (hNotAllowed : req.endpoint.allowedBeforePasswordChange = false)
+    (hNotTunnel : req.endpoint ≠ .branchTunnelConnect) :
     evalRequest req = Decision.deny .passwordChangeRequired := by
   cases hPub : req.endpoint.isPublicExt <;>
-    simp [evalRequest, hChan, hAuth, hMust, hNotPre, hNotLogin, hPub, hNotAllowed]
+    simp [evalRequest, hChan, hAuth, hMust, hNotPre, hNotLogin, hPub, hNotAllowed, hNotTunnel]
 
 /-! ## Property 7: Session Logout & Token Revocation Across Nodes & Restarts -/
 
@@ -748,10 +752,18 @@ theorem prop8_general_user_must_change_restricted (r : Role) (ep : Endpoint)
     (hNotLogin : ep.isLogin = false)
     (hNotPub : ep.isPublicExt = false)
     (hNotAllowed : ep.allowedBeforePasswordChange = false)
+    (hNotTunnel : ep ≠ .branchTunnelConnect)
     (_hNotLoc : r ≠ .localPrincipal) :
     evalRequest ⟨.publicHTTP, .sessionCookie, r, false, .mustChange, ep, .other⟩ =
       Decision.deny .passwordChangeRequired := by
-  simp [evalRequest, hNotPre, hNotLogin, hNotPub, hNotAllowed]
+  simp [evalRequest, hNotPre, hNotLogin, hNotPub, hNotAllowed, hNotTunnel]
+
+/-- TUNNEL-P1: Tunnel WebSocket `/connect` strictly rejects Cookie authentication
+    for every session state (preventing CSWSH via browser cookies). -/
+theorem prop_tunnel_connect_forbids_cookie (r : Role) (isTok : Bool) (st : SessState) (rel : OwnerRel) :
+    evalRequest ⟨.publicHTTP, .sessionCookie, r, isTok, st, .branchTunnelConnect, rel⟩ =
+      Decision.deny .unauthenticated := by
+  simp [evalRequest, Endpoint.isPreMuxPublic, Endpoint.isLogin]
 
 /-- F-14 helper: disabling a user immediately ends their existing cookie sessions
     and personal API tokens when `st.users` has unique user IDs. -/

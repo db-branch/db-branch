@@ -52,6 +52,7 @@ export const ERROR_CODES: Record<string, string> = {
   no_space: "Not enough free disk or ZFS pool space.",
   not_clustered: "This node is not in a cluster.",
   node_not_found: "That node is not in the cluster.",
+  node_unreachable: "The target cluster node is unreachable.",
   not_found: "Not found.",
   not_implemented: "This feature is not available on this node.",
   not_initialized: "This node is not initialized yet.",
@@ -79,6 +80,7 @@ export const ERROR_CODES: Record<string, string> = {
   unclean_shutdown: "The server did not shut down cleanly.",
   unsupported_media_type: "Content-Type must be application/json.",
   upgrade_not_allowed: "This upgrade path is not allowed.",
+  upgrade_required: "HTTP/1.1 is required for this connection.",
   weak_password: "The password is too weak. Use at least 12 characters.",
 };
 

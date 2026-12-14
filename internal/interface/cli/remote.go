@@ -219,9 +219,15 @@ func (a *App) resolveRemoteOptions() (RemoteOptions, error) {
 	}
 	tok := explicitToken
 	if tok == "" {
-		tok, err = secStore.Load(profName)
+		rawSecret, err := secStore.Load(profName)
 		if err != nil {
 			return RemoteOptions{}, fmt.Errorf("load token for profile %q: %w (re-run `db-branch login --profile %s`)", profName, err, profName)
+		}
+		tok, err = a.refreshOAuthToken(context.Background(), secStore, profName, RemoteOptions{
+			URL: serverURL, CACert: ca, PinnedSHA256: pin,
+		}, rawSecret)
+		if err != nil {
+			return RemoteOptions{}, err
 		}
 	}
 	return RemoteOptions{

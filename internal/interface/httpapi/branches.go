@@ -484,6 +484,9 @@ func (s *Server) branchAction(w http.ResponseWriter, r *http.Request, svc Branch
 func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	s.branchAction(w, r, svc, n, "branch.reset", domain.Branch.CanReset,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
+			if s.Tunnels != nil {
+				s.Tunnels.CloseBranch(n.String())
+			}
 			_, err := svc.ResetBranch(ctx, n, report)
 			return err
 		})
@@ -492,6 +495,9 @@ func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branche
 func (s *Server) pauseBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	s.branchAction(w, r, svc, n, "branch.pause", domain.Branch.CanPause,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
+			if s.Tunnels != nil {
+				s.Tunnels.CloseBranch(n.String())
+			}
 			_, err := svc.PauseBranch(ctx, n, report)
 			return err
 		})
@@ -514,6 +520,9 @@ func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request, svc Branch
 	}
 	s.branchAction(w, r, svc, n, "branch.delete", check,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
+			if s.Tunnels != nil {
+				s.Tunnels.CloseBranch(n.String())
+			}
 			return svc.DeleteBranch(ctx, n, report)
 		})
 }

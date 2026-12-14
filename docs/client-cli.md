@@ -126,6 +126,31 @@ db-branch connect mybranch --format workbench
 db-branch connect mybranch --format tableplus [--include-password]
 ```
 
+### `login --oauth`（OAuth 2.1 PKCE ブラウザログイン）
+
+```sh
+# ブラウザでサインイン＋同意画面を開き、PKCE で /v1 リソース向けトークンを保存
+db-branch login --server https://db.example.com:7080 --oauth [--no-browser]
+```
+
+- 保存された OAuth トークンの有効期限が近づくと後続コマンド実行時に自動リフレッシュされ、`db-branch logout` でサーバー側のトークンも失効します。
+
+### `tunnel`（HTTPS WebSocket DB ポート転送）
+
+```sh
+# 127.0.0.1:<port> を待ち受け、ブランチの DB ポートへ HTTPS 経由で転送（別ノードのブランチも :7070 mTLS 経由で自動中継）
+db-branch tunnel mybranch [--local-port 15432]
+
+# JSON 形式で接続先情報（host, port, user, password, url 等）を出力しながら待ち受ける
+db-branch tunnel mybranch -o json
+
+# サブコマンド実行中のみトンネルを開き、コマンド終了時に自動で閉じる（マイグレーションや CI に最適）
+db-branch tunnel mybranch --exec "psql -c 'SELECT 1'"
+db-branch tunnel mybranch --exec "migrate up"
+```
+
+- 待ち受けアドレスは既定で `127.0.0.1` のみです。`--exec` には `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_ENGINE`, `DB_URL`（およびエンジン別に `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` や `MYSQL_HOST`/`MYSQL_TCP_PORT`/`MYSQL_USER`/`MYSQL_PWD`）が環境変数で渡されます。リバースプロキシ経由の構成については [tunnel-reverse-proxy.md](tunnel-reverse-proxy.md) を参照してください。
+
 ## リリースと署名・公証の設定（メンテナ向け）
 
 タグ `v*` を `main` 上で push すると [`.github/workflows/release.yml`](../.github/workflows/release.yml) が 6 ターゲットの単体バイナリをビルドし、GitHub Releases とパッケージマネージャ定義を生成します。

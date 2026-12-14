@@ -912,3 +912,125 @@ func respCode(t *testing.T, h http.Handler, method, target string) int {
 	h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
 	return rec.Code
 }
+
+func TestOAuth_CLI用のv1リソースでトークンを発行しRESTエンドポイントにアクセスできる(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	f, _, _, _, _ := oauthFixture(t, func() time.Time { return now })
+	f.srv.Host = "192.0.2.10"
+	f.srv.ConsolePort = 7080
+	h := f.srv.Handler(false)
+
+	// 1. Discovery metadata for /v1 resource.
+	resp, prm := send(t, h, "GET", "https://192.0.2.10:7080/.well-known/oauth-protected-resource/v1", nil, nil)
+	if resp.StatusCode != 200 || prm["resource"] != "https://192.0.2.10:7080/v1" {
+		t.Fatalf("v1 PRM = %d %v", resp.StatusCode, prm)
+	}
+
+	// 2. Register loopback CLI client.
+	resp, reg := send(t, h, "POST", "https://192.0.2.10:7080/oauth/register", map[string]any{
+		"client_name":                "db-branch CLI",
+		"redirect_uris":              []string{"http://127.0.0.1:54399/callback"},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+	}, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("register = %d %v", resp.StatusCode, reg)
+	}
+	cid := reg["client_id"].(string)
+
+	// 3. Authorize with resource=.../v1 redirects to consent (not invalid_target).
+	verifier := "cli-verifier-0123456789012345678901234567890123456789"
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {cid},
+		"redirect_uri":          {"http://127.0.0.1:54399/callback"},
+		"code_challenge_method": {"S256"},
+		"code_challenge":        {pkceS256(verifier)},
+		"scope":                 {domain.ScopeBranches},
+		"resource":              {"https://192.0.2.10:7080/v1"},
+		"state":                 {"s-cli"},
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "https://192.0.2.10:7080/oauth/authorize?"+q.Encode(), nil))
+	if rec.Code != 302 || !strings.Contains(rec.Header().Get("Location"), "/oauth/consent?flow=") {
+		t.Fatalf("authorize /v1 = %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// 4. Issue code with /v1 resource, exchange via /oauth/token, and call /v1/branches + /v1/tokens.
+	code, _, err := f.srv.OAuth.IssueCode(context.Background(), oauth.IssueCodeInput{
+		Principal: ext.Principal{ID: "admin", Roles: []string{"admin"}}, ClientID: cid,
+		RedirectURI: "http://127.0.0.1:54399/callback", CodeChallenge: pkceS256(verifier),
+		Scope: domain.ScopeBranches, Resource: "https://192.0.2.10:7080/v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	postForm := func(form url.Values) (int, map[string]any) {
+		req := httptest.NewRequest("POST", "https://192.0.2.10:7080/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	st, tokOut := postForm(url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {cid},
+		"redirect_uri": {"http://127.0.0.1:54399/callback"}, "code_verifier": {verifier},
+		"resource": {"https://192.0.2.10:7080/v1"},
+	})
+	if st != 200 {
+		t.Fatalf("token exchange /v1 = %d %v", st, tokOut)
+	}
+	at := tokOut["access_token"].(string)
+	if resp, _ := send(t, h, "GET", "https://192.0.2.10:7080/v1/branches", nil, bearer(at)); resp.StatusCode != 200 {
+		t.Errorf("CLI OAuth token on /v1/branches = %d, want 200", resp.StatusCode)
+	}
+	// Strict RFC 8707 separation: /v1 CLI token cannot access /v1/mcp.
+	if resp, _ := send(t, h, "POST", "https://192.0.2.10:7080/v1/mcp", map[string]any{}, bearer(at)); resp.StatusCode != 401 {
+		t.Errorf("CLI /v1 token on /v1/mcp = %d, want 401", resp.StatusCode)
+	}
+	// Scope whitelist still blocks admin-only /v1/tokens even on /v1 resource.
+	if resp, _ := send(t, h, "GET", "https://192.0.2.10:7080/v1/tokens", nil, bearer(at)); resp.StatusCode != 403 {
+		t.Errorf("CLI OAuth token on /v1/tokens = %d, want 403", resp.StatusCode)
+	}
+	st, refOut := postForm(url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {tokOut["refresh_token"].(string)},
+		"client_id": {cid}, "resource": {"https://192.0.2.10:7080/v1"},
+	})
+	if st != 200 || refOut["access_token"] == "" {
+		t.Fatalf("refresh /v1 = %d %v", st, refOut)
+	}
+	// Cross-node cluster /v1 grant accepted on peer node without PublicURL, and /v1/mcp grant rejected on /v1/branches.
+	peerCode, _, err := f.srv.OAuth.IssueCode(context.Background(), oauth.IssueCodeInput{
+		Principal: ext.Principal{ID: "admin", Roles: []string{"admin"}}, ClientID: cid,
+		RedirectURI: "http://127.0.0.1:54399/callback", CodeChallenge: pkceS256(verifier),
+		Scope: domain.ScopeBranches, Resource: "https://127.0.0.1:7080/v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerPair, _, err := f.srv.OAuth.ExchangeCode(context.Background(), oauth.ExchangeCodeInput{
+		Code: peerCode, ClientID: cid, RedirectURI: "http://127.0.0.1:54399/callback", CodeVerifier: verifier,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Cluster = &fakeCluster{}
+	if resp, _ := send(t, h, "GET", "https://192.0.2.10:7080/v1/branches", nil, bearer(peerPair.AccessToken)); resp.StatusCode != 200 {
+		t.Errorf("cluster peer /v1 token = %d, want 200", resp.StatusCode)
+	}
+	// Wrong path for /v1/mcp grant in cluster mode still denied.
+	mcpCode, _, _ := f.srv.OAuth.IssueCode(context.Background(), oauth.IssueCodeInput{
+		Principal: ext.Principal{ID: "admin", Roles: []string{"admin"}}, ClientID: cid,
+		RedirectURI: "http://127.0.0.1:54399/callback", CodeChallenge: pkceS256(verifier),
+		Scope: domain.ScopeBranches, Resource: "https://127.0.0.1:7080/v1/mcp",
+	})
+	mcpPair, _, _ := f.srv.OAuth.ExchangeCode(context.Background(), oauth.ExchangeCodeInput{
+		Code: mcpCode, ClientID: cid, RedirectURI: "http://127.0.0.1:54399/callback", CodeVerifier: verifier,
+	})
+	if resp, _ := send(t, h, "GET", "https://192.0.2.10:7080/v1/branches", nil, bearer(mcpPair.AccessToken)); resp.StatusCode != 401 {
+		t.Errorf("cluster peer /v1/mcp token on /v1/branches = %d, want 401", resp.StatusCode)
+	}
+}

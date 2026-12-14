@@ -72,6 +72,8 @@ inductive Endpoint where
   | branchConfigRead
   | branchDSN
   | branchQuery
+  | branchTunnelCreate
+  | branchTunnelConnect
   | branchCreate
   | branchReset
   | branchDelete
