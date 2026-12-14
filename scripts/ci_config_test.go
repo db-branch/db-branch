@@ -209,6 +209,117 @@ func TestReleaseWorkflow_debとSHA256SUMSをGitHubReleaseへ添付する(t *test
 	}
 }
 
+func TestReleaseWorkflow_クライアント配布は任意Secrets未設定でも失敗せずENABLE_CLIENT_RELEASEで制御される(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			If    string `yaml:"if"`
+			Steps []struct {
+				Uses string `yaml:"uses"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+
+	for _, name := range []string{"client-build-linux", "client-build-darwin", "client-build-windows", "client-release"} {
+		job, ok := wf.Jobs[name]
+		if !ok {
+			t.Fatalf("release.yml missing %s job", name)
+		}
+		if job.If != "vars.ENABLE_CLIENT_RELEASE != 'false'" {
+			t.Errorf("%s.if = %q, want %q", name, job.If, "vars.ENABLE_CLIENT_RELEASE != 'false'")
+		}
+	}
+
+	joinRuns := func(steps []struct {
+		Uses string `yaml:"uses"`
+		Run  string `yaml:"run"`
+	}) (string, bool) {
+		var runs []string
+		var hasUpload bool
+		for _, st := range steps {
+			if st.Run != "" {
+				runs = append(runs, st.Run)
+			}
+			if strings.HasPrefix(st.Uses, "actions/upload-artifact@") {
+				hasUpload = true
+			}
+		}
+		return strings.Join(runs, "\n"), hasUpload
+	}
+
+	linuxRuns, linuxUpload := joinRuns(wf.Jobs["client-build-linux"].Steps)
+	if !strings.Contains(linuxRuns, "scripts/package-client.sh") || !linuxUpload {
+		t.Errorf("client-build-linux missing package-client.sh or upload-artifact (upload=%v)", linuxUpload)
+	}
+
+	darwinRuns, darwinUpload := joinRuns(wf.Jobs["client-build-darwin"].Steps)
+	if !darwinUpload {
+		t.Errorf("client-build-darwin missing upload-artifact")
+	}
+	for _, want := range []string{`if [ -n "$MACOS_CERT_P12" ] && [ -n "$MACOS_CERT_PASSWORD" ]`, `if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]`, `shipping unsigned macOS binary`} {
+		if !strings.Contains(darwinRuns, want) {
+			t.Errorf("client-build-darwin missing optional-secret guard %q", want)
+		}
+	}
+
+	winRuns, winUpload := joinRuns(wf.Jobs["client-build-windows"].Steps)
+	if !winUpload {
+		t.Errorf("client-build-windows missing upload-artifact")
+	}
+	for _, want := range []string{`if ($env:WINDOWS_CERT_PFX -and $env:WINDOWS_CERT_PASSWORD)`, `shipping unsigned Windows binary`} {
+		if !strings.Contains(winRuns, want) {
+			t.Errorf("client-build-windows missing optional-secret guard %q", want)
+		}
+	}
+
+	relRuns, _ := joinRuns(wf.Jobs["client-release"].Steps)
+	for _, want := range []string{
+		"gh release upload",
+		"dist/client/*",
+		"scripts/push-manifest-repo.sh",
+		"HOMEBREW_TAP_TOKEN",
+		"SCOOP_BUCKET_TOKEN",
+	} {
+		if !strings.Contains(relRuns, want) {
+			t.Errorf("client-release missing %q", want)
+		}
+	}
+
+	pushScript, err := os.ReadFile(filepath.Join("..", "scripts", "push-manifest-repo.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(pushScript), "\n")
+	foundGuard, hasExit0 := false, false
+	for i, line := range lines {
+		if strings.TrimSpace(line) != `if [ -z "$token" ]; then` {
+			continue
+		}
+		foundGuard = true
+		for _, inner := range lines[i+1:] {
+			tr := strings.TrimSpace(inner)
+			if tr == "else" || strings.HasPrefix(tr, "elif ") || tr == "fi" {
+				break
+			}
+			if tr == "exit 0" {
+				hasExit0 = true
+				break
+			}
+		}
+		break
+	}
+	if !foundGuard || !hasExit0 {
+		t.Errorf("scripts/push-manifest-repo.sh must exit 0 inside `if [ -z \"$token\" ]; then ... fi` when token is unset")
+	}
+}
+
 func TestCI_docsOnlyスキップと必須チェックの構成が正しい(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
