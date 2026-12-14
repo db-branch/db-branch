@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_6_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_7_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -313,8 +313,62 @@ func TestDocs_CHANGELOGはv0_6_0からv0_4_5の見出しとProtocol注意を含�
 		subWants         map[string][]string
 		securityWants    []string
 		forbiddenPattern *regexp.Regexp
+		forbiddenReason  string
 		bodyWants        []string
 	}{
+		{
+			version:          "0.7.0",
+			headingRe:        regexp.MustCompile(`^## \[0\.7\.0\] - \d{4}-\d{2}-\d{2}$`),
+			forbiddenPattern: regexp.MustCompile(`(TUNNEL-P1|TUNNEL-P2|HISTORY-FORK-AT|F-11|Phase 2)`),
+			forbiddenReason:  "keep internal phase/feature tag",
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {
+					"Raft Protocol `39` → `40`",
+					"revoke_principal_tunnels",
+					"followers first and the leader last",
+					"0.6.x",
+					"pg_hba.conf",
+					"# BEGIN db-branch tunnel",
+					"db-branch-tunnel",
+					"db-branch-history",
+					"db-branch-auth",
+					"db-branch-audit",
+					"ENABLE_CLIENT_RELEASE",
+				},
+				"### Added": {
+					"db-branch login --oauth",
+					"db-branch tunnel",
+					"--local-port",
+					"--exec",
+					"_t_<12hex>",
+					"branch.tunnel",
+					"tunnel.read",
+					"tunnel.revoke",
+					"/v1/tunnels",
+					"/admin/tunnels",
+					"Tunnel",
+					"SSLRequest",
+					"direct_db_access",
+					"console.trusted_proxies",
+					"--at",
+					"--gtid",
+					"--before",
+					"--after",
+					"--record",
+					"--dry-run",
+					"fork_branch",
+					"Open as new branch",
+					"#200",
+					"#201",
+					"#202",
+				},
+			},
+			bodyWants: []string{
+				"docs/client-cli.md",
+				"docs/tunnel-reverse-proxy.md",
+				"docs/branch-fork.md",
+			},
+		},
 		{
 			version:   "0.6.0",
 			headingRe: regexp.MustCompile(`^## \[0\.6\.0\] - \d{4}-\d{2}-\d{2}$`),
@@ -519,7 +573,11 @@ func TestDocs_CHANGELOGはv0_6_0からv0_4_5の見出しとProtocol注意を含�
 		body := sec.body.String()
 		if s.forbiddenPattern != nil {
 			if m := s.forbiddenPattern.FindString(body); m != "" {
-				t.Errorf("CHANGELOG.md [%s] must not disclose attack detail %q", s.version, m)
+				reason := s.forbiddenReason
+				if reason == "" {
+					reason = "disclose attack detail"
+				}
+				t.Errorf("CHANGELOG.md [%s] must not %s %q", s.version, reason, m)
 			}
 		}
 		assertContainsAll(t, "CHANGELOG.md ["+s.version+"]", body, s.bodyWants, false)
