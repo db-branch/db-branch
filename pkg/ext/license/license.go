@@ -103,17 +103,18 @@ const (
 	FeatureMasking = "masking" // masking governance (masking, discontinued): in no plan, opt-in (see optIn)
 	FeatureHistory = "history" // recording a branch's changes and restoring to any point (history)
 	FeatureDiff    = "diff"    // comparing the data and schema of two branches (diff, discontinued)
+	FeatureTunnel  = "tunnel"  // HTTPS WebSocket DB port tunnel (tunnel)
 )
 
 // withoutAudit are the features of Free, Lite and Team: everything but the
 // audit log, which only Business has (2026-12-05). The plans differ in this
 // and in how many people use the paid modules (planUsers); FeatureMasking and
 // FeatureDiff are in no plan (see optIn).
-var withoutAudit = []string{FeatureUsers, FeatureSSO, FeatureHistory}
+var withoutAudit = []string{FeatureUsers, FeatureSSO, FeatureHistory, FeatureTunnel}
 
 var planFeatures = map[string][]string{
 	PlanFree: withoutAudit, Lite: withoutAudit, Team: withoutAudit,
-	Business: {FeatureUsers, FeatureAudit, FeatureSSO, FeatureHistory},
+	Business: {FeatureUsers, FeatureAudit, FeatureSSO, FeatureHistory, FeatureTunnel},
 }
 
 // optIn are features no plan includes (yet). A licence has one only when its

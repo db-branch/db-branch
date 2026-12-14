@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -76,6 +77,16 @@ type App struct {
 	Getenv func(string) string
 	// ExecCommand launches an interactive external DB client (defaults to os/exec).
 	ExecCommand func(name string, args []string, extraEnv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+	// Now returns the current time (defaults to time.Now).
+	Now func() time.Time
+	// OAuthJSON sends an unauthenticated JSON request to an OAuth endpoint.
+	OAuthJSON func(ctx context.Context, opts RemoteOptions, path string, in, out any) error
+	// OAuthPostForm sends a form-encoded POST request to an OAuth endpoint.
+	OAuthPostForm func(ctx context.Context, opts RemoteOptions, path string, form url.Values, out any) error
+	// OpenBrowser opens an authorization URL in a web browser.
+	OpenBrowser func(url string) error
+	// DialTunnel opens a WebSocket tunnel and binds a local loopback listener.
+	DialTunnel func(ctx context.Context, opts TunnelDialOptions) (TunnelSession, error)
 
 	configPath       string
 	clientConfigFlag string
@@ -118,7 +129,7 @@ func (a *App) rootCommand() *cobra.Command {
 		root.PersistentFlags().StringVar(&a.clientConfigFlag, "config", "", "path to client.toml")
 		root.AddCommand(
 			a.versionCommand(), a.loginCommand(), a.logoutCommand(), a.profileCommand(),
-			a.branchCommand(), a.baseCommand(), a.connectCommand(),
+			a.branchCommand(), a.baseCommand(), a.connectCommand(), a.tunnelCommand(),
 		)
 		return root
 	}
@@ -127,7 +138,7 @@ func (a *App) rootCommand() *cobra.Command {
 	root.AddCommand(
 		a.versionCommand(), a.loginCommand(), a.logoutCommand(), a.profileCommand(),
 		a.agentCommand(), a.initCommand(), a.adminCommand(), a.userCommand(),
-		a.branchCommand(), a.baseCommand(), a.configCommand(), a.connectCommand(), a.runtimeCommand(), a.clusterCommand(), a.routeCommand(), a.moduleCommand(), a.settingsCommand(), a.tokenCommand(), a.backupCommand(), a.updateCommand(),
+		a.branchCommand(), a.baseCommand(), a.configCommand(), a.connectCommand(), a.tunnelCommand(), a.runtimeCommand(), a.clusterCommand(), a.routeCommand(), a.moduleCommand(), a.settingsCommand(), a.tokenCommand(), a.backupCommand(), a.updateCommand(),
 	)
 	return root
 }

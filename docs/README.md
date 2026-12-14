@@ -26,7 +26,8 @@ The documents in this directory are written in **Japanese**. English user docume
 | [monitoring.md](monitoring.md) | Prometheus metrics and health endpoints |
 | [notifications.md](notifications.md) | Slack and webhook notifications and the events that trigger them |
 | [updates.md](updates.md) | Minor-version and 0.x-to-1.x cluster updates from the console or CLI |
-| [client-cli.md](client-cli.md) | Standalone remote client CLI (`login`, profiles, TOFU TLS, `connect`, cross-platform release & Homebrew/Scoop) |
+| [client-cli.md](client-cli.md) | Standalone remote client CLI (`login`, profiles, TOFU TLS, `connect`, `tunnel`, cross-platform release & Homebrew/Scoop) |
+| [tunnel-reverse-proxy.md](tunnel-reverse-proxy.md) | Reverse proxy setup guide for HTTPS WebSocket DB tunnels (Nginx, Caddy, HAProxy, HTTP/1.1 backend, `trusted_proxies`) |
 | [distribution.md](distribution.md) | The apt repository: user steps, contents, release pipeline and signing key handling |
 | [license-renewal.md](license-renewal.md) | Monthly and yearly license keys and how automatic renewal works |
 | [license-seats.md](license-seats.md) | Licenses count people, not nodes: Free (no key) 5, Team 20, Business no limit; how people are counted and what happens at the limit |

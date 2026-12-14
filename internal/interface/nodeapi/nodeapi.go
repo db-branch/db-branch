@@ -553,8 +553,9 @@ func (s *Server) moduleDataOp(w http.ResponseWriter, r *http.Request) {
 
 // Client calls other nodes with this node's member certificate.
 type Client struct {
-	http *http.Client
-	tr   *http.Transport
+	http      *http.Client
+	tr        *http.Transport
+	upgradeTr *http.Transport
 	// streams has no overall timeout: a snapshot stream may take long.
 	streams *http.Client
 }
@@ -564,7 +565,18 @@ var _ raftstore.Forwarder = (*Client)(nil)
 // NewClient returns a client using tlsConfig (normally NodeCert.ClientTLS).
 func NewClient(tlsConfig *tls.Config) *Client {
 	tr := &http.Transport{TLSClientConfig: tlsConfig}
-	return &Client{http: &http.Client{Timeout: 30 * time.Second, Transport: tr}, tr: tr, streams: &http.Client{Transport: tr}}
+	var upgradeTLS *tls.Config
+	if tlsConfig != nil {
+		upgradeTLS = tlsConfig.Clone()
+		upgradeTLS.NextProtos = []string{"http/1.1"}
+	}
+	upgradeTr := &http.Transport{TLSClientConfig: upgradeTLS}
+	return &Client{
+		http:      &http.Client{Timeout: 30 * time.Second, Transport: tr},
+		tr:        tr,
+		upgradeTr: upgradeTr,
+		streams:   &http.Client{Transport: tr},
+	}
 }
 
 func (c *Client) post(ctx context.Context, addr, path string, in, out any) error {
@@ -666,7 +678,17 @@ func Join(ctx context.Context, apiAddr string, tok clusterpki.Token) (JoinInfo, 
 // Proxy returns a handler that passes /v1 requests to the member at apiAddr,
 // which runs them as if they had arrived on its own socket. The caller must
 // have authenticated the request already.
+// Proxy returns an HTTP handler that forwards requests to a member's /internal/v1/api.
 func (c *Client) Proxy(apiAddr string) http.Handler {
+	return c.proxyWith(apiAddr, c.tr)
+}
+
+// UpgradeProxy forwards HTTP/1.1 Upgrade (e.g. WebSocket) connections over mTLS using HTTP/1.1 ALPN.
+func (c *Client) UpgradeProxy(apiAddr string) http.Handler {
+	return c.proxyWith(apiAddr, c.upgradeTr)
+}
+
+func (c *Client) proxyWith(apiAddr string, tr *http.Transport) http.Handler {
 	target := &url.URL{Scheme: "https", Host: apiAddr, Path: APIPrefix}
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -682,7 +704,7 @@ func (c *Client) Proxy(apiAddr string) http.Handler {
 				}
 			}
 		},
-		Transport: c.tr,
+		Transport: tr,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)

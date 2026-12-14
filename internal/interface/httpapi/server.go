@@ -21,6 +21,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/settings"
 	"github.com/db-branch/db-branch/internal/usecase/token"
+	"github.com/db-branch/db-branch/internal/usecase/tunnel"
 	"github.com/db-branch/db-branch/pkg/ext"
 )
 
@@ -221,6 +222,8 @@ type Server struct {
 	// Providers are the engines' runtime providers; SQL runs on branches
 	// through them (API and MCP). Optional.
 	Providers domain.RuntimeProviders
+	// Tunnels manages ephemeral HTTPS/WebSocket DB tunnels. Optional.
+	Tunnels *tunnel.Manager
 	// TLSCertPEM is served at /tls.pem so clients (MCP) can trust the node.
 	// When TLSCert is set, it overrides TLSCertPEM dynamically (for hot reload).
 	TLSCertPEM []byte
@@ -422,6 +425,8 @@ func (s *Server) routes(mux router, local bool) {
 	r("GET /v1/branches/{name}/dsn", "branch.connect", s.named(s.branchDSN))
 	r("GET /v1/branches/{name}/config", "branch.read", s.named(s.getBranchConfig))
 	r("POST /v1/branches/{name}/query", "branch.query", s.named(s.queryBranch))
+	r("POST /v1/branches/{name}/tunnels", "branch.tunnel", s.named(s.createTunnel))
+	r("GET /v1/branches/{name}/tunnels/{id}/connect", "branch.tunnel", s.named(s.connectTunnel))
 
 	r("GET /v1/bases", "base.read", s.withService(s.listBases))
 	r("GET /v1/public/bases", "base.public", s.withService(s.publicBases))
@@ -599,6 +604,11 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
+			return
+		}
+		if isTunnelConnectPath(r.URL.Path) {
+			s.auditAuthFailure(r, Anonymous, "auth.tunnel", http.StatusUnauthorized)
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "Bearer authentication is required for tunnel WebSocket connections")
 			return
 		}
 		c, err := r.Cookie(sessionCookie)
@@ -902,7 +912,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	modules := s.activeModules()
 	probe := s.recordProbe(r.Context())
 	out := map[string]any{"version": s.Version, "node": s.Node, "modules": modules, "pages": s.modulePages(),
-		"record": recordAvailable(probe), "engines": s.engineViews(r.Context(), probe)}
+		"record": recordAvailable(probe), "tunnel": s.tunnelAvailable(), "engines": s.engineViews(r.Context(), probe)}
 	if len(s.RuntimeWarnings) > 0 {
 		out["warnings"] = s.RuntimeWarnings
 	}

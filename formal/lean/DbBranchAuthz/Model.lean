@@ -5,7 +5,7 @@ namespace DbBranchAuthz
 def Endpoint.isGet : Endpoint → Bool
   | .healthz | .readyz | .tlsPem | .authMethods | .authSession
   | .userList | .userGet
-  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead | .branchTunnelConnect
   | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
@@ -50,6 +50,7 @@ def Endpoint.action : Endpoint → String
   | .branchList | .branchGet | .branchConfigRead => "branch.read"
   | .branchDSN => "branch.connect"
   | .branchQuery => "branch.query"
+  | .branchTunnelCreate | .branchTunnelConnect => "branch.tunnel"
   | .branchCreate => "branch.create"
   | .branchReset => "branch.reset"
   | .branchDelete => "branch.delete"
@@ -125,7 +126,7 @@ def Endpoint.action : Endpoint → String
 /-- HTTP method registered in server.go routes() and outerPatterns. -/
 def Endpoint.routeMethod : Endpoint → String
   | .healthz | .readyz | .tlsPem | .authMethods | .authSession
-  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchCheckpointRead | .branchTunnelConnect
   | .baseList | .baseGet | .basePublic | .baseConfigRead | .baseRefreshRead | .uploadRoom
   | .routeUserRead | .tokenRead | .accountPreferenceRead | .accountTokenRead
   | .oauthProtectedResource | .oauthProtectedResourceMcp | .oauthAuthServer
@@ -163,6 +164,8 @@ def Endpoint.routePath : Endpoint → String
   | .branchConfigRead => "/v1/branches/{name}/config"
   | .branchDSN => "/v1/branches/{name}/dsn"
   | .branchQuery => "/v1/branches/{name}/query"
+  | .branchTunnelCreate => "/v1/branches/{name}/tunnels"
+  | .branchTunnelConnect => "/v1/branches/{name}/tunnels/{id}/connect"
   | .branchReset => "/v1/branches/{name}/reset"
   | .branchPause => "/v1/branches/{name}/pause"
   | .branchResume => "/v1/branches/{name}/resume"
@@ -247,7 +250,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .oauthRegister | .oauthAuthorize | .oauthToken | .oauthRevoke => ""
   | .authLogin | .authSession | .authLogout | .authPassword | .authReset => "auth"
   | .userList | .userCreate | .userGet | .userPatch | .userResetPassword | .userDelete => "user"
-  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchQuery | .branchCreate
+  | .branchList | .branchGet | .branchConfigRead | .branchDSN | .branchQuery | .branchTunnelCreate | .branchTunnelConnect | .branchCreate
   | .branchReset | .branchDelete | .branchExtend | .branchPause | .branchResume
   | .branchCheckpointRead | .branchCheckpointCreate | .branchCheckpointDelete
   | .branchRestore | .branchUpgrade | .branchFork | .branchMerge | .branchRecreate => "branch"
@@ -277,7 +280,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .extPrivateRead | .extPrivateWrite | .extPublicRead | .extPublicWrite => "ext"
 
 def Endpoint.hasBranchName : Endpoint → Bool
-  | .branchGet | .branchConfigRead | .branchDSN | .branchQuery
+  | .branchGet | .branchConfigRead | .branchDSN | .branchQuery | .branchTunnelCreate | .branchTunnelConnect
   | .branchReset | .branchDelete | .branchExtend | .branchPause | .branchResume
   | .branchCheckpointRead | .branchCheckpointCreate | .branchCheckpointDelete
   | .branchRestore | .branchUpgrade | .branchFork | .branchMerge | .branchRecreate => true
@@ -304,7 +307,7 @@ def isBranchAction (action : String) : Bool :=
   action == "branch.checkpoint.read" || action == "branch.checkpoint" ||
   action == "branch.checkpoint.delete" || action == "branch.checkpoint_delete" ||
   action == "branch.restore" || action == "branch.upgrade" || action == "branch.merge" ||
-  action == "branch.connect" || action == "branch.query"
+  action == "branch.connect" || action == "branch.tunnel" || action == "branch.query"
 
 def isDotReadAction (action : String) : Bool :=
   action == "branch.read" || action == "branch.checkpoint.read" ||
@@ -331,7 +334,7 @@ def branchesAllowedList : List String :=
     "branch.fork", "branch.recreate", "branch.checkpoint.read",
     "branch.checkpoint", "branch.restore", "branch.checkpoint.delete",
     "branch.checkpoint_delete", "branch.upgrade", "branch.merge",
-    "branch.connect", "branch.query",
+    "branch.connect", "branch.tunnel", "branch.query",
     "base.read", "base.public", "runtime.read", "operation.read",
     "event.read", "capability.read", "metrics.read",
     "account.preference.read", "account.token.read", "mcp.use" ]
@@ -515,7 +518,10 @@ def evalRequest (req : AuthRequest) : Decision :=
           Decision.deny .unauthenticated
       | .sessionCookie =>
         let isBuiltIn := req.role == .admin
-        if ep.isPublicExt then
+        if ep == .branchTunnelConnect then
+          -- server.go / tunnels.go: tunnel WebSocket /connect forbids Cookie auth.
+          Decision.deny .unauthenticated
+        else if ep.isPublicExt then
           match req.sessState with
           | .expired | .revoked | .wrongGen =>
             -- server.go:417: if Auth.Session fails on publicExt, falls back to Anonymous

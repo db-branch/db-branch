@@ -325,6 +325,15 @@ func (c *clusterRuntime) Forward(node string) (http.Handler, error) {
 	return c.client.Proxy(addr), nil
 }
 
+// ForwardUpgrade implements httpapi.UpgradeCluster for HTTP/1.1 WebSocket tunnels.
+func (c *clusterRuntime) ForwardUpgrade(node string) (http.Handler, error) {
+	addr, err := memberAddress(c.store.State().Nodes, node)
+	if err != nil {
+		return nil, err
+	}
+	return c.client.UpgradeProxy(addr), nil
+}
+
 // BranchUsage implements httpapi.Cluster.
 func (c *clusterRuntime) BranchUsage(node, branch string) (domain.Usage, bool) {
 	u, ok := c.store.State().Nodes[node].Usage[branch]

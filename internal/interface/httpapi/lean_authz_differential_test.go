@@ -524,6 +524,10 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodGet, "/v1/branches/" + branch + "/dsn", nil
 	case "branch_query":
 		return http.MethodPost, "/v1/branches/" + branch + "/query", map[string]any{"sql": "SELECT 1"}
+	case "branch_tunnel_create":
+		return http.MethodPost, "/v1/branches/" + branch + "/tunnels", nil
+	case "branch_tunnel_connect":
+		return http.MethodGet, "/v1/branches/" + branch + "/tunnels/tun_1/connect", nil
 	case "branch_create":
 		return http.MethodPost, "/v1/branches", map[string]any{"name": uniqueName, "base": "prod"}
 	case "branch_reset":

@@ -201,7 +201,7 @@ func TestFree_キーなしでも5人までは有料モジュールがすべて�
 	if l.Seats() != 5 || license.FreeUsers != 5 || l.Plan != license.PlanFree {
 		t.Fatalf("Free = %+v, seats %d", l, l.Seats())
 	}
-	for _, f := range []string{license.FeatureUsers, license.FeatureSSO, license.FeatureHistory} {
+	for _, f := range []string{license.FeatureUsers, license.FeatureSSO, license.FeatureHistory, license.FeatureTunnel} {
 		if !l.Has(f) {
 			t.Errorf("Free should have %s", f)
 		}
@@ -286,5 +286,17 @@ func TestHas_diffはどのプランにも入らずモジュールを名指しし
 	}
 	if license.Free().Has(license.FeatureDiff) {
 		t.Error("Free does not enable diff")
+	}
+}
+
+func TestHas_tunnel機能はLite_Team_Businessに含まれ未知プランでは無効(t *testing.T) {
+	for _, plan := range []string{license.Lite, license.Team, license.Business, license.PlanFree} {
+		l := license.License{Plan: plan}
+		if !l.Has(license.FeatureTunnel) {
+			t.Errorf("plan %s should include FeatureTunnel", plan)
+		}
+	}
+	if (license.License{Plan: "unknown"}).Has(license.FeatureTunnel) {
+		t.Error("unknown plan must not include FeatureTunnel")
 	}
 }

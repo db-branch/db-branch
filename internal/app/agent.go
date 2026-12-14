@@ -34,6 +34,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
+	"github.com/db-branch/db-branch/internal/usecase/tunnel"
 	"github.com/db-branch/db-branch/internal/usecase/runtime"
 	"github.com/db-branch/db-branch/internal/usecase/token"
 	"github.com/db-branch/db-branch/pkg/ext"
@@ -256,6 +257,7 @@ func initAgentServer(cfg config.Config, a *App, opts AgentOptions) (*operation.B
 		Version:    opts.Version,
 		Console:    web.Handler(),
 		LocalAddrs: httpapi.LocalInterfaceAddrs(),
+		Tunnels:    tunnel.NewManager(tunnel.Config{Enabled: true, LocalHost: cfg.Bind}),
 	}
 	system := nodesys.Default(execx.Runner{}.Run)
 	srv.System = system.Get
@@ -658,6 +660,9 @@ func serveAgentListeners(sock, console net.Listener, srv *httpapi.Server, cfg co
 	go func() { errs <- remote.Serve(console) }()
 	log.Info("agent started", "version", opts.Version, "socket", cfg.Socket, "console", console.Addr().String())
 	shutdownServers := func() {
+		if srv.Tunnels != nil {
+			srv.Tunnels.CloseAll()
+		}
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = local.Shutdown(shutdown)

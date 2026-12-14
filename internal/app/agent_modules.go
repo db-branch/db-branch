@@ -41,6 +41,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/moduledata"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/settings"
+	"github.com/db-branch/db-branch/internal/usecase/tunnel"
 	"github.com/db-branch/db-branch/internal/usecase/token"
 	"github.com/db-branch/db-branch/pkg/ext"
 	"github.com/db-branch/db-branch/pkg/ext/plugin"
@@ -215,6 +216,7 @@ type settingsApplier struct {
 	ctx             context.Context
 	cfg             config.Config
 	svc             *dbbranch.Service
+	tunnels         *tunnel.Manager
 	set             *settings.Service
 	mods            []*plugin.Loaded
 	nodes           func() int
@@ -240,6 +242,7 @@ func newSettingsApplier(ctx context.Context, cfg config.Config, svc *dbbranch.Se
 		ctx:      ctx,
 		cfg:      cfg,
 		svc:      svc,
+		tunnels:  srv.Tunnels,
 		set:      set,
 		mods:     mods,
 		nodes:    nodes,
@@ -273,7 +276,42 @@ func (a *settingsApplier) apply() {
 	if v, err := a.set.Values(a.ctx, settings.CoreScope); err == nil {
 		a.applyCoreSettings(v)
 	}
+	a.applyTunnelSettings()
 	a.configureModules()
+}
+
+func (a *settingsApplier) applyTunnelSettings() {
+	if a.tunnels == nil {
+		return
+	}
+	v, err := a.set.Values(a.ctx, "tunnel")
+	if err != nil {
+		return
+	}
+	cfg := tunnel.DefaultConfig()
+	cfg.LocalHost = a.tunnels.Config().LocalHost
+	if raw := strings.TrimSpace(v["enabled"]); raw != "" {
+		cfg.Enabled = raw == "true"
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(v["handshake_timeout"])); err == nil && d > 0 {
+		cfg.HandshakeTimeout = d
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(v["idle_timeout"])); err == nil && d > 0 {
+		cfg.IdleTimeout = d
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(v["max_ttl"])); err == nil && d > 0 {
+		cfg.MaxTTL = d
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(v["max_per_node"])); err == nil && n > 0 {
+		cfg.MaxPerNode = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(v["max_per_user"])); err == nil && n > 0 {
+		cfg.MaxPerUser = n
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(v["max_streams"])); err == nil && n > 0 {
+		cfg.MaxStreams = n
+	}
+	a.tunnels.SetConfig(cfg)
 }
 
 func (a *settingsApplier) applyCoreSettings(v map[string]string) {
