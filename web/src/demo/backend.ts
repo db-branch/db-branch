@@ -543,7 +543,7 @@ export class DemoBackend {
     });
     a("GET", "/v1/ext/history/status", "user", () =>
       this.moduleActive("history")
-        ? ok({ record_all: s().modules.history === "on", retention: "168h0m0s", engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run"] })
+        ? ok({ record_all: s().modules.history === "on", retention: "168h0m0s", engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run", "fork_at"] })
         : notFound("module"),
     );
     a("GET", "/v1/ext/history/branches/:name/events", "user", (c) => this.historyEvents(c));
@@ -832,43 +832,61 @@ export class DemoBackend {
     return ok({ line, recorded: !!b.record && runtimeEngine(b.runtime) === "mysql", items, next_before: start + limit < all.length ? items[items.length - 1].gtid : null, retention: "168h0m0s", ...(fromTx && all.some((x) => x.gtid === fromTx) ? { from_tx: fromTx } : {}) });
   }
 
+  private resolveHistoryPlan(b: Branch, opts: { gtid?: unknown; time?: unknown; before?: boolean; line?: unknown }) {
+    const st = this.checkpointsOf(b.name);
+    const line = opts.line === undefined ? st.line : Number(opts.line);
+    if (!Number.isInteger(line) || !this.linesOf(st).some((l) => l.line === line)) {
+      return { ok: false as const, reply: fail(409, "conflict", `branch ${b.name} has no line ${String(opts.line)}`) };
+    }
+    const all = this.fakeTxs(b, line);
+    const hasGTID = typeof opts.gtid === "string" && opts.gtid !== "";
+    const hasTime = typeof opts.time === "string" && opts.time !== "";
+    if (hasGTID === hasTime) {
+      return { ok: false as const, reply: fail(400, "invalid_request", "give gtid or time (not both)") };
+    }
+    if (opts.before && !hasGTID) {
+      return { ok: false as const, reply: fail(400, "invalid_request", "before requires gtid") };
+    }
+    let tx: ReturnType<DemoBackend["fakeTxs"]>[number] | undefined;
+    if (hasGTID) {
+      const idx = all.findIndex((x) => x.gtid === opts.gtid);
+      if (idx < 0) return { ok: false as const, reply: fail(409, "conflict", `line ${line} has no recorded transaction ${String(opts.gtid)}`) };
+      if (opts.before) {
+        if (idx === 0) return { ok: false as const, reply: fail(409, "conflict", "there is no earlier recorded transaction") };
+        tx = all[idx - 1];
+      } else {
+        tx = all[idx];
+      }
+    } else {
+      const targetMs = Date.parse(String(opts.time));
+      if (Number.isNaN(targetMs)) return { ok: false as const, reply: fail(400, "invalid_request", "time: RFC 3339") };
+      for (const item of all) {
+        if (Date.parse(item.time) > targetMs) break;
+        tx = item;
+      }
+      if (!tx) return { ok: false as const, reply: fail(409, "conflict", `line ${line} has no recorded change at or before ${String(opts.time)}`) };
+    }
+    const base = st.list.filter((x) => x.line === line && Date.parse(x.created_at) <= Date.parse(tx.time)).pop();
+    const replayed = all.slice(0, all.findIndex((x) => x.gtid === tx.gtid) + 1).filter((x) => !base || Date.parse(x.time) > Date.parse(base.created_at));
+    return {
+      ok: true as const,
+      plan: { dry_run: true as const, line, base: base ? base.name : "@reset", replay: replayed.length, gtid: tx.gtid, time: tx.time, sql: tx.sql },
+      txs: replayed,
+    };
+  }
+
   // historyRestore restores the newest checkpoint of the line before the
   // transaction (or the creation state), like the module does before it replays.
   private historyRestore(c: Ctx): Reply {
     const b = this.historyBranch(c);
     if (!("name" in b)) return b;
-    const st = this.checkpointsOf(b.name);
-    const line = c.body.line === undefined ? st.line : Number(c.body.line);
-    if (!Number.isInteger(line) || !this.linesOf(st).some((l) => l.line === line)) return fail(409, "conflict", `branch ${b.name} has no line ${String(c.body.line)}`);
-    const all = this.fakeTxs(b, line);
     const dryRun = !!c.body.dry_run;
-    const hasGTID = typeof c.body.gtid === "string" && c.body.gtid !== "";
-    const hasTime = typeof c.body.time === "string" && c.body.time !== "";
-    if (hasGTID === hasTime) {
-      return fail(400, "invalid_request", "give gtid or time (not both)");
-    }
-    let tx: ReturnType<DemoBackend["fakeTxs"]>[number] | undefined;
-    if (hasGTID) {
-      tx = all.find((x) => x.gtid === c.body.gtid);
-      if (!tx) return fail(409, "conflict", `line ${line} has no recorded transaction ${String(c.body.gtid)}`);
-    } else {
-      const targetMs = Date.parse(String(c.body.time));
-      if (Number.isNaN(targetMs)) return fail(400, "invalid_request", "time: RFC 3339");
-      for (const item of all) {
-        if (Date.parse(item.time) > targetMs) break;
-        tx = item;
-      }
-      if (!tx) return fail(409, "conflict", `line ${line} has no recorded change at or before ${String(c.body.time)}`);
-    }
+    const res = this.resolveHistoryPlan(b, { gtid: c.body.gtid, time: c.body.time, line: c.body.line });
+    if (!res.ok) return res.reply;
     if (b.status !== "ready" && (!dryRun || b.status !== "paused")) return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
-    const base = st.list.filter((x) => x.line === line && Date.parse(x.created_at) <= Date.parse(tx.time)).pop();
-    // What the module replays on the new line: the line's transactions after that checkpoint, up to this one.
-    const replayed = all.slice(0, all.findIndex((x) => x.gtid === tx.gtid) + 1).filter((x) => !base || Date.parse(x.time) > Date.parse(base.created_at));
-    if (dryRun) {
-      return ok({ dry_run: true, line, base: base ? base.name : "@reset", replay: replayed.length, gtid: tx.gtid, time: tx.time, sql: tx.sql });
-    }
+    if (dryRun) return ok(res.plan);
     const ms = TIMING.restoreMysql + 1200;
-    return this.branchAction(c, "history.restore", "restoring", ms, { k: "branch.restore", name: b.name, checkpoint: base ? base.name : "@reset", replay: { line, gtid: tx.gtid, txs: replayed } });
+    return this.branchAction(c, "history.restore", "restoring", ms, { k: "branch.restore", name: b.name, checkpoint: res.plan.base, replay: { line: res.plan.line, gtid: res.plan.gtid, txs: res.txs } });
   }
 
   private deleteCheckpoint(c: Ctx): Reply {
@@ -948,6 +966,20 @@ export class DemoBackend {
     if (node && node !== parent.node) {
       return fail(409, "conflict", `forked branch must be created on parent's node ${parent.node}, not ${node}`);
     }
+    let cp = body.checkpoint ? String(body.checkpoint) : "";
+    const hasPoint = body.at !== undefined || body.gtid !== undefined || !!body.before || body.line !== undefined || body.dry_run === true;
+    if (hasPoint) {
+      if (cp !== "") return fail(400, "invalid_request", "cannot combine checkpoint with at or gtid");
+      if (runtimeEngine(parent.runtime) !== "mysql" || /^mysql@[0-7]\./.test(parent.runtime)) {
+        return fail(409, "feature_not_supported", "point-in-time fork requires MySQL 8.0+");
+      }
+      if (!parent.record) return fail(409, "conflict", `branch ${parent.name} is not recorded`);
+      if (!this.moduleActive("history")) return notFound("module");
+      const res = this.resolveHistoryPlan(parent, { gtid: body.gtid, time: body.at, before: !!body.before, line: body.line });
+      if (!res.ok) return res.reply;
+      if (body.dry_run) return ok(res.plan);
+      cp = res.plan.base;
+    }
     const ttl = body.ttl ? parseDuration(String(body.ttl)) : 7 * DAY;
     if (ttl === null) return fail(400, "invalid_request", "invalid ttl");
     let name = String(body.name ?? "");
@@ -959,7 +991,6 @@ export class DemoBackend {
     }
     if (name.length > MAX_NAME || !NAME.test(name)) return fail(400, "invalid_request", "invalid branch name: use lowercase letters, digits and single hyphens, starting with a letter (32 characters at most)");
     if (this.state.branches.some((b) => b.name === name)) return fail(409, "already_exists", `branch ${name}: already exists; names are unique across the cluster, so pick another name or delete the existing branch first`);
-    const cp = body.checkpoint ? String(body.checkpoint) : "";
     let childRuntime = parent.runtime;
     let parentSnap = `fork-${name}`;
     if (cp === "@reset") {

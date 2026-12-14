@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Upgrade notes (read before upgrading)
+
+- **No Raft Protocol change** (stays at `39`): upgrade nodes one at a time, **followers first and the leader last**.
+- **Point-in-time branch forking (`--at` / `--gtid`) requires the matching `db-branch-history` module**: core versions with `branch fork --at` / `--gtid` check `"fork_at"` on `/v1/ext/history/status` (`POST /v1/ext/history/branches/{name}/fork-plan` and `source_branch` replay in `AfterRestore`); older `history` module releases answer `503` / `409 feature_not_supported` until upgraded.
+
+### Added
+
+- **Fork a branch from a past point in time or GTID (`HISTORY-FORK-AT`)**: create an independent child branch from any recorded timestamp (`--at` / `at`) or GTID (`--gtid` / `gtid` with `--before`/`before` or `--after`, and optional `--line`/`line`) of a recorded MySQL 8.0+ branch without stopping or altering the parent branch, its data, or its history store:
+  - **REST API & OpenAPI**: extended `POST /v1/branches/{name}/fork` with `at`, `gtid`, `before`, `line`, and `dry_run` (returning HTTP `200` with the replay plan when `dry_run: true`, or HTTP `202` `branch.fork` otherwise; incomplete child branches and ZFS datasets are automatically cleaned up if replay fails; child defaults to `record: false` unless `record: true` or `history.record_all`).
+  - **CLI & MCP**: added `--at`, `--gtid`, `--before`, `--after`, `--line`, and `--dry-run` to `db-branch branch fork`, and `at`, `gtid`, `before`, and `line` to the `fork_branch` MCP tool.
+  - **Web Console**: added **Open as new branch…** actions in the Transactions tab (both on individual transaction rows with before/after selection and beside **Restore to time**) with live dry-run preview before creating the branch.
+
 ## [0.6.0] - 2026-12-10
 
 Cluster-wide engine default and per-base database configuration overrides (Raft Protocol 39), and PostgreSQL `CHECKPOINT` before live snapshots.

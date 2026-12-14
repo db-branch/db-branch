@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -216,20 +217,32 @@ type branchForkOpts struct {
 	owner      string
 	access     string
 	record     bool
+	at         string
+	gtid       string
+	before     bool
+	after      bool
+	line       int
+	dryRun     bool
 }
 
 func (a *App) branchForkCommand(noWait *bool) *cobra.Command {
 	var o branchForkOpts
 	cmd := &cobra.Command{
-		Use:   "fork <source-branch> <new-name>",
-		Short: "Fork an existing branch (current state or checkpoint) into a new independent branch",
-		Args:  cobra.ExactArgs(2),
+		Use:   "fork <source-branch> [<new-name>]",
+		Short: "Fork an existing branch (current state, checkpoint, or recorded time/GTID) into a new independent branch",
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.runBranchFork(cmd, args, o, *noWait)
 		},
 	}
 	cmd.Flags().StringVar(&o.checkpoint, "checkpoint", "", "parent checkpoint name (or @reset) to fork from (default: current live state)")
-	cmd.Flags().BoolVar(&o.clean, "clean", false, "stop a ready parent cleanly before taking the snapshot (ignored with --checkpoint or paused parent)")
+	cmd.Flags().StringVar(&o.at, "at", "", "RFC 3339 timestamp to fork at, e.g. 2026-11-12T15:30:00Z (requires the history module)")
+	cmd.Flags().StringVar(&o.gtid, "gtid", "", "recorded transaction GTID (uuid:n) to fork at (requires the history module)")
+	cmd.Flags().BoolVar(&o.before, "before", false, "with --gtid, fork to the state just before that transaction")
+	cmd.Flags().BoolVar(&o.after, "after", false, "with --gtid, fork to the state just after that transaction (default)")
+	cmd.Flags().IntVar(&o.line, "line", 0, "history line number for --at or --gtid (default: live line)")
+	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "preview the checkpoint and transaction replay count without creating a branch (for --at or --gtid)")
+	cmd.Flags().BoolVar(&o.clean, "clean", false, "stop a ready parent cleanly before taking the snapshot (ignored with --checkpoint, --at/--gtid, or paused parent)")
 	cmd.Flags().StringVar(&o.initSQL, "init-sql", "", "SQL to run once on the child after cloning")
 	cmd.Flags().StringVar(&o.initFile, "init-file", "", "read --init-sql from a file")
 	cmd.Flags().StringVar(&o.ttl, "ttl", "", "delete automatically after this long, e.g. 24h")
@@ -240,32 +253,62 @@ func (a *App) branchForkCommand(noWait *bool) *cobra.Command {
 	return cmd
 }
 
-func (a *App) runBranchFork(cmd *cobra.Command, args []string, o branchForkOpts, noWait bool) error {
-	srcArg := args[0]
-	if i := strings.LastIndex(srcArg, "/"); i >= 0 {
-		srcArg = srcArg[i+1:]
+func validateForkAtTarget(cmd *cobra.Command, o branchForkOpts) (bool, error) {
+	if cmd.Flags().Changed("at") && o.at == "" {
+		return false, fmt.Errorf("--at cannot be empty")
 	}
-	src, err := domain.ParseName(srcArg)
+	if cmd.Flags().Changed("gtid") && o.gtid == "" {
+		return false, fmt.Errorf("--gtid cannot be empty")
+	}
+	if o.at != "" && o.gtid != "" {
+		return false, fmt.Errorf("specify either --at or --gtid, not both")
+	}
+	if o.at != "" {
+		if _, err := time.Parse(time.RFC3339, o.at); err != nil {
+			return false, fmt.Errorf("--at: must be RFC 3339, e.g. 2026-11-12T15:30:00Z (%w)", err)
+		}
+		return true, nil
+	}
+	return o.gtid != "", nil
+}
+
+func validateForkAtFlags(cmd *cobra.Command, o branchForkOpts) (bool, error) {
+	isForkAt, err := validateForkAtTarget(cmd, o)
 	if err != nil {
-		return err
+		return false, err
 	}
-	dst, err := domain.ParseName(args[1])
-	if err != nil {
-		return err
+	if isForkAt && cmd.Flags().Changed("checkpoint") {
+		return false, fmt.Errorf("--checkpoint cannot be combined with --at or --gtid")
 	}
-	if err := validateAccessFlag(o.access); err != nil {
-		return err
+	if o.before && o.after {
+		return false, fmt.Errorf("specify either --before or --after, not both")
 	}
-	sql, err := readOptionalInitSQL(o.initSQL, o.initFile)
-	if err != nil {
-		return err
+	if (o.before || o.after) && o.gtid == "" {
+		return false, fmt.Errorf("--before and --after apply only with --gtid")
 	}
-	c, err := a.client()
-	if err != nil {
-		return err
+	if (o.dryRun || cmd.Flags().Changed("line")) && !isForkAt {
+		return false, fmt.Errorf("--dry-run and --line apply only with --at or --gtid")
 	}
-	body := map[string]any{"name": dst.String()}
+	if cmd.Flags().Changed("line") && o.line < 0 {
+		return false, fmt.Errorf("--line must be >= 0")
+	}
+	return isForkAt, nil
+}
+
+func buildForkRequestBody(cmd *cobra.Command, dst domain.Name, hasName bool, o branchForkOpts, sql string, isForkAt bool) map[string]any {
+	body := map[string]any{}
+	if hasName {
+		body["name"] = dst.String()
+	}
 	setOptionalString(body, "checkpoint", o.checkpoint)
+	setOptionalString(body, "at", o.at)
+	setOptionalString(body, "gtid", o.gtid)
+	if o.before {
+		body["before"] = true
+	}
+	if isForkAt && cmd.Flags().Changed("line") {
+		body["line"] = o.line
+	}
 	if o.clean {
 		body["clean"] = true
 	}
@@ -277,7 +320,54 @@ func (a *App) runBranchFork(cmd *cobra.Command, args []string, o branchForkOpts,
 	if o.record {
 		body["record"] = true
 	}
-	if err := a.start(cmd.Context(), c, "POST", "/v1/branches/"+src.String()+"/fork", body, noWait); err != nil || noWait {
+	return body
+}
+
+func (a *App) runBranchFork(cmd *cobra.Command, args []string, o branchForkOpts, noWait bool) error {
+	srcArg := args[0]
+	if i := strings.LastIndex(srcArg, "/"); i >= 0 {
+		srcArg = srcArg[i+1:]
+	}
+	src, err := domain.ParseName(srcArg)
+	if err != nil {
+		return err
+	}
+	if err := validateAccessFlag(o.access); err != nil {
+		return err
+	}
+	isForkAt, err := validateForkAtFlags(cmd, o)
+	if err != nil {
+		return err
+	}
+	if !o.dryRun && len(args) < 2 {
+		return fmt.Errorf("accepts 2 arg(s) (<source-branch> <new-name>), received %d", len(args))
+	}
+	var dst domain.Name
+	if len(args) >= 2 {
+		dst, err = domain.ParseName(args[1])
+		if err != nil {
+			return err
+		}
+	}
+	sql, err := readOptionalInitSQL(o.initSQL, o.initFile)
+	if err != nil {
+		return err
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	body := buildForkRequestBody(cmd, dst, len(args) >= 2, o, sql, isForkAt)
+	path := "/v1/branches/" + src.String() + "/fork"
+	if o.dryRun {
+		body["dry_run"] = true
+		var preview historyRestorePreview
+		if err := c.Do(cmd.Context(), "POST", path, body, &preview); err != nil {
+			return err
+		}
+		return a.printHistoryPreview("Source", src.String(), preview)
+	}
+	if err := a.start(cmd.Context(), c, "POST", path, body, noWait); err != nil || noWait {
 		return err
 	}
 	return a.showBranch(cmd, c, dst)

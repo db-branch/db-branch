@@ -33,6 +33,12 @@ type ForkBranchRequest struct {
 	Owner, OwnerName, Access string
 	// Record asks for the child's changes to be recorded by the history module.
 	Record bool
+	// ReplayNote, when set, runs AfterRestore in maintenance mode on the cloned
+	// child before normal startup (used for point-in-time fork).
+	ReplayNote string
+	// CleanupOnFail deletes the child branch and dataset if provisioning fails
+	// instead of leaving a failed branch behind.
+	CleanupOnFail bool
 }
 
 // clusterAllowsBranchFork reports whether every cluster node speaks ProtocolBranchFork.
@@ -69,6 +75,9 @@ func (s *Service) planFork(ctx context.Context, req ForkBranchRequest) (forkPlan
 	}
 	if err := s.clusterAllowsBranchFork(ctx); err != nil {
 		return forkPlan{}, err
+	}
+	if req.ReplayNote != "" && s.AfterRestore == nil {
+		return forkPlan{}, fmt.Errorf("%w: the history module is not installed or not loaded", ErrRecordRequired)
 	}
 	if req.Checkpoint != "" && req.Checkpoint != domain.ResetPoint {
 		if _, err := domain.ParseCheckpointName(req.Checkpoint); err != nil {
@@ -206,15 +215,38 @@ func (s *Service) ForkBranch(ctx context.Context, req ForkBranchRequest, report 
 			return domain.Branch{}, err
 		}
 	}
-	if err := s.finishClonedBranch(ctx, &child, req.InitSQL, report); err != nil {
+	if err := s.finishClonedBranch(ctx, &child, req.InitSQL, req.ReplayNote, report); err != nil {
+		if req.CleanupOnFail {
+			return s.abortForkCleanup(ctx, child, err)
+		}
 		return child, s.fail(ctx, child, err)
 	}
 	child.Status = domain.BranchReady
 	if err := s.saveBranch(ctx, child); err != nil {
+		if req.CleanupOnFail {
+			return s.abortForkCleanup(ctx, child, err)
+		}
 		_ = s.stopBranchImmediate(ctx, child)
 		return child, err
 	}
 	return child, nil
+}
+
+// abortForkCleanup removes a point-in-time forked child completely when
+// provisioning fails after cloning, falling back to BranchFailed only if cleanup fails.
+func (s *Service) abortForkCleanup(ctx context.Context, child domain.Branch, cause error) (domain.Branch, error) {
+	wctx := context.WithoutCancel(ctx)
+	srv, remErr := s.server(child.Runtime)
+	if remErr == nil {
+		remErr = srv.Remove(wctx, domain.Server{ID: branchServerID(child.Name), Runtime: child.Runtime})
+	}
+	dsErr := s.destroyBranchData(wctx, child.Name)
+	delErr := s.Store.DeleteBranch(wctx, child.Name)
+	if remErr != nil || dsErr != nil || delErr != nil {
+		return child, s.fail(wctx, child, errors.Join(cause, remErr, dsErr, delErr))
+	}
+	s.cleanupParentFork(wctx, child)
+	return domain.Branch{}, cause
 }
 
 // beginFork validates, allocates a port and inserts the child reservation.

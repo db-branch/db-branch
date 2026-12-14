@@ -134,7 +134,7 @@ export function BranchDetail({ name }: { name: string }) {
       });
     }
   }
-  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} /> });
+  if (b.record && hasHistoryModule(caps) && can("ext.history.read")) tabs.push({ id: "transactions", label: "Transactions", hint: "Recorded changes of this Branch, newest first. You can search or filter them and, where your role allows, go back to a point in time.", body: <BranchHistory branch={b} ready={ready} allow={can} onForked={(made) => go(`${ADMIN}/branches/${encodeURIComponent(made)}`)} /> });
   if (tabs.length > 0) sections.push({ id: "tabs", title: "", body: <BranchTabs bare branch={b.name} tabs={tabs} /> });
   if (ready && can("branch.upgrade")) {
     sections.push({

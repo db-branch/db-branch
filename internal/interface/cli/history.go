@@ -188,6 +188,22 @@ func (a *App) historyCommand() *cobra.Command {
 	return cmd
 }
 
+func (a *App) printHistoryPreview(label, branch string, preview historyRestorePreview) error {
+	if a.output == "json" {
+		return a.printJSON(preview)
+	}
+	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(a.Stdout, "Dry run (nothing was changed):")
+	fmt.Fprintf(tw, "  %s:\t%s (line %d)\n", label, branch, preview.Line)
+	fmt.Fprintf(tw, "  Base:\t%s\n", preview.Base)
+	fmt.Fprintf(tw, "  Target:\t%s (%s)\n", preview.GTID, localTime(preview.Time))
+	fmt.Fprintf(tw, "  Replay:\t%d transaction(s)\n", preview.Replay)
+	if preview.SQL != "" {
+		fmt.Fprintf(tw, "  Statement:\t%s\n", historyShortSQL(preview.SQL))
+	}
+	return tw.Flush()
+}
+
 type restoreHistoryOpts struct {
 	gtid    string
 	timeStr string
@@ -266,19 +282,7 @@ func (a *App) restoreRun(opts *restoreHistoryOpts) func(*cobra.Command, []string
 				if err := c.Do(cmd.Context(), "POST", path, body, &preview); err != nil {
 					return err
 				}
-				if a.output == "json" {
-					return a.printJSON(preview)
-				}
-				tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
-				fmt.Fprintln(a.Stdout, "Dry run (nothing was changed):")
-				fmt.Fprintf(tw, "  Branch:\t%s (line %d)\n", n, preview.Line)
-				fmt.Fprintf(tw, "  Base:\t%s\n", preview.Base)
-				fmt.Fprintf(tw, "  Target:\t%s (%s)\n", preview.GTID, localTime(preview.Time))
-				fmt.Fprintf(tw, "  Replay:\t%d transaction(s)\n", preview.Replay)
-				if preview.SQL != "" {
-					fmt.Fprintf(tw, "  Statement:\t%s\n", historyShortSQL(preview.SQL))
-				}
-				return tw.Flush()
+				return a.printHistoryPreview("Branch", n.String(), preview)
 			}
 			fmt.Fprintf(a.Stderr, "The current state of %s is replaced and is not saved. To keep it, save a checkpoint first: db-branch branch checkpoint %s\n", n, n)
 			if err := a.start(cmd.Context(), c, "POST", path, body, *opts.noWait); err != nil || *opts.noWait {

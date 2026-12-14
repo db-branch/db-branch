@@ -91,6 +91,7 @@ const JAPANESE_SHORT = new Set([
   "Go back to",
   "just before #{tx}",
   "just after #{tx}",
+  "Point in time",
   "Recorded up to",
   "creation state",
   "Upgraded to {to}",

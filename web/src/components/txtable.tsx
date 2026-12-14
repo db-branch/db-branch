@@ -15,6 +15,7 @@ export function TxTableView({
   loading,
   onMore,
   restore,
+  forkAt,
 }: {
   items: HistoryTx[];
   filter: TxFilter;
@@ -25,10 +26,13 @@ export function TxTableView({
   // restore: a row can take the branch back to just before or just after it. picked is the
   // row whose way back is being chosen; panel is what the person confirms there.
   restore?: { why?: string; busy: boolean; picked: { gtid: string; when: "before" | "after" } | null; onPick: (tx: HistoryTx, when: "before" | "after") => void; onClose: () => void; panel: ReactNode };
+  // forkAt: a row can open a new independent branch at this transaction without changing the source.
+  forkAt?: { why?: string; busy: boolean; onPick: (tx: HistoryTx) => void };
 }): ReactNode {
   const uid = useId();
   const shown = filterTxs(items, filter);
   const tables = tablesOf(items);
+  const hasActions = !!(restore || forkAt);
   return (
     <div className="tx-table">
       {items.length > 0 && (
@@ -58,7 +62,7 @@ export function TxTableView({
                 <th scope="col">Rows</th>
                 <th scope="col">Tables</th>
                 <th scope="col">Statement</th>
-                {restore && <th scope="col">{t("Restore")}</th>}
+                {hasActions && <th scope="col">{restore && !forkAt ? t("Restore") : t("Actions")}</th>}
               </tr>
             </thead>
             <tbody>
@@ -81,21 +85,36 @@ export function TxTableView({
                       ""
                     )}
                   </td>
-                  {restore && (
+                  {hasActions && (
                     <td className="tx-restore">
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={!!restore.why || restore.busy}
-                        data-tx-restore={x.gtid}
-                        title={restore.why ?? t("Go back to the state around this transaction")}
-                        aria-label={t("Restore here, transaction #{tx}", { tx: txNumber(x.gtid) })}
-                        aria-expanded={restore.picked?.gtid === x.gtid}
-                        aria-controls={restore.picked?.gtid === x.gtid ? `${uid}-restore-${txNumber(x.gtid)}` : undefined}
-                        onClick={() => (restore.picked?.gtid === x.gtid ? restore.onClose() : restore.onPick(x, "after"))}
-                      >
-                        {t("Restore here…")}
-                      </button>
+                      {restore && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={!!restore.why || restore.busy}
+                          data-tx-restore={x.gtid}
+                          title={restore.why ?? t("Go back to the state around this transaction")}
+                          aria-label={t("Restore here, transaction #{tx}", { tx: txNumber(x.gtid) })}
+                          aria-expanded={restore.picked?.gtid === x.gtid}
+                          aria-controls={restore.picked?.gtid === x.gtid ? `${uid}-restore-${txNumber(x.gtid)}` : undefined}
+                          onClick={() => (restore.picked?.gtid === x.gtid ? restore.onClose() : restore.onPick(x, "after"))}
+                        >
+                          {t("Restore here…")}
+                        </button>
+                      )}
+                      {forkAt && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={!!forkAt.why || forkAt.busy}
+                          data-tx-fork={x.gtid}
+                          title={forkAt.why ?? t("Open a new branch at the state around this transaction")}
+                          aria-label={t("Open as new branch, transaction #{tx}", { tx: txNumber(x.gtid) })}
+                          onClick={() => forkAt.onPick(x)}
+                        >
+                          {t("Open as new branch…")}
+                        </button>
+                      )}
                     </td>
                   )}
                 </tr>,

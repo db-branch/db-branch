@@ -662,7 +662,7 @@ describe("history graph and module", () => {
     expect(get("/v1/capabilities").modules).toContain("history " + get("/v1/capabilities").version);
     expect(call("GET", "/v1/ext/history/status")).toMatchObject({
       status: 200,
-      body: { engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run"] },
+      body: { engines: ["mysql"], licensed: true, capabilities: ["restore_dry_run", "fork_at"] },
     });
   });
   it("makes up the same transactions every time, newest first, on every line", () => {
@@ -934,6 +934,23 @@ describe("branch fork", () => {
       expect(op((dry.body as Operation).id).result).toMatchObject({ status: "dry_run", dry_run: true });
     }
     expect(call("POST", "/v1/branches/migration-test/merge", { source_line: 0 })).toMatchObject({ status: 400 });
+  });
+
+  it("supports point-in-time fork dry-run and execution from recorded GTID or time", () => {
+    const st = call("GET", "/v1/ext/history/status");
+    expect((st.body as { capabilities?: string[] }).capabilities).toContain("fork_at");
+    const ev = call("GET", "/v1/ext/history/branches/alex-orders-report/events?limit=5");
+    const items = (ev.body as { items: { gtid: string; time: string }[] }).items;
+    const target = items[0];
+    const dry = call("POST", "/v1/branches/alex-orders-report/fork", { gtid: target.gtid, before: true, dry_run: true });
+    expect(dry.status).toBe(200);
+    expect(dry.body).toMatchObject({ dry_run: true, gtid: items[1].gtid });
+    const exec = call("POST", "/v1/branches/alex-orders-report/fork", { name: "from-at", at: target.time, ttl: "4h" });
+    expect(exec.status).toBe(202);
+    settle();
+    expect(branch("from-at")).toMatchObject({ status: "ready", parent_branch: "alex-orders-report" });
+    expect(call("POST", "/v1/branches/migration-test/fork", { name: "bad-pg", at: target.time }).status).toBe(409);
+    expect(call("POST", "/v1/branches/alex-orders-report/fork", { name: "from-now-false", before: false }).status).toBe(202);
   });
 });
 

@@ -49,4 +49,20 @@ describe("ForkBranch", () => {
     expect(h).toContain('<option value="cp-pending" selected="">cp-pending</option>');
     expect(h).not.toContain("name-prefix");
   });
+
+  it("renders point-in-time fork mode with dry-run preview and before/after choice", () => {
+    const h = renderToStaticMarkup(
+      <ForkBranch
+        branch={b}
+        point={{ gtid: "u:8", tx: "8", canBefore: true, when: "after", line: 0 }}
+        initialPreview={{ dry_run: true, line: 0, base: "c1", replay: 3, gtid: "u:8", time: "2026-11-12T10:08:00Z" }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(h).toContain("just before #8");
+    expect(h).toContain("just after #8");
+    expect(h).toContain("c1");
+    expect(h).toContain("3 transaction(s)");
+    expect(h).toContain("Open as new branch");
+  });
 });

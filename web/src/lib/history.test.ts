@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, type HistoryRestorePreview, type HistoryStatus, type HistoryTx } from "../api";
-import { filterTxs, firstLine, historyRange, lineChoices, previousTx, toLocalInput, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
+import { filterTxs, firstLine, hasForkAt, historyRange, lineChoices, previousTx, toLocalInput, hasHistoryModule, hasRestorePreview, mergeLineEvents, prepareHistoryRestore, rowsLabel, tablesOf, txNumber } from "./history";
 
 describe("hasHistoryModule", () => {
   it("is true only when the history module is loaded", () => {
@@ -189,5 +189,13 @@ describe("lineChoices", () => {
   it("moves a line that continues another's lane to that lane's newest line", () => {
     const lane = new Map([[0, 0], [1, 1], [2, 1]]);
     expect(lineChoices(ls, lane, 1).line).toBe(2);
+  });
+});
+
+describe("hasForkAt", () => {
+  it("checks the fork_at capability in history status", () => {
+    expect(hasForkAt(undefined)).toBe(false);
+    expect(hasForkAt({ capabilities: ["restore_dry_run"] })).toBe(false);
+    expect(hasForkAt({ capabilities: ["restore_dry_run", "fork_at"] })).toBe(true);
   });
 });

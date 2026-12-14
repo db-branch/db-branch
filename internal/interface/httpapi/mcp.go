@@ -205,6 +205,10 @@ type forkIn struct {
 	Source     string `json:"source" jsonschema:"the existing branch to fork from"`
 	Name       string `json:"name" jsonschema:"new branch name: lowercase letters, digits and hyphens"`
 	Checkpoint string `json:"checkpoint,omitempty" jsonschema:"parent checkpoint name (or @reset); default the parent's current state"`
+	At         string `json:"at,omitempty" jsonschema:"RFC 3339 timestamp to fork at (requires the history module; mutually exclusive with checkpoint and gtid)"`
+	GTID       string `json:"gtid,omitempty" jsonschema:"recorded transaction GTID (uuid:n) to fork at (requires the history module; mutually exclusive with checkpoint and at)"`
+	Before     bool   `json:"before,omitempty" jsonschema:"when gtid is set, fork to the state just before that transaction instead of just after"`
+	Line       *int   `json:"line,omitempty" jsonschema:"history line number for at or gtid (default: live line)"`
 	Clean      bool   `json:"clean,omitempty" jsonschema:"stop a ready parent cleanly before taking the snapshot (ignored with checkpoint or paused parent)"`
 	InitSQL    string `json:"init_sql,omitempty" jsonschema:"SQL run once on the child after cloning; reset returns here"`
 	TTL        string `json:"ttl,omitempty" jsonschema:"delete automatically after this long, e.g. 4h"`
@@ -293,11 +297,23 @@ func (s *Server) mcpServer(r *http.Request) *mcp.Server {
 			}
 			return text(info), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "fork_branch", Description: "Fork an existing branch (its current state or a checkpoint) into a new independent branch without touching the original, and return how to connect."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "fork_branch", Description: "Fork an existing branch (its current state, a checkpoint, or a recorded time/GTID) into a new independent branch without touching the original, and return how to connect."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in forkIn) (*mcp.CallToolResult, any, error) {
 			body := map[string]any{"name": in.Name}
 			if in.Checkpoint != "" {
 				body["checkpoint"] = in.Checkpoint
+			}
+			if in.At != "" {
+				body["at"] = in.At
+			}
+			if in.GTID != "" {
+				body["gtid"] = in.GTID
+			}
+			if in.Before {
+				body["before"] = true
+			}
+			if in.Line != nil {
+				body["line"] = *in.Line
 			}
 			if in.Clean {
 				body["clean"] = true
