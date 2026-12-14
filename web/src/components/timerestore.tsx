@@ -21,6 +21,7 @@ export function TimeRestore({
   onCancel,
   onConfirm,
   saveFirst,
+  forkAt,
 }: {
   branch: string;
   range: { newest: string; oldest?: string };
@@ -36,6 +37,7 @@ export function TimeRestore({
   onCancel: () => void;
   onConfirm: () => void;
   saveFirst: { onSave: () => void; why?: string };
+  forkAt?: { why?: string; onPick: () => void };
 }) {
   // Whole seconds inside the range: the field has no milliseconds.
   const min = range.oldest ? toLocalInput(new Date(Math.ceil(Date.parse(range.oldest) / 1000) * 1000).toISOString()) : undefined;
@@ -54,10 +56,15 @@ export function TimeRestore({
           onPreview();
         }}
       >
-        <input type="datetime-local" step="1" min={min} max={max} value={value} onChange={(e) => onValue(e.target.value)} aria-label={t("Restore to time")} disabled={!!why || working} />
+        <input type="datetime-local" step="1" min={min} max={max} value={value} onChange={(e) => onValue(e.target.value)} aria-label={t("Restore to time")} disabled={(!!why && (!forkAt || !!forkAt.why)) || working} />
         <button type="submit" disabled={!!why || !value || previewing || working} title={why}>
           {t("Restore to time")}
         </button>
+        {forkAt && (
+          <button type="button" disabled={!!forkAt.why || !value || working} title={forkAt.why} onClick={forkAt.onPick}>
+            {t("Open as new branch…")}
+          </button>
+        )}
       </form>
       {previewSupported === false && !preview && !ask && <p className="muted small">{t(PREVIEW_UNSUPPORTED)}</p>}
       {(preview || ask) && (

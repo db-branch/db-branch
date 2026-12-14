@@ -18,6 +18,7 @@ const base = {
   onCancel: noop,
   onConfirm: noop,
   saveFirst: { onSave: noop, why: undefined as string | undefined },
+  forkAt: undefined as { why?: string; onPick: () => void } | undefined,
   branch: "x",
 };
 const view = (over: Partial<typeof base> = {}) => renderToStaticMarkup(<TimeRestore {...base} {...over} />);
@@ -64,5 +65,16 @@ describe("TimeRestore", () => {
   });
   it("tells that the preview is unsupported before anything is asked", () => {
     expect(view({ previewSupported: false })).toContain("Restore preview is not supported by this history module.");
+  });
+  it("shows Open as new branch… next to Restore to time when forkAt is given", () => {
+    const empty = view({ forkAt: { onPick: noop } });
+    expect(empty).toMatch(/<button[^>]*disabled=""[^>]*>Open as new branch…</);
+    const ready = view({ value: "2026-11-12T10:00:00", forkAt: { onPick: noop } });
+    expect(ready).not.toMatch(/<button[^>]*disabled=""[^>]*>Open as new branch…</);
+    expect(ready).toContain(">Open as new branch…<");
+    const blocked = view({ value: "2026-11-12T10:00:00", forkAt: { why: "Your role cannot do this.", onPick: noop } });
+    expect(blocked).toMatch(/<button[^>]*disabled=""[^>]*title="Your role cannot do this\."[^>]*>Open as new branch…</);
+    const noForkWhy = view({ why: "Your role cannot do this." });
+    expect(noForkWhy).toMatch(/<input[^>]*aria-label="Restore to time"[^>]*disabled=""/);
   });
 });

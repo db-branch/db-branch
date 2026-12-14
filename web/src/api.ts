@@ -663,8 +663,10 @@ export const api = {
     body: { source_line?: number; checkpoint?: string; dry_run?: boolean; tables?: string[]; allow_ddl?: boolean; ignore_triggers?: boolean },
   ) => call<MergeOperation>("POST", `/v1/branches/${encodeURIComponent(name)}/merge`, body),
   createBranch: (b: { name: string; base: string; ttl?: string; init_sql?: string; owner?: string; access?: string; record?: boolean; runtime?: string }) => call<Operation>("POST", "/v1/branches", b),
-  forkBranch: (source: string, b: { name: string; checkpoint?: string; clean?: boolean; init_sql?: string; ttl?: string; owner?: string; access?: string; record?: boolean }) =>
+  forkBranch: (source: string, b: { name: string; checkpoint?: string; at?: string; gtid?: string; before?: boolean; line?: number; clean?: boolean; init_sql?: string; ttl?: string; owner?: string; access?: string; record?: boolean }) =>
     call<Operation>("POST", `/v1/branches/${encodeURIComponent(source)}/fork`, b),
+  forkBranchPreview: (source: string, b: { at?: string; gtid?: string; before?: boolean; line?: number }) =>
+    call<HistoryRestorePreview>("POST", `/v1/branches/${encodeURIComponent(source)}/fork`, { ...b, dry_run: true }),
   recreateBranch: (name: string) => call<Operation>("POST", `/v1/branches/${name}/recreate`),
   resetBranch: (name: string) => call<Operation>("POST", `/v1/branches/${name}/reset`),
   query: (name: string, sql: string, maxRows?: number, database?: string, signal?: AbortSignal) =>

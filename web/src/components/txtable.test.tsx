@@ -85,6 +85,13 @@ describe("TxTableView", () => {
       const h = view(items, { restore: { ...restore, picked: { gtid: "u:1", when: "after" }, panel: null } });
       expect(h).toMatch(/<input type="radio"[^>]*disabled=""[^>]*\/> just before #1/);
     });
+    it("shows Open as new branch… next to Restore here… when forkAt is given, and disables with reason", () => {
+      const h = view(items, { restore, forkAt: { busy: false, onPick: noop } });
+      expect(h.match(/>Restore here…</g)).toHaveLength(3);
+      expect(h.match(/>Open as new branch…</g)).toHaveLength(3);
+      const disabled = view(items, { forkAt: { why: "Available once it is ready.", busy: false, onPick: noop } });
+      expect(disabled).toMatch(/<button[^>]*disabled=""[^>]*title="Available once it is ready\."[^>]*>Open as new branch…</);
+    });
   });
   it("explains the empty list and has no search or restore to offer", () => {
     const h = view([], { restore: { busy: false, onRestore: noop } });

@@ -300,7 +300,7 @@ PUT  /v1/auth/password     {"current_password":"...","new_password":"..."} → 2
 | `POST` | `/v1/branches/{name}/reset` | 202 オペレーション | `branch.reset` |
 | `POST` | `/v1/branches/{name}/pause` | 202 オペレーション | `branch.pause` |
 | `POST` | `/v1/branches/{name}/resume` | 202 オペレーション | `branch.resume` |
-| `POST` | `/v1/branches/{name}/fork` | 202 オペレーション | `branch.fork` |
+| `POST` | `/v1/branches/{name}/fork` | 202 オペレーション（`dry_run: true` は 200 プレビュー） | `branch.fork` |
 | `POST` | `/v1/branches/{name}/recreate` | 202 オペレーション | `branch.recreate` |
 | `GET` | `/v1/branches/{name}/dsn` | 200 接続文字列（パスワード入り） | `branch.connect` |
 | `POST` | `/v1/branches/{name}/query` | 200 クエリ結果 | `branch.query` |
@@ -328,6 +328,16 @@ POST /v1/branches/feature-x/checkpoints
 - 復元（`branch.restore`）はブランチが `ready` のときだけ。いまの状態は置き換わり、最後のチェックポイントより後の変更は復元で失われる（自動では保存されない。残したい場合は先に `POST …/checkpoints` で取る。取った他のチェックポイントは全て残る）。進捗は `cloning` `stopping` `swapping` `promoting` `starting`
 - 名前の重複は `409 already_exists`、存在しないチェックポイントは `404`、不正な名前は `400`
 - 所有者と管理者だけが使える。ログインなしの呼び出しや `open` のブランチは対象外
+
+Branch のフォーク（[branch-fork.md](branch-fork.md)）:
+
+```json
+POST /v1/branches/feature-x/fork
+{ "name": "feature-x-try", "at": "2026-11-12T15:30:00Z", "ttl": "24h" }
+```
+
+- `checkpoint`（または `@reset`）のほか、有償 `history` モジュール有効時の記録済み MySQL 8.0+ ブランチでは `at`（RFC 3339 時刻）または `gtid`（`uuid:n`、直前を狙う `"before": true` と `"line": n` 併用可）を指定して過去の時点から独立した新ブランチを切り出せる（`dry_run: true` で 200 プレビュー、`name` 不要）。親ブランチや親の履歴は変更・停止しない
+- 子ブランチは `--record` / `"record": true`（または `history.record_all`）を指定しない限り `record: false` で作成する。過去の時点からの作成中に再生が失敗した場合、不完全な子ブランチとデータセットは自動で削除される
 
 Branch のアップグレード（[upgrade.md](upgrade.md)）:
 

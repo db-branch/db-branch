@@ -11,6 +11,11 @@ export function hasRestorePreview(status: Pick<HistoryStatus, "capabilities"> | 
   return !!status?.capabilities?.includes("restore_dry_run");
 }
 
+// hasForkAt reports whether the installed history module supports point-in-time fork.
+export function hasForkAt(status: Pick<HistoryStatus, "capabilities"> | undefined): boolean {
+  return !!status?.capabilities?.includes("fork_at");
+}
+
 // prepareHistoryRestore checks whether the target node's history module supports
 // dry-run preview before calling POST /restore with dry_run: true, because older
 // history releases ignore dry_run and would execute a real restore.

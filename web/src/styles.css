@@ -778,6 +778,9 @@ li.brow.skeleton { height: 56px; border-radius: 0; border-bottom: 2px solid var(
 .tx-time input, .tx-time select { width: auto; }
 .tx-time-title { margin: 0; font-size: 13px; font-weight: 600; }
 .tx-restore { white-space: nowrap; }
+.tx-restore button + button { margin-left: var(--s2); }
+.fork-point { margin: var(--s2) 0; }
+.fork-preview { margin: var(--s1) 0 0; }
 .tx-restore-row td { background: var(--surface); }
 .tx-when { display: flex; flex-wrap: wrap; gap: var(--s3); border: 0; padding: 0; margin: 0 0 var(--s2); }
 .tx-when legend { padding: 0; margin-bottom: var(--s1); color: var(--muted); }

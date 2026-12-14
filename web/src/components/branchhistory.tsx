@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Branch, CheckpointList, HistoryRestorePreview, HistoryRestoreTarget, HistoryTx } from "../api";
-import { historyRange, lineChoices, previousTx, prepareHistoryRestore, TxFilter, txNumber } from "../lib/history";
+import { hasForkAt, hasRestorePreview, historyRange, lineChoices, previousTx, prepareHistoryRestore, TxFilter, txNumber } from "../lib/history";
 import { announceHistoryChange, useHistoryChanged } from "../lib/historysync";
 import { mergeLines } from "../lib/historygraph";
 import { t } from "../lib/i18n";
@@ -9,6 +9,7 @@ import { useTabActive } from "./branchtabs";
 import { TimeRestore } from "./timerestore";
 import { TxTableView } from "./txtable";
 import { ErrorLine } from "./ui";
+import { ForkBranch, type ForkPoint } from "./forkbranch";
 
 const REFRESH_MS = 15000;
 const PAGE = 100;
@@ -23,7 +24,19 @@ type Pending = { origin: "time" | "row"; target: HistoryRestoreTarget & { line: 
 // changes were recorded as (newest first, refreshed now and then, older ones on
 // request), and the ways back from them: a time inside the recorded range, or a
 // row. Without allow, it only shows them.
-export function BranchHistory({ branch, ready = true, allow }: { branch: Branch; ready?: boolean; allow?: (action: string) => boolean }) {
+export function BranchHistory({
+  branch,
+  ready = true,
+  prefix,
+  allow,
+  onForked,
+}: {
+  branch: Branch;
+  ready?: boolean;
+  prefix?: string;
+  allow?: (action: string) => boolean;
+  onForked?: (name: string, operationId: string) => void;
+}) {
   const name = branch.name;
   const [graph, setGraph] = useState<CheckpointList>();
   const [heads, setHeads] = useState<Record<number, HistoryTx[]>>({});
@@ -43,6 +56,8 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
   const [working, setWorking] = useState(false);
   const [note, setNote] = useState("");
   const [previewSupported, setPreviewSupported] = useState<boolean>();
+  const [forkSupported, setForkSupported] = useState<boolean>();
+  const [forkPoint, setForkPoint] = useState<ForkPoint | null>(null);
   const reqRef = useRef(0);
   const lanes = useMemo(() => (graph ? mergeLines({ lines: graph.lines, checkpoints: graph.items, head: graph.head, events: heads, recorded: branch.record, fromTx }) : new Map<number, number>()), [graph, heads, fromTx, branch.record]);
   const { choices, line } = lineChoices(graph?.lines ?? [], lanes, chosen);
@@ -108,8 +123,23 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
     setPending(null);
     setPicked(null);
     setPreviewing(false);
+    setForkPoint(null);
   }, [name, line]);
   useHistoryChanged(name, () => setTick((n) => n + 1));
+  useEffect(() => {
+    let alive = true;
+    void api.historyStatus(branch.node).then(
+      (st) => {
+        if (!alive) return;
+        setForkSupported(hasForkAt(st));
+        setPreviewSupported((p) => (p === undefined ? hasRestorePreview(st) : p));
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [branch.node]);
   // Back on this tab: read what changed meanwhile.
   useEffect(() => {
     if (active) setTick((n) => n + 1);
@@ -159,6 +189,8 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
 
   const why = !allow ? undefined : !allow("ext.history.write") ? t("Your role cannot do this.") : !ready ? t("Available once it is ready.") : undefined;
   const canRestore = !!allow;
+  const canForkAt = canRestore && forkSupported !== false;
+  const forkWhy = !allow ? undefined : !allow("branch.fork") ? t("Your role cannot do this.") : !ready && branch.status !== "paused" ? t("Available once it is ready.") : undefined;
   const saveWhy = !allow || !allow("branch.checkpoint") ? t("Your role cannot do this.") : !ready ? t("Available once it is ready.") : undefined;
 
   const request = (origin: Pending["origin"], target: HistoryRestoreTarget, tx?: string, when?: Pending["when"]) => {
@@ -224,6 +256,19 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
         (e: unknown) => setError(e),
       )
       .finally(() => setWorking(false));
+  };
+  const forkTime = () => {
+    const ms = Date.parse(timeInput);
+    if (!timeInput || Number.isNaN(ms)) {
+      setError(t("Enter a valid date and time."));
+      return;
+    }
+    if (forkWhy) return;
+    setForkPoint({ at: new Date(ms).toISOString(), line });
+  };
+  const forkRow = (tx: HistoryTx) => {
+    if (forkWhy) return;
+    setForkPoint({ gtid: tx.gtid, tx: txNumber(tx.gtid), canBefore: !!previousTx(items, tx.gtid), when: "after", line });
   };
   const saveFirst = () => {
     setWorking(true);
@@ -291,6 +336,7 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
           onCancel={cancel}
           onConfirm={confirm}
           saveFirst={{ onSave: saveFirst, why: saveWhy }}
+          forkAt={canForkAt ? { why: forkWhy, onPick: forkTime } : undefined}
         />
       )}
       <TxTableView
@@ -301,7 +347,21 @@ export function BranchHistory({ branch, ready = true, allow }: { branch: Branch;
         loading={loading}
         onMore={() => void more()}
         restore={canRestore ? { why, busy: working, picked, onPick: fromRow, onClose: cancel, panel: rowPanel } : undefined}
+        forkAt={canForkAt ? { why: forkWhy, busy: working, onPick: forkRow } : undefined}
       />
+      {forkPoint && (
+        <ForkBranch
+          branch={branch}
+          point={forkPoint}
+          prefix={prefix}
+          onClose={() => setForkPoint(null)}
+          onForked={(made, opId) => {
+            setForkPoint(null);
+            setNote(t("Forked from {name}", { name }));
+            onForked?.(made, opId);
+          }}
+        />
+      )}
     </>
   );
 }

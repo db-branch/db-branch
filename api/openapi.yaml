@@ -533,11 +533,13 @@ paths:
       x-dbb-action: branch.fork
       x-dbb-token-scopes: [full, branches]
       description: |-
-        Creates a new independent branch cloned from an existing `ready` or `paused` branch's current state, or from one of its checkpoints (or `@reset`). The parent branch is left untouched (when `clean` is true on a `ready` parent without `checkpoint`, it is briefly stopped cleanly to take the snapshot and restarted; if the clean shutdown cannot be confirmed, the asynchronous operation fails with `unclean_shutdown`). Answers `202` with an operation of kind `branch.fork`.
+        Creates a new independent branch cloned from an existing `ready` or `paused` branch's current state, from one of its checkpoints (or `@reset`), or from a past point in time (`at` or `gtid`, optionally with `before` and `line`, when the paid `history` module is loaded and the parent is a recorded MySQL 8.0+ branch). The parent branch is left untouched (when `clean` is true on a `ready` parent without `checkpoint` or point-in-time options, it is briefly stopped cleanly to take the snapshot and restarted; if the clean shutdown cannot be confirmed, the asynchronous operation fails with `unclean_shutdown`).
+
+        With `dry_run: true` (paired with `at` or `gtid`), validates permissions and computes the point-in-time fork plan (`base`, `replay`, `gtid`, `time`, `line`, `sql`) synchronously as `200` without requiring `name` or creating a child branch. Otherwise answers `202` with an operation of kind `branch.fork`. On failure during point-in-time replay, the incomplete child branch and dataset are removed automatically.
 
         The request is refused with `cluster_upgrading` until every node runs the version that supports branch forking. Forking stays on the parent's node and requires local ZFS lineage (`checkpoints_unavailable` on shared or module storage).
 
-        **Action:** `branch.fork`. Allowed for `full` and `branches` tokens. Allowed for the parent branch's owner, team members sharing branches, and admins (never anonymous callers or another user's `open` branch).
+        **Action:** `branch.fork` (plus `ext.history.read` when using `at`/`gtid`). Allowed for `full` and `branches` tokens. Allowed for the parent branch's owner, team members sharing branches, and admins (never anonymous callers or another user's `open` branch).
       parameters:
         - {$ref: '#/components/parameters/BranchName'}
       requestBody:
@@ -546,6 +548,21 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ForkBranch'}
       responses:
+        '200':
+          description: 'Dry-run point-in-time fork plan (`dry_run: true`). No child branch is created and the parent branch is unchanged.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dry_run: {type: boolean}
+                  line: {type: integer}
+                  base: {type: string}
+                  base_gtid: {type: string}
+                  replay: {type: integer}
+                  gtid: {type: string}
+                  time: {type: string, format: date-time}
+                  sql: {type: string}
         '202':
           description: Accepted. Poll the operation or follow the event stream.
           content:
@@ -4660,14 +4677,32 @@ components:
       properties:
         name:
           $ref: '#/components/schemas/Name'
-          description: 'New child branch name, unique across the cluster. Non-admins on a console login session receive their owner prefix automatically.'
+          description: 'New child branch name, unique across the cluster (required unless `dry_run` is `true`). Non-admins on a console login session receive their owner prefix automatically.'
         checkpoint:
           type: string
-          description: 'Parent checkpoint name (or `@reset`) to fork from. Default: take a new snapshot of the parent''s current state.'
+          description: 'Parent checkpoint name (or `@reset`) to fork from. Mutually exclusive with `at`/`gtid`. Default: take a new snapshot of the parent''s current state.'
+        at:
+          type: string
+          format: date-time
+          description: 'RFC 3339 timestamp to fork at from recorded parent history (MySQL 8.0+ with the `history` module). Mutually exclusive with `gtid` and `checkpoint`.'
+        gtid:
+          type: string
+          description: 'Recorded parent GTID (`uuid:n`) to fork at (MySQL 8.0+ with the `history` module). Mutually exclusive with `at` and `checkpoint`.'
+        before:
+          type: boolean
+          default: false
+          description: 'When `gtid` is set, fork at the state immediately before that transaction instead of immediately after it.'
+        line:
+          type: integer
+          description: 'Recorded history line number on the parent branch when using `at` or `gtid`. Default: parent''s live line.'
+        dry_run:
+          type: boolean
+          default: false
+          description: 'When `at` or `gtid` is set, preview the fork plan (`200`) without creating a child branch.'
         clean:
           type: boolean
           default: false
-          description: 'When `checkpoint` is omitted and the parent is `ready`, stop the parent cleanly before taking the snapshot and restart it immediately afterwards.'
+          description: 'When `checkpoint`, `at`, and `gtid` are omitted and the parent is `ready`, stop the parent cleanly before taking the snapshot and restart it immediately afterwards.'
         init_sql:
           type: string
           description: SQL to run once as the child branch login after cloning. A reset returns the child to its state after this ran.
@@ -4689,8 +4724,7 @@ components:
           default: private
         record:
           type: boolean
-          description: Record the forked branch's changes from its creation (needs the paid `history` module).
-      required: [name]
+          description: 'Record the forked branch''s changes from its creation (needs the paid `history` module). Defaults to `false` unless `history.record_all` is enabled.'
       additionalProperties: false
       example:
         name: feature-x-try

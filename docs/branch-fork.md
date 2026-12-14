@@ -55,17 +55,27 @@ db-branch にはデータセットを扱う類似の操作がすでに存在す�
 
 ```sh
 # 親ブランチの現在のライブ状態からフォーク
-db-branch branch fork <source-branch> <new-name> [flags]
+db-branch branch fork <source-branch> [<new-name>] [flags]
 
 # 例: チェックポイントを指定してフォーク、TTL と init SQL を付与
 db-branch branch fork feature-x feature-x-try --checkpoint before-migration --ttl 24h --init-file extra.sql
+
+# 例: history で記録された過去時点（時刻または GTID）からフォーク（プレビュー含む）
+db-branch branch fork feature-x --at 2026-11-12T15:30:00Z --dry-run
+db-branch branch fork feature-x feature-x-past --at 2026-11-12T15:30:00Z
+db-branch branch fork feature-x feature-x-before --gtid 11111111-1111-1111-1111-111111111111:42 --before
 ```
 
 既存の `branch create`（[branch.go](../internal/interface/cli/branch.go)）とフラグ体系を揃える。
 
 | フラグ | 説明 | 既定値 |
 |---|---|---|
-| `--checkpoint <name>` | 親ブランチの指定チェックポイント（または `@reset`）からフォークする。省略時は親の現在状態から新規スナップショットを取ってフォーク | なし（現在状態） |
+| `--checkpoint <name>` | 親ブランチの指定チェックポイント（または `@reset`）からフォークする。`--at`/`--gtid` とは排他。省略時は親の現在状態から新規スナップショットを取ってフォーク | なし（現在状態） |
+| `--at <RFC3339>` | 記録済み MySQL 8.0+ 親ブランチの指定時刻の状態でフォークする（`--gtid`/`--checkpoint` とは排他） | なし |
+| `--gtid <uuid:n>` | 記録済み MySQL 8.0+ 親ブランチの指定 GTID 付近でフォークする（`--at`/`--checkpoint` とは排他） | なし |
+| `--before` / `--after` | `--gtid` 指定時、そのトランザクションの直前／直後を選ぶ | `--after` |
+| `--line <n>` | `--at` / `--gtid` を使うときの親の履歴ライン番号 | 親の現在のライン |
+| `--dry-run` | `--at` / `--gtid` 指定時、子ブランチを作らず計画（基点・再生件数・到達 GTID/時刻）を表示して終了する | `false` |
 | `--clean` | `--checkpoint` 省略かつ親が `ready` のとき、親 DB サーバーを一時的に正常停止してからスナップショットを取る（[§4.2](#42-整合性の取り方)） | `false`（無停止・クラッシュコンシステント） |
 | `--init-sql <sql>` | フォーク直後の子ブランチで 1 回だけ実行する SQL（この後の状態が子の `@reset` になる） | なし |
 | `--init-file <path>` | `--init-sql` をファイルから読み込む | なし |
@@ -104,13 +114,15 @@ POST /v1/branches/feature-x/fork
 }
 ```
 
-- `name` のみが必須。
+- `name` のみが必須（ただし `at` / `gtid` と `dry_run: true` を併用する場合は `name` 不要で HTTP 200 のプレビュー JSON を返す）。
+- リクエストボディには追加で `at`（RFC 3339）, `gtid`, `before`（bool）, `line`（int）, `dry_run`（bool）を指定できる（`checkpoint` とは排他、MySQL 8.0+ かつ記録有効 + `history` モジュールで `fork_at` 対応が必要）。
 - レスポンスヘッダ・ボディは `202 Accepted` + `Location: /v1/operations/<id>`（`kind: "branch.fork"`, `target: {"resource": "branch", "name": "feature-x-try"}`）。
-- 転送時の注意: 受け付けたノードが親ノードと異なる場合、転送元ノードで `owner` / `owner_name` と `userBranchName`（セッション利用の非管理者に `<owner>-` プレフィックス付与）を確定してボディを再マーシャルしてから親ノードへ `s.forward` する。
+- 転送時の注意: 受け付けたノードが親ノードと異なる場合、転送元ノードで `owner` / `owner_name` と `userBranchName`（セッション利用の非管理者に `<owner>-` プレフィックス付与）を確定してボディを再マーシャルしてから親ノードへ `s.forward` する（`dry_run: true` でも親ノードへ転送する）。
 - オペレーションの `phase` 遷移:
   - 無停止ライブフォーク: `snapshotting` → `cloning` → `starting` → `init_sql` → `stopping` → `snapshotting`（子の `@reset`）→ `starting`
   - `--clean` フォーク: `stopping`（親）→ `snapshotting` → `cloning` → `starting` → `init_sql` → `stopping` → `snapshotting` → `starting`
   - `--checkpoint` フォーク: `cloning` → `starting` → `init_sql` → `stopping` → `snapshotting` → `starting`
+  - `--at` / `--gtid` フォーク: `cloning` → `replaying`（保守モード起動・binlog 再生・停止）→ `starting` → `init_sql` → `stopping` → `snapshotting`（子の `@reset`）→ `starting`（失敗時は子サーバー・データセット・ストア予約を自動削除してクリーンに中断）
 - `GET /v1/branches` / `GET /v1/branches/{name}` のブランチ表現に親参照フィールド（`parent_branch`, `parent_snapshot`、非フォークブランチでは省略）を追加する（既存の `base` / `snapshot` は祖先ベース情報として維持し、互換性を壊さない）:
 
 ```json
@@ -132,7 +144,7 @@ POST /v1/branches/feature-x/fork
 
 | ツール | 入力パラメータ | 動作 | 戻り値 |
 |---|---|---|---|
-| `fork_branch` | `source`（必須）, `name`（必須）, `checkpoint`（任意）, `clean`（任意）, `init_sql`（任意）, `ttl`（任意）, `access`（任意）, `record`（任意） | `POST /v1/branches/{source}/fork` を呼び出し、完了まで待機する | 作成された子ブランチ情報と接続先（`dsn`） |
+| `fork_branch` | `source`（必須）, `name`（必須）, `checkpoint`（任意）, `at`（任意）, `gtid`（任意）, `before`（任意）, `line`（任意）, `clean`（任意）, `init_sql`（任意）, `ttl`（任意）, `access`（任意）, `record`（任意） | `POST /v1/branches/{source}/fork` を呼び出し、完了まで待機する | 作成された子ブランチ情報と接続先（`dsn`） |
 
 `branches` スコープの API トークンで利用可能とする。
 
@@ -145,7 +157,8 @@ POST /v1/branches/feature-x/fork
   - `lost` 状態のフォーク済みブランチでは `Recreate` ボタンを表示しない。
 - **チェックポイントグラフ**（`checkpoints.tsx`）:
   - チェックポイント選択詳細欄から「Fork」アクションでそのチェックポイントを初期選択した Fork ダイアログを開けるようにする。
-- **Branches 一覧**（`/admin/branches`）:
+- **Transactions タブ**（`BranchHistory`）:
+  - 日時入力欄（**TimeRestore**）および各トランザクション行（`TxTableView`）に **Open as new branch…** ボタンを配置し、クリックで過去の時点（GTID はモーダル内で直前 / 直後を選択可）をプレビュー付きで指定する `ForkBranch` モーダルを開く（親ブランチや親の履歴は変更しない）。
   - 一覧テーブルの `Base` 列に、フォークされたブランチでは親ブランチの補助表示を行い、検索対象（`filterBranches`）に `parent_branch` を含める。
 
 ## 4. 動作仕様

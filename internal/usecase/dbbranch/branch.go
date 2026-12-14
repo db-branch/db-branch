@@ -210,10 +210,10 @@ func (s *Service) buildBranch(ctx context.Context, br *domain.Branch, initSQL st
 	if err := s.Storage.Clone(ctx, domain.Snapshot{Dataset: s.sourceDataset(base), Name: br.Snapshot}, ds); err != nil {
 		return err
 	}
-	return s.finishClonedBranch(ctx, br, initSQL, report)
+	return s.finishClonedBranch(ctx, br, initSQL, "", report)
 }
 
-func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, initSQL string, report Reporter) error {
+func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, initSQL, replayNote string, report Reporter) error {
 	srv, err := s.server(br.Runtime)
 	if err != nil {
 		return err
@@ -226,6 +226,11 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 	if err := s.applyQuota(ctx, ds); err != nil {
 		return err
 	}
+	if replayNote != "" {
+		if err := s.replayForkBranch(ctx, *br, srv, ds, replayNote, report); err != nil {
+			return err
+		}
+	}
 	spec, err := s.branchSpec(ctx, *br, ds, false, true)
 	if err != nil {
 		return err
@@ -233,6 +238,24 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 	if err := srv.PrepareClone(ctx, spec); err != nil {
 		return err
 	}
+	if err := s.initClonedServer(ctx, srv, spec, *br, initSQL, report); err != nil {
+		return err
+	}
+	report.report("snapshotting")
+	resetSnap := domain.Snapshot{Dataset: ds, Name: ResetSnapshot}
+	if err := s.Storage.Snapshot(ctx, resetSnap); err != nil {
+		return err
+	}
+	if br.ParentBranch != (domain.Name{}) && s.Lineage != nil && br.Runtime != (domain.RuntimeRef{}) {
+		if err := s.Lineage.SetProps(ctx, resetSnap.String(), map[string]string{domain.PropRuntime: domain.RuntimeProp(br.Runtime)}); err != nil {
+			return err
+		}
+	}
+	report.report("starting")
+	return srv.Start(ctx, spec)
+}
+
+func (s *Service) initClonedServer(ctx context.Context, srv domain.DBServer, spec domain.Server, br domain.Branch, initSQL string, report Reporter) error {
 	started := false
 	defer func() {
 		if started {
@@ -249,7 +272,7 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 		return err
 	}
 	if br.ParentBranch != (domain.Name{}) {
-		if err := s.dropInheritedUsers(ctx, *br, srv, spec); err != nil {
+		if err := s.dropInheritedUsers(ctx, br, srv, spec); err != nil {
 			return err
 		}
 	}
@@ -271,18 +294,29 @@ func (s *Service) finishClonedBranch(ctx context.Context, br *domain.Branch, ini
 		return err
 	}
 	started = false
-	report.report("snapshotting")
-	resetSnap := domain.Snapshot{Dataset: ds, Name: ResetSnapshot}
-	if err := s.Storage.Snapshot(ctx, resetSnap); err != nil {
+	return nil
+}
+
+func (s *Service) replayForkBranch(ctx context.Context, br domain.Branch, srv domain.DBServer, ds, replayNote string, report Reporter) error {
+	maint, err := s.branchSpec(ctx, br, ds, true, true)
+	if err != nil {
 		return err
 	}
-	if br.ParentBranch != (domain.Name{}) && s.Lineage != nil && br.Runtime != (domain.RuntimeRef{}) {
-		if err := s.Lineage.SetProps(ctx, resetSnap.String(), map[string]string{domain.PropRuntime: domain.RuntimeProp(br.Runtime)}); err != nil {
-			return err
-		}
+	if !br.Record {
+		maint.Extra = append(maint.Extra, "gtid_mode=ON", "enforce_gtid_consistency=ON", "skip_log_bin")
 	}
-	report.report("starting")
-	return srv.Start(ctx, spec)
+	if err := srv.PrepareClone(ctx, maint); err != nil {
+		return err
+	}
+	report.report("replaying")
+	if err := srv.Start(ctx, maint); err != nil {
+		return err
+	}
+	if err := s.AfterRestore(ctx, br, replayNote); err != nil {
+		_ = srv.Stop(context.WithoutCancel(ctx), maint, domain.StopImmediate)
+		return err
+	}
+	return s.stopServer(context.WithoutCancel(ctx), srv, maint)
 }
 
 func (s *Service) stopBranchImmediate(ctx context.Context, br domain.Branch) error {

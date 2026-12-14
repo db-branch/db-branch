@@ -547,11 +547,21 @@ type forkBranchJSON struct {
 	OwnerName  string `json:"owner_name,omitempty"`
 	Access     string `json:"access,omitempty"`
 	Record     bool   `json:"record,omitempty"`
+	At         string `json:"at,omitempty"`
+	GTID       string `json:"gtid,omitempty"`
+	Before     bool   `json:"before,omitempty"`
+	Line       *int   `json:"line,omitempty"`
+	DryRun     bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches, source domain.Name) {
 	var in forkBranchJSON
 	if !decode(w, r, &in) {
+		return
+	}
+	isForkAt, err := validateForkAtInput(in)
+	if err != nil {
+		fail(w, err)
 		return
 	}
 	parent, err := svc.GetBranch(r.Context(), source)
@@ -572,15 +582,31 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		fail(w, fmt.Errorf("%w: forked branch must be created on parent's node %s, not %s", domain.ErrConflict, parentNode, in.Node))
 		return
 	}
+	p := principalOf(r)
+	if isForkAt {
+		if err := s.checkForkAtParent(r.Context(), p, parent); err != nil {
+			fail(w, err)
+			return
+		}
+		if in.DryRun {
+			if s.remote(parent.Node) {
+				body, _ := json.Marshal(in)
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+				s.forwardStatus(w, r, parent.Node)
+				return
+			}
+			s.serveForkAtDryRun(w, r.Context(), p, source.String(), in)
+			return
+		}
+	}
 	ttl, err := parseTTL(in.TTL)
 	if in.TTL == "" && s.DefaultTTL != nil {
-		ttl = s.clampBranchTTL(r.Context(), principalOf(r), parent.Base.String(), s.DefaultTTL())
+		ttl = s.clampBranchTTL(r.Context(), p, parent.Base.String(), s.DefaultTTL())
 	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	p := principalOf(r)
 	if err := resolveNamedOwner(p, &in.Owner, &in.OwnerName, in.Access); err != nil {
 		fail(w, err)
 		return
@@ -600,8 +626,11 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 			return
 		}
 	}
-	if in.Record {
+	if in.Record && (!isForkAt || s.remote(parent.Node)) {
 		rt, exact := s.forkRecordRuntime(r.Context(), svc, parent, in.Checkpoint)
+		if isForkAt {
+			exact = false
+		}
 		if err := s.checkForkRecord(r.Context(), p, in.Name, in.Owner, rt, exact); err != nil {
 			fail(w, err)
 			return
@@ -655,6 +684,25 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		Source: source, Name: childName, Checkpoint: in.Checkpoint, Clean: in.Clean,
 		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName,
 		Access: in.Access, Record: in.Record,
+	}
+	if isForkAt {
+		_, pl, ok := s.callHistoryForkPlan(w, r.Context(), p, source.String(), in)
+		if !ok {
+			return
+		}
+		req.Checkpoint = pl.Base
+		req.Clean = false
+		req.CleanupOnFail = true
+		if pl.Replay > 0 {
+			req.ReplayNote = encodeForkReplayNote(source.String(), pl)
+		}
+		if in.Record {
+			rt, exact := s.forkRecordRuntime(r.Context(), svc, parent, pl.Base)
+			if err := s.checkForkRecord(r.Context(), p, in.Name, in.Owner, rt, exact); err != nil {
+				fail(w, err)
+				return
+			}
+		}
 	}
 	if err := svc.ValidateFork(r.Context(), req); err != nil {
 		fail(w, err)

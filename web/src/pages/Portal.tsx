@@ -501,7 +501,21 @@ export function Portal() {
                       track(job, opId);
                       go(pageOf(job.name));
                     }}
-                    extra={session && b.record && hasHistoryModule(caps) && allowed(session.can, "ext.history.read") ? <BranchHistory branch={b} ready={b.status === "ready"} allow={(a) => !!session.can && allowed(session.can, a)} /> : undefined}
+                    extra={
+                      session && b.record && hasHistoryModule(caps) && allowed(session.can, "ext.history.read") ? (
+                        <BranchHistory
+                          branch={b}
+                          ready={b.status === "ready"}
+                          prefix={session?.branch_prefix}
+                          allow={(a) => !!session.can && allowed(session.can, a)}
+                          onForked={(made, opId) => {
+                            track({ name: made, base: b.base, runtime: b.runtime, startedAt: Date.now(), state: "running" }, opId);
+                            mine.reload();
+                            go(pageOf(made));
+                          }}
+                        />
+                      ) : undefined
+                    }
                   />
                 </ul>
               );
