@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -39,8 +40,9 @@ type branchConnection struct {
 }
 
 func (a *App) connectCommand() *cobra.Command {
-	var proxy, reveal, includePassword, force bool
+	var proxy, reveal, includePassword, force, wake bool
 	var execClient, format, outPath string
+	var wakeTimeout time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "connect <branch> [-- <extra-client-args>...]",
@@ -49,6 +51,9 @@ func (a *App) connectCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if execClient != "" && format != "" {
 				return errors.New("specify either --exec or --format, not both")
+			}
+			if wakeTimeout <= 0 {
+				return fmt.Errorf("invalid --wake-timeout %s: must be positive", wakeTimeout)
 			}
 			nameArg := args[0]
 			if i := strings.LastIndex(nameArg, "/"); i >= 0 {
@@ -62,7 +67,7 @@ func (a *App) connectCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			conn, err := a.fetchBranchConnection(cmd, c, n, proxy)
+			conn, err := a.fetchBranchConnection(cmd, c, n, proxy, wake, wakeTimeout)
 			if err != nil {
 				return err
 			}
@@ -78,6 +83,8 @@ func (a *App) connectCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&proxy, "proxy", false, "connect through ProxySQL")
 	cmd.Flags().BoolVar(&reveal, "reveal", false, "show the password in table output")
+	cmd.Flags().BoolVar(&wake, "wake", false, "wake the branch if it is paused and wait until it is ready")
+	cmd.Flags().DurationVar(&wakeTimeout, "wake-timeout", 120*time.Second, "max time to wait when waking a paused branch")
 	cmd.Flags().StringVar(&execClient, "exec", "", "launch an interactive DB client: mysql, mariadb, psql, or auto")
 	cmd.Flags().StringVar(&format, "format", "", "generate a client connection file/URL: dbeaver, chat2db, datagrip, navicat, pgadmin, workbench, tableplus")
 	cmd.Flags().StringVar(&outPath, "out", "", "output file path for --format (use - for stdout)")
@@ -86,17 +93,32 @@ func (a *App) connectCommand() *cobra.Command {
 	return cmd
 }
 
-func (a *App) fetchBranchConnection(cmd *cobra.Command, c Client, n domain.Name, viaProxy bool) (branchConnection, error) {
+func (a *App) fetchBranchConnection(cmd *cobra.Command, c Client, n domain.Name, viaProxy, wake bool, wakeTimeout time.Duration) (branchConnection, error) {
 	var b branchView
 	if err := c.Do(cmd.Context(), "GET", "/v1/branches/"+n.String(), nil, &b); err != nil {
 		return branchConnection{}, err
 	}
 	if b.Status != "" && b.Status != string(domain.BranchReady) {
-		return branchConnection{}, fmt.Errorf("branch %s is %s (must be ready to connect)", n, b.Status)
+		if !wake {
+			return branchConnection{}, fmt.Errorf("branch %s is %s (must be ready to connect; pass --wake to start it)", n, b.Status)
+		}
+		fmt.Fprintf(a.Stderr, "Starting branch %s...\n", n)
+		wakeBranchPath := "/v1/branches/" + n.String() + "?wake=true&wake_timeout=" + url.QueryEscape(wakeTimeout.String())
+		if err := c.Do(cmd.Context(), "GET", wakeBranchPath, nil, &b); err != nil {
+			return branchConnection{}, err
+		}
 	}
 	dsnPath := "/v1/branches/" + n.String() + "/dsn"
+	q := url.Values{}
 	if viaProxy {
-		dsnPath += "?via=proxy"
+		q.Set("via", "proxy")
+	}
+	if wake {
+		q.Set("wake", "true")
+		q.Set("wake_timeout", wakeTimeout.String())
+	}
+	if enc := q.Encode(); enc != "" {
+		dsnPath += "?" + enc
 	}
 	var dsnOut struct {
 		DSN string `json:"dsn"`

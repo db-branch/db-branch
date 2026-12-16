@@ -70,7 +70,8 @@ type fakeBranches struct {
 	mergeResultErr error
 	// createGate, when set, holds every CreateBranch until it is closed:
 	// the branch does not exist yet while the operation is pending.
-	createGate chan struct{}
+	createGate    chan struct{}
+	resumeToReady bool
 }
 
 func (f *fakeBranches) CheckpointsAvailable() bool { return !f.noCheckpoints }
@@ -155,7 +156,48 @@ func (f *fakeBranches) PauseBranch(_ context.Context, n domain.Name, _ dbbranch.
 
 func (f *fakeBranches) ResumeBranch(_ context.Context, n domain.Name, _ dbbranch.Reporter) (domain.Branch, error) {
 	f.record("resume " + n.String())
-	return f.GetBranch(context.Background(), n)
+	f.mu.Lock()
+	b, ok := f.branches[n.String()]
+	if !ok {
+		f.mu.Unlock()
+		return domain.Branch{}, domain.ErrNotFound
+	}
+	if f.fail != nil {
+		f.mu.Unlock()
+		return b, f.fail
+	}
+	if f.resumeToReady {
+		b.Status, b.PausedReason, b.Error = domain.BranchReady, "", ""
+		f.branches[n.String()] = b
+	}
+	f.mu.Unlock()
+	return b, nil
+}
+
+func (f *fakeBranches) SetBranchIdlePause(_ context.Context, n domain.Name, d *time.Duration) (domain.Branch, error) {
+	f.record("branch-idle-pause " + n.String())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[n.String()]
+	if !ok {
+		return domain.Branch{}, domain.ErrNotFound
+	}
+	b.IdlePause = domain.CloneIdlePause(d)
+	f.branches[n.String()] = b
+	return b, f.fail
+}
+
+func (f *fakeBranches) SetBaseIdlePause(_ context.Context, n domain.Name, d *time.Duration) (domain.Base, error) {
+	f.record("base-idle-pause " + n.String())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.bases[n.String()]
+	if !ok {
+		return domain.Base{}, domain.ErrNotFound
+	}
+	b.IdlePause = domain.CloneIdlePause(d)
+	f.bases[n.String()] = b
+	return b, f.fail
 }
 
 func (f *fakeBranches) ValidateFork(_ context.Context, r dbbranch.ForkBranchRequest) error {

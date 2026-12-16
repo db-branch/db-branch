@@ -95,6 +95,10 @@ func coreSettings(cfg config.Config) []ext.Setting {
 			Help: "The most branches one signed-in user may have at once. 0: no limit."},
 		{Key: "branch.max_ttl", Label: "Longest branch TTL", Type: "duration", Default: "",
 			Help: "No branch may live longer than this from creation or extension; a branch created without a TTL gets it. e.g. 168h. Empty: no limit."},
+		{Key: "auto_pause.idle_after", Label: "Auto-pause after idle", Type: "duration", Default: "",
+			Help: "Automatically pause ready branches after this duration with zero DB client connections and zero tunnel sessions, e.g. 30m. Empty or 0s: disabled."},
+		{Key: "auto_pause.check_interval", Label: "Auto-pause check interval", Type: "duration", Default: "1m",
+			Help: "How often each node checks local ready branches for idle auto-pause, e.g. 1m."},
 		{Key: "base.refresh_max_gb", Label: "Largest refresh dump (GB)", Type: "int", Default: "0",
 			Help: "A scheduled refresh whose source dump grows past this is stopped and the dump deleted. A refresh is also stopped when the node's disk would drop below 1 GiB free. 0: only the disk check."},
 		{Key: "ports.min", Label: "First branch port", Type: "int", Default: strconv.Itoa(cfg.Ports.Min)},
@@ -153,6 +157,26 @@ func positiveDuration(v string) error {
 	return nil
 }
 
+func minOneSecondDuration(v string) error {
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil || d < time.Second {
+		return fmt.Errorf("must be a duration of at least 1s (e.g. 1m)")
+	}
+	return nil
+}
+
+func nonNegativeOrEmptyDuration(v string) error {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return fmt.Errorf("must be empty or a non-negative duration such as 30m (0s disables)")
+	}
+	return nil
+}
+
 const maxQuotaGiB = math.MaxInt64 >> 30
 
 func validateQuotaGiB(v string) error {
@@ -190,7 +214,6 @@ func validateBoolSetting(v string) error {
 	}
 	return fmt.Errorf("must be true or false")
 }
-
 // wireModulesAndSettings sets up cluster-wide modules and settings and keeps
 // this node in line with them. It returns a function to call when the
 // recorded modules change.
@@ -263,6 +286,8 @@ func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.S
 			"notify.slack_url":          checkNotifyURL,
 			"notify.webhook_url":        checkNotifyURL,
 			"cluster.join_token_ttl":    positiveDuration,
+			"auto_pause.idle_after":     nonNegativeOrEmptyDuration,
+			"auto_pause.check_interval": minOneSecondDuration,
 			domain.PublicOriginSetting:  func(v string) error { _, err := domain.ValidatePublicOrigin(v); return err },
 			domain.ModulesListedSetting: domain.ValidateListedModules,
 		},
@@ -479,6 +504,16 @@ func (a *settingsApplier) applyCoreAtomics(v map[string]string) {
 	storeNonNegativeInt(refreshMaxGB, v["base.refresh_max_gb"])
 	d, _ = time.ParseDuration(v["branch.max_ttl"])
 	maxBranchTTL.Store(int64(max(d, 0)))
+	d, _ = time.ParseDuration(strings.TrimSpace(v["auto_pause.idle_after"]))
+	autoPauseIdleAfter.Store(int64(max(d, 0)))
+	prevInterval := autoPauseCheckInterval.Load()
+	storePositiveDuration(autoPauseCheckInterval, v["auto_pause.check_interval"])
+	if autoPauseCheckInterval.Load() != prevInterval {
+		select {
+		case autoPauseKick <- struct{}{}:
+		default:
+		}
+	}
 	pruneSnapshots.Store(v["base.prune_snapshots"] != "false")
 	updateAutoCheck.Store(v["update.auto_check"] == "true")
 	closed, _ := strconv.ParseBool(v["audit.fail_closed"])
@@ -492,7 +527,7 @@ func (a *settingsApplier) applyCoreAtomics(v map[string]string) {
 }
 
 func storePositiveDuration(dst *atomic.Int64, raw string) {
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+	if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
 		dst.Store(int64(d))
 	}
 }

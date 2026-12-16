@@ -180,6 +180,12 @@ type nameIn struct {
 	Name   string `json:"name,omitempty" jsonschema:"deprecated alias for branch"`
 }
 
+type getBranchIn struct {
+	Branch string `json:"branch,omitempty" jsonschema:"the branch name"`
+	Name   string `json:"name,omitempty" jsonschema:"deprecated alias for branch"`
+	Wake   bool   `json:"wake,omitempty" jsonschema:"wake the branch if it is paused and wait until it is ready"`
+}
+
 func resolveBranchArg(branch, name string) (string, error) {
 	if branch != "" {
 		return branch, nil
@@ -197,8 +203,9 @@ type createIn struct {
 	TTL      string `json:"ttl,omitempty" jsonschema:"delete automatically after this long, e.g. 4h"`
 	InitSQL  string `json:"init_sql,omitempty" jsonschema:"SQL run once after copying, e.g. to mask data; reset returns here"`
 	Access   string `json:"access,omitempty" jsonschema:"private (default: a password of its own, only you may connect) or open (anyone may connect, shared password)"`
-	Record   bool   `json:"record,omitempty" jsonschema:"record the branch's changes so it can be restored to any point (needs the history module)"`
-	Runtime  string `json:"runtime,omitempty" jsonschema:"create the branch on a newer version of the base's engine, e.g. mysql@8.4.13 (upgraded right after creation)"`
+	Record    bool   `json:"record,omitempty" jsonschema:"record the branch's changes so it can be restored to any point (needs the history module)"`
+	IdlePause string `json:"idle_pause,omitempty" jsonschema:"auto-pause idle timeout (e.g. 30m, off, or inherit)"`
+	Runtime   string `json:"runtime,omitempty" jsonschema:"create the branch on a newer version of the base's engine, e.g. mysql@8.4.13 (upgraded right after creation)"`
 }
 
 type forkIn struct {
@@ -214,6 +221,7 @@ type forkIn struct {
 	TTL        string `json:"ttl,omitempty" jsonschema:"delete automatically after this long, e.g. 4h"`
 	Access     string `json:"access,omitempty" jsonschema:"private (default) or open"`
 	Record     bool   `json:"record,omitempty" jsonschema:"record the forked branch's changes (needs the history module)"`
+	IdlePause  string `json:"idle_pause,omitempty" jsonschema:"auto-pause idle timeout (e.g. 30m, off, or inherit)"`
 }
 
 type extendIn struct {
@@ -241,18 +249,23 @@ type queryIn struct {
 	SQL      string `json:"sql" jsonschema:"one SQL statement"`
 	Database string `json:"database,omitempty" jsonschema:"database name on the branch (optional; defaults to postgres for PostgreSQL)"`
 	MaxRows  int    `json:"max_rows,omitempty" jsonschema:"at most this many rows (default and limit 1000)"`
+	Wake     bool   `json:"wake,omitempty" jsonschema:"wake the branch if it is paused before running the query"`
 }
 
 // branchInfo is a branch with how to connect to it.
-func (s *Server) branchInfo(ctx context.Context, from *http.Request, name string) (any, error) {
+func (s *Server) branchInfo(ctx context.Context, from *http.Request, name string, wake bool) (any, error) {
+	suffix := ""
+	if wake {
+		suffix = "?wake=true"
+	}
 	var b map[string]any
-	if err := s.get(ctx, from, "/v1/branches/"+url.PathEscape(name), &b); err != nil {
+	if err := s.get(ctx, from, "/v1/branches/"+url.PathEscape(name)+suffix, &b); err != nil {
 		return nil, err
 	}
 	var dsn struct {
 		DSN string `json:"dsn"`
 	}
-	if err := s.get(ctx, from, "/v1/branches/"+url.PathEscape(name)+"/dsn", &dsn); err == nil {
+	if err := s.get(ctx, from, "/v1/branches/"+url.PathEscape(name)+"/dsn"+suffix, &dsn); err == nil {
 		b["dsn"] = dsn.DSN
 	}
 	return b, nil
@@ -288,10 +301,13 @@ func (s *Server) mcpServer(r *http.Request) *mcp.Server {
 			if in.Runtime != "" {
 				body["runtime"] = in.Runtime
 			}
+			if in.IdlePause != "" {
+				body["idle_pause"] = in.IdlePause
+			}
 			if err := s.startAndWait(ctx, r, http.MethodPost, "/v1/branches", body); err != nil {
 				return nil, nil, err
 			}
-			info, err := s.branchInfo(ctx, r, in.Name)
+			info, err := s.branchInfo(ctx, r, in.Name, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -330,22 +346,25 @@ func (s *Server) mcpServer(r *http.Request) *mcp.Server {
 			if in.Record {
 				body["record"] = true
 			}
+			if in.IdlePause != "" {
+				body["idle_pause"] = in.IdlePause
+			}
 			if err := s.startAndWait(ctx, r, http.MethodPost, "/v1/branches/"+url.PathEscape(in.Source)+"/fork", body); err != nil {
 				return nil, nil, err
 			}
-			info, err := s.branchInfo(ctx, r, in.Name)
+			info, err := s.branchInfo(ctx, r, in.Name, false)
 			if err != nil {
 				return nil, nil, err
 			}
 			return text(info), nil, nil
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "get_branch", Description: "Show a branch and how to connect to it (dsn)."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_branch", Description: "Show a branch and how to connect to it (dsn). Set wake=true to resume a paused branch first."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in getBranchIn) (*mcp.CallToolResult, any, error) {
 			name, err := resolveBranchArg(in.Branch, in.Name)
 			if err != nil {
 				return nil, nil, err
 			}
-			info, err := s.branchInfo(ctx, r, name)
+			info, err := s.branchInfo(ctx, r, name, in.Wake)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -457,6 +476,9 @@ func (s *Server) mcpServer(r *http.Request) *mcp.Server {
 			req := map[string]any{"sql": in.SQL, "max_rows": in.MaxRows}
 			if in.Database != "" {
 				req["database"] = in.Database
+			}
+			if in.Wake {
+				req["wake"] = true
 			}
 			status, body := s.call(ctx, r, http.MethodPost, "/v1/branches/"+url.PathEscape(in.Branch)+"/query", req)
 			if status >= 300 {

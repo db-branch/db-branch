@@ -53,6 +53,8 @@ type baseJSON struct {
 	Anonymous anonymousJSON `json:"anonymous"`
 	// ConfigOverride is the per-base database config override fragment.
 	ConfigOverride string `json:"config_override,omitempty"`
+	// IdlePause overrides the cluster-wide auto_pause.idle_after ("off", duration, or omitted/null to inherit).
+	IdlePause *string `json:"idle_pause,omitempty"`
 	// Can says which base actions the caller may do on this base (the
 	// authorizer is asked with the base's name, so per-base rights show).
 	// Absent in events, which carry no caller.
@@ -191,7 +193,7 @@ func (s *Server) baseView(ctx context.Context, b domain.Base) baseJSON {
 		Name: b.Name.String(), Runtime: b.Runtime.String(), Status: string(b.Status), StatusReason: optString(b.Error),
 		Node: s.nodeOf(b.Node), Port: b.Port, CreatedAt: ts(b.CreatedAt), Snapshots: []snapshotJSON{},
 		Replicas: map[string][]string{}, Description: b.Description, Anonymous: anonymousView(b.Anonymous),
-		ConfigOverride: b.ConfigOverride,
+		ConfigOverride: b.ConfigOverride, IdlePause: formatIdlePausePtr(b.IdlePause),
 	}
 	for snap, nodes := range b.Replicas {
 		v.Replicas[snap] = nodes
@@ -565,26 +567,60 @@ func (s *Server) baseSQL(w http.ResponseWriter, r *http.Request, svc Branches, n
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// patchBase changes what can change about a base: its description.
+// patchBase changes what can change about a base: its description and/or idle_pause.
 func (s *Server) patchBase(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	var in struct {
-		Description *string `json:"description"`
+		Description *string         `json:"description"`
+		IdlePause   json.RawMessage `json:"idle_pause"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Description == nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "nothing to change: send description")
+	if in.Description == nil && len(in.IdlePause) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "nothing to change: send description and/or idle_pause")
 		return
 	}
-	b, err := svc.DescribeBase(r.Context(), n, *in.Description)
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
-		fail(w, err)
-		return
-	case err != nil:
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
+	if in.Description != nil {
+		if trimmed := strings.TrimSpace(*in.Description); len(trimmed) > dbbranch.MaxDescription {
+			writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("the description is %d bytes; at most %d", len(trimmed), dbbranch.MaxDescription))
+			return
+		}
+	}
+	var idlePause *time.Duration
+	if len(in.IdlePause) > 0 {
+		var err error
+		idlePause, err = parseIdlePauseJSON(in.IdlePause)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if !s.requireClusterProtocol(w, r, domain.ProtocolAutoPause, "Auto-pause") {
+			return
+		}
+	}
+	var b domain.Base
+	if in.Description != nil {
+		var err error
+		b, err = svc.DescribeBase(r.Context(), n, *in.Description)
+		switch {
+		case errors.Is(err, domain.ErrNotFound):
+			fail(w, err)
+			return
+		case err != nil:
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+	}
+	if len(in.IdlePause) > 0 {
+		var err error
+		b, err = svc.SetBaseIdlePause(r.Context(), n, idlePause)
+		if err != nil {
+			if in.Description != nil {
+				s.publishBase(r.Context(), svc, n)
+			}
+			fail(w, err)
+			return
+		}
 	}
 	s.publishBase(r.Context(), svc, n)
 	writeJSON(w, http.StatusOK, s.baseViewFor(r, b))

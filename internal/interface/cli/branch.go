@@ -32,11 +32,14 @@ type branchView struct {
 	Owner       *string `json:"owner"`
 	OwnerName   *string `json:"owner_name,omitempty"`
 	ID          string  `json:"id"`
-	Access        string  `json:"access"`
-	Record        bool    `json:"record"`
-	StatsUpdating bool    `json:"stats_updating"`
-	StatsWarning  *string `json:"stats_warning"`
-	Connection  struct {
+	Access          string  `json:"access"`
+	Record          bool    `json:"record"`
+	StatsUpdating   bool    `json:"stats_updating"`
+	StatsWarning    *string `json:"stats_warning"`
+	IdlePause       *string `json:"idle_pause,omitempty"`
+	PausedReason    *string `json:"paused_reason,omitempty"`
+	LastConnectedAt *string `json:"last_connected_at,omitempty"`
+	Connection      struct {
 		Host string `json:"host"`
 		Port int    `json:"port"`
 		User string `json:"user"`
@@ -135,21 +138,22 @@ func (a *App) branchCommand() *cobra.Command {
 	upgrade := a.upgradeCommand(&noWait)
 	upgrade.Flags().BoolVar(&noWait, "no-wait", false, "print the operation ID and return immediately")
 	merge := a.mergeCommand(&noWait)
-	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge, a.branchConfigCommand())
+	cmd.AddCommand(create, fork, list, show, dsn, reset, pause, resume, recreate, del, extend, a.branchAutoPauseCommand(), a.checkpointCommand(), a.checkpointsCommand(), a.historyCommand(), restore, upgrade, merge, a.branchConfigCommand())
 	return cmd
 }
 
 type branchCreateOpts struct {
-	base     string
-	snapshot string
-	initSQL  string
-	initFile string
-	ttl      string
-	node     string
-	owner    string
-	access   string
-	record   bool
-	runtime  string
+	base      string
+	snapshot  string
+	initSQL   string
+	initFile  string
+	ttl       string
+	node      string
+	owner     string
+	access    string
+	record    bool
+	idlePause string
+	runtime   string
 }
 
 func (a *App) branchCreateCommand(noWait *bool) *cobra.Command {
@@ -171,6 +175,7 @@ func (a *App) branchCreateCommand(noWait *bool) *cobra.Command {
 	cmd.Flags().StringVar(&o.owner, "owner", "", "who manages the branch (admins only; default: you)")
 	cmd.Flags().BoolVar(&o.record, "record", false, "record the branch's changes so it can be restored to any point (needs the history module); decided now, it cannot be turned on or off later")
 	cmd.Flags().StringVar(&o.runtime, "runtime", "", "create the branch, then upgrade it to this newer runtime of the base's engine (engine@version), e.g. mysql@8.4.13: an old/new pair from one base")
+	cmd.Flags().StringVar(&o.idlePause, "idle-pause", "", "auto-pause after idle duration (e.g. 30m, off, or inherit)")
 	cmd.Flags().StringVar(&o.access, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
 	return cmd
 }
@@ -181,6 +186,11 @@ func (a *App) runBranchCreate(cmd *cobra.Command, c Client, n domain.Name, o bra
 	}
 	if err := validateAccessFlag(o.access); err != nil {
 		return err
+	}
+	if cmd.Flags().Changed("idle-pause") {
+		if _, err := domain.ParseIdlePause(o.idlePause); err != nil {
+			return err
+		}
 	}
 	sql, err := readOptionalInitSQL(o.initSQL, o.initFile)
 	if err != nil {
@@ -193,6 +203,9 @@ func (a *App) runBranchCreate(cmd *cobra.Command, c Client, n domain.Name, o bra
 	setOptionalString(body, "access", o.access)
 	if o.record {
 		body["record"] = true
+	}
+	if cmd.Flags().Changed("idle-pause") {
+		setOptionalString(body, "idle_pause", o.idlePause)
 	}
 	if o.runtime != "" {
 		if _, err := parseRuntimeArg(o.runtime); err != nil {
@@ -217,6 +230,7 @@ type branchForkOpts struct {
 	owner      string
 	access     string
 	record     bool
+	idlePause  string
 	at         string
 	gtid       string
 	before     bool
@@ -250,6 +264,7 @@ func (a *App) branchForkCommand(noWait *bool) *cobra.Command {
 	cmd.Flags().StringVar(&o.owner, "owner", "", "who manages the branch (admins only; default: you)")
 	cmd.Flags().StringVar(&o.access, "access", "", "private (own password, owner and admins only) or open (anyone, shared password)")
 	cmd.Flags().BoolVar(&o.record, "record", false, "record the forked branch's changes (needs the history module)")
+	cmd.Flags().StringVar(&o.idlePause, "idle-pause", "", "auto-pause after idle duration (e.g. 30m, off, or inherit)")
 	return cmd
 }
 
@@ -320,6 +335,9 @@ func buildForkRequestBody(cmd *cobra.Command, dst domain.Name, hasName bool, o b
 	if o.record {
 		body["record"] = true
 	}
+	if o.idlePause != "" {
+		body["idle_pause"] = o.idlePause
+	}
 	return body
 }
 
@@ -346,6 +364,11 @@ func (a *App) runBranchFork(cmd *cobra.Command, args []string, o branchForkOpts,
 	if len(args) >= 2 {
 		dst, err = domain.ParseName(args[1])
 		if err != nil {
+			return err
+		}
+	}
+	if cmd.Flags().Changed("idle-pause") {
+		if _, err := domain.ParseIdlePause(o.idlePause); err != nil {
 			return err
 		}
 	}
@@ -415,16 +438,28 @@ func (a *App) runBranchList(cmd *cobra.Command) error {
 }
 
 func (a *App) branchDSNCommand() *cobra.Command {
-	var viaProxy bool
+	var viaProxy, wake bool
+	var wakeTimeout time.Duration
 	dsn := &cobra.Command{
 		Use: "dsn <name>", Short: "Print the connection URL (includes the password)", Args: cobra.ExactArgs(1),
 		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
+			if wakeTimeout <= 0 {
+				return fmt.Errorf("invalid --wake-timeout %s: must be positive", wakeTimeout)
+			}
 			var out struct {
 				DSN string `json:"dsn"`
 			}
 			path := "/v1/branches/" + n.String() + "/dsn"
+			q := url.Values{}
 			if viaProxy {
-				path += "?via=proxy"
+				q.Set("via", "proxy")
+			}
+			if wake {
+				q.Set("wake", "true")
+				q.Set("wake_timeout", wakeTimeout.String())
+			}
+			if enc := q.Encode(); enc != "" {
+				path += "?" + enc
 			}
 			if err := c.Do(cmd.Context(), "GET", path, nil, &out); err != nil {
 				return err
@@ -434,6 +469,8 @@ func (a *App) branchDSNCommand() *cobra.Command {
 		}),
 	}
 	dsn.Flags().BoolVar(&viaProxy, "proxy", false, "through this node's proxy (user name selects the branch)")
+	dsn.Flags().BoolVar(&wake, "wake", false, "wake the branch if it is paused and wait until it is ready")
+	dsn.Flags().DurationVar(&wakeTimeout, "wake-timeout", 120*time.Second, "max time to wait when waking a paused branch")
 	return dsn
 }
 
@@ -562,6 +599,13 @@ func (a *App) showBranch(cmd *cobra.Command, c Client, n domain.Name) error {
 		fmt.Fprintf(tw, "Stats warning:\t%s\n", *b.StatsWarning)
 	}
 	fmt.Fprintf(tw, "Connect:\t%s:%d  user %s  (password: db-branch branch dsn %s)\n", b.Connection.Host, b.Connection.Port, b.Connection.User, b.Name)
+	fmt.Fprintf(tw, "Idle pause:\t%s\n", idlePauseText(b.IdlePause))
+	if b.PausedReason != nil && *b.PausedReason != "" {
+		fmt.Fprintf(tw, "Paused reason:\t%s\n", *b.PausedReason)
+	}
+	if b.LastConnectedAt != nil && *b.LastConnectedAt != "" {
+		fmt.Fprintf(tw, "Last connected:\t%s\n", *b.LastConnectedAt)
+	}
 	fmt.Fprintf(tw, "Expires:\t%s\n", orDash(b.ExpiresAt))
 	if b.Storage != nil {
 		fmt.Fprintf(tw, "Storage:\t%s own, %s total\n", HumanBytes(b.Storage.Used), HumanBytes(b.Storage.Referenced))
@@ -574,4 +618,58 @@ func orValue(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func idlePauseText(v *string) string {
+	if v == nil || *v == "" {
+		return "inherit"
+	}
+	return *v
+}
+
+func parseIdlePauseBody(raw string) (any, error) {
+	d, err := domain.ParseIdlePause(raw)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, nil
+	}
+	return domain.FormatIdlePause(d), nil
+}
+
+func (a *App) runAutoPauseSetting(cmd *cobra.Command, c Client, path, kind, name string, changed bool, raw string, outPtr any, idlePausePtr func() *string) error {
+	if changed {
+		val, err := parseIdlePauseBody(raw)
+		if err != nil {
+			return err
+		}
+		if err := c.Do(cmd.Context(), "PATCH", path, map[string]any{"idle_pause": val}, outPtr); err != nil {
+			return err
+		}
+	} else {
+		if err := c.Do(cmd.Context(), "GET", path, nil, outPtr); err != nil {
+			return err
+		}
+	}
+	if a.output == "json" {
+		return a.printJSON(outPtr)
+	}
+	fmt.Fprintf(a.Stdout, "%s %s: idle_pause=%s\n", kind, name, idlePauseText(idlePausePtr()))
+	return nil
+}
+
+func (a *App) branchAutoPauseCommand() *cobra.Command {
+	var idlePause string
+	cmd := &cobra.Command{
+		Use:   "auto-pause <name> [--idle-pause <duration|off|inherit>]",
+		Short: "Show or set a branch's idle auto-pause override",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
+			var b branchView
+			return a.runAutoPauseSetting(cmd, c, "/v1/branches/"+n.String(), "branch", n.String(), cmd.Flags().Changed("idle-pause"), idlePause, &b, func() *string { return b.IdlePause })
+		}),
+	}
+	cmd.Flags().StringVar(&idlePause, "idle-pause", "", "idle duration before auto-pause (e.g. 30m), off, or inherit")
+	return cmd
 }

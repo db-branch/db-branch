@@ -98,18 +98,18 @@ openssl x509 -in /var/lib/db-branch/tls/cert.pem -noout -fingerprint -sha256
 
 ノード上の CLI と同じサブコマンド・`-o json` 出力を使えます（詳細は [api.md](api.md)・[checkpoints.md](checkpoints.md)・[branch-fork.md](branch-fork.md)・[branch-merge.md](branch-merge.md)）。
 
-- `db-branch base list` / `db-branch base show <name>`
-- `db-branch branch create <name> --base <base> [--ttl 72h] [--init-sql ...] [--init-file ...] [--record] [--runtime ...]`
+- `db-branch base list` / `db-branch base show <name>` / `db-branch base auto-pause <name> [--idle-pause <duration|off|inherit>]`
+- `db-branch branch create <name> --base <base> [--ttl 72h] [--idle-pause <duration|off|inherit>] [--init-sql ...] [--init-file ...] [--record] [--runtime ...]`
 - `db-branch branch list` / `db-branch branch show <name>` / `db-branch branch delete <name>`
-- `db-branch branch reset|pause|resume|recreate|extend|fork|upgrade|merge|dsn ...`
+- `db-branch branch reset|pause|resume|recreate|extend|fork|auto-pause|upgrade|merge|dsn ...`
 - `db-branch branch checkpoint|checkpoints|restore ...`
 - `db-branch version`
 
 ### `connect`（接続情報・CLI 起動・GUI 接続ファイル生成）
 
 ```sh
-# 接続情報を表示（既定はパスワードマスク、--reveal で表示、-o json 可）
-db-branch connect mybranch [--proxy] [--reveal]
+# 接続情報を表示（既定はパスワードマスク、--reveal で表示、-o json 可。--wake で一時停止中なら先に起床）
+db-branch connect mybranch [--proxy] [--reveal] [--wake] [--wake-timeout 120s]
 
 # mysql / psql を安全に起動（一時 0600 ファイル経由、argv/PGPASSWORD/MYSQL_PWD を使わない）
 db-branch connect mybranch --exec mysql [-- -e "SELECT 1"]
@@ -153,6 +153,7 @@ db-branch tunnel mybranch --exec "migrate up"
 - **JIT 資格情報（Just-In-Time DB ユーザー）**: トンネル作成ごとにセッション専用の短命 DB ユーザー（`_t_<12hex>` ＋ 24 バイト以上ランダムパスワード）を動的に発行し、そのセッション経由でのみ接続を許可します。MySQL/MariaDB は接続元ホスト制限＋`partial_revokes` 相当の最小権限、PostgreSQL は `db_branch_tunnel_users` グループ＋`pg_hba.conf` 先頭ブロックの `local ... reject`＋TCP `scram-sha-256` を強制し、UNIX ソケット経由の `local=trust` バイパスを遮断します。
 - **即時失効と自動掃除**: トンネルの切断・`idle_timeout`・`max_ttl`・ユーザー／管理者による切断（`DELETE /v1/tunnels/{id}` またはコンソールの Branch **Tunnel** タブ / Admin **Tunnels** 画面）・ログアウト・ユーザー無効化／削除／降格／パスワードリセット・トークン失効・ブランチ停止／削除／リセット／復元／マージ／アップグレード・`tunnel` モジュール無効化／ライセンス失効のいずれも即時にトンネルを閉じ、DB 側のアクティブ接続（`KILL` / `pg_terminate_backend`）を切断した上で JIT ユーザーを削除します（クラスタ他ノードへも Raft Protocol 40 で即時伝播）。起動時および定期 GC でも残留 `_t_*` ユーザーを掃除します。
 - **権限と席数制限**: トンネル作成には `branch.tunnel`、一覧取得には `tunnel.read`、強制切断には `tunnel.revoke` が必要です（個人・`branches` スコープトークンも利用可、ただし非管理者が操作・閲覧できるのは自身のトンネルのみ。`auth` モジュール有効時の `viewer` ロールは作成・一覧・強制切断すべて拒否されます）。作成時に席数上限（`seats`）を検査し、全操作は `audit` モジュール有効時に `tunnel.open` / `connect` / `close` / `revoke` / `denied` と構造化メタデータ（`tunnel_id`, `jit_user`, `node`, `client_ip`, `reason`, `bytes_tx`, `bytes_rx`）付きで記録されます（`audit.fail_closed` 準拠）。
+- **自動起動（Wake）と直接ポート接続の注意**: `db-branch tunnel`（既定 `--wake-timeout 120s`）は対象ブランチが一時停止中の場合に標準エラーへ `Starting branch <name>...` を表示して起動を待ち、準備完了後に接続します。`db-branch connect --wake` / `db-branch branch dsn --wake` でも同様に一時停止中のブランチを起動待機できます（直接 DB ポートへの生 TCP 接続では自動起動しないため、自動停止を使う環境では `db-branch tunnel` または `--wake` / `resume` 経由で接続してください。詳細: [auto-pause.md](auto-pause.md)）。
 - **制限事項**: `db-branch-tunnel` モジュールが未導入・無効・ライセンス無効の場合、作成・接続・一覧・失効 API は `409 feature_not_supported` になります。ノード設定で `bind = "127.0.0.1"` を指定すると `direct_db_access = false` となり、コンソールは直接接続 DSN を隠し `db-branch tunnel` 利用のみを案内します。
 
 ## リリースと署名・公証の設定（メンテナ向け）

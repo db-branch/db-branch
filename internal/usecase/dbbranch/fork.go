@@ -33,6 +33,8 @@ type ForkBranchRequest struct {
 	Owner, OwnerName, OwnerTeam, Access string
 	// Record asks for the child's changes to be recorded by the history module.
 	Record bool
+	// IdlePause overrides the base/cluster auto-pause timeout (nil: inherit, 0: off).
+	IdlePause *time.Duration
 	// ReplayNote, when set, runs AfterRestore in maintenance mode on the cloned
 	// child before normal startup (used for point-in-time fork).
 	ReplayNote string
@@ -197,6 +199,9 @@ func snapshotProp(lines []domain.Line, dataset, snapName, key string) string {
 // ValidateFork checks every synchronous precondition of a fork request so the
 // API can report errors before accepting a background operation.
 func (s *Service) ValidateFork(ctx context.Context, req ForkBranchRequest) error {
+	if err := s.validateIdlePause(ctx, req.IdlePause); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.planFork(ctx, req)
@@ -206,6 +211,9 @@ func (s *Service) ValidateFork(ctx context.Context, req ForkBranchRequest) error
 // ForkBranch creates a new independent branch from an existing branch's live
 // state or one of its checkpoints.
 func (s *Service) ForkBranch(ctx context.Context, req ForkBranchRequest, report Reporter) (domain.Branch, error) {
+	if err := s.validateIdlePause(ctx, req.IdlePause); err != nil {
+		return domain.Branch{}, err
+	}
 	plan, child, err := s.beginFork(ctx, req, report)
 	if err != nil {
 		return domain.Branch{}, err
@@ -273,6 +281,7 @@ func (s *Service) beginFork(ctx context.Context, req ForkBranchRequest, report R
 		Node: s.Node, User: req.Name.String(), Password: s.Password(),
 		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName, OwnerTeam: s.effectiveTeam(ctx, req.Owner, req.OwnerTeam),
 		Access: domain.AccessPrivate, Record: req.Record, LegacyAuth: plan.childLegacyAuth,
+		IdlePause:    domain.CloneIdlePause(req.IdlePause),
 		ParentBranch: plan.parent.Name, ParentSnapshot: plan.snapName,
 		ForkRuntime: plan.childRuntime, ForkLegacyAuth: plan.childLegacyAuth,
 	}

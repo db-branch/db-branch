@@ -644,3 +644,94 @@ func TestManager_JIT資格情報作成一覧失効掃除と同時作成保護が
 		t.Fatalf("Revoke already closed = %v", err)
 	}
 }
+
+func TestManager_HasBranchActivityは待機中と接続中と作成中を検知し期限切れや切断後はfalseを返す(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	alice := ext.Principal{ID: "sso:alice", Name: "Alice"}
+	n, _ := domain.ParseName("feat-act")
+	br := domain.Branch{Name: n, Node: "n1", Status: domain.BranchReady, Port: 40001}
+
+	provStarted := make(chan struct{})
+	provRelease := make(chan struct{})
+	prov := &blockingCreateProvisioner{started: provStarted, release: provRelease}
+	m := tunnel.NewManager(tunnel.Config{
+		Enabled:          true,
+		HandshakeTimeout: 30 * time.Second,
+		Clock:            func() time.Time { return now },
+		Provisioner:      prov,
+	})
+	if m.HasBranchActivity("feat-act") {
+		t.Fatal("want false with no sessions")
+	}
+
+	errCh := make(chan error, 1)
+	var sess tunnel.Session
+	go func() {
+		var err error
+		sess, err = m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+		errCh <- err
+	}()
+	<-provStarted
+	if !m.HasBranchActivity("feat-act") {
+		t.Error("want true while JIT provisioning is creating session")
+	}
+	close(provRelease)
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+	if !m.HasBranchActivity("feat-act") {
+		t.Error("want true for pending session")
+	}
+	// Another branch stays false.
+	if m.HasBranchActivity("other") {
+		t.Error("want false for unrelated branch")
+	}
+	// Handshake timeout expires pending session.
+	now = now.Add(31 * time.Second)
+	if m.HasBranchActivity("feat-act") {
+		t.Error("want false after handshake_timeout")
+	}
+
+	// Connected session keeps HasBranchActivity true until released.
+	sess2, err := m.Create(context.Background(), tunnel.CreateInput{Branch: br, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rel, err := m.Consume(tunnel.ConsumeInput{ID: sess2.ID, BranchName: "feat-act", Ticket: sess2.Ticket, Principal: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.HasBranchActivity("feat-act") {
+		t.Error("want true while connected")
+	}
+	rel()
+	if m.HasBranchActivity("feat-act") {
+		t.Error("want false after release")
+	}
+	_ = sess
+	var nilMgr *tunnel.Manager
+	if nilMgr.HasBranchActivity("x") {
+		t.Error("nil Manager.HasBranchActivity should be false")
+	}
+}
+
+type blockingCreateProvisioner struct {
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCreateProvisioner) CreateJITUser(_ context.Context, _ domain.Branch, _, _, _ string, _ time.Time) error {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return nil
+}
+func (b *blockingCreateProvisioner) KillUser(context.Context, domain.Branch, string) error {
+	return nil
+}
+func (b *blockingCreateProvisioner) DropJITUser(context.Context, domain.Branch, string, string) error {
+	return nil
+}
+func (b *blockingCreateProvisioner) SweepJITUsers(context.Context, domain.Branch, string, map[string]bool) error {
+	return nil
+}

@@ -81,6 +81,7 @@ export const ERROR_CODES: Record<string, string> = {
   unsupported_media_type: "Content-Type must be application/json.",
   upgrade_not_allowed: "This upgrade path is not allowed.",
   upgrade_required: "HTTP/1.1 is required for this connection.",
+  wake_timeout: "Timed out waiting for the paused branch to start.",
   weak_password: "The password is too weak. Use at least 12 characters.",
 };
 

@@ -1360,6 +1360,9 @@ func TestWireModulesAndSettings_diskQuota設定を検証し反映し警告監査
 		{"quota.warn_percent", "101"},
 		{"quota.hard_limit", "maybe"},
 		{"usage.collect_interval", "0s"},
+		{"auto_pause.idle_after", "-5m"},
+		{"auto_pause.idle_after", "bogus"},
+		{"auto_pause.check_interval", "100ms"},
 	} {
 		if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{tc.key: tc.val}); !errors.Is(err, settings.ErrInvalid) {
 			t.Errorf("Put(%s=%q) = %v, want ErrInvalid", tc.key, tc.val, err)
@@ -1375,6 +1378,7 @@ func TestWireModulesAndSettings_diskQuota設定を検証し反映し警告監査
 		"quota.warn_percent":   "75",
 		"quota.hard_limit":     "true",
 		"usage.collect_interval": "30s",
+		"auto_pause.idle_after":  "15m",
 	}); err != nil {
 		t.Fatalf("Put valid quota settings: %v", err)
 	}

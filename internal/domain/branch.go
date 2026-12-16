@@ -83,6 +83,10 @@ type Base struct {
 	// (lines for my.cnf [mysqld] or postgresql.conf). Stores keep it across
 	// PutBase; only SetBaseConfig changes it.
 	ConfigOverride string `json:"config_override,omitempty"`
+	// IdlePause overrides the cluster-wide auto_pause.idle_after for branches
+	// of this base: nil inherits, 0 disables auto-pause, >0 sets the timeout.
+	// Stores keep it across PutBase; only SetBaseIdlePause changes it.
+	IdlePause *time.Duration `json:"idle_pause,omitempty"`
 }
 
 // LatestSnapshot returns the newest snapshot.
@@ -287,9 +291,16 @@ type Branch struct {
 	StatsUpdating bool `json:"stats_updating,omitempty"`
 	// StatsWarning holds a warning if background statistics collection failed;
 	// the branch stays ready and usable.
-	StatsWarning string     `json:"stats_warning,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	ResetAt      *time.Time `json:"reset_at,omitempty"`
+	StatsWarning string `json:"stats_warning,omitempty"`
+	// IdlePause overrides the base/cluster auto-pause timeout for this branch:
+	// nil inherits, 0 disables auto-pause, >0 sets the timeout.
+	IdlePause *time.Duration `json:"idle_pause,omitempty"`
+	// PausedReason explains why a paused branch stopped (e.g. "idle" for auto-pause).
+	PausedReason string `json:"paused_reason,omitempty"`
+	// LastConnectedAt records the most recent observed client/tunnel activity.
+	LastConnectedAt *time.Time `json:"last_connected_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	ResetAt         *time.Time `json:"reset_at,omitempty"`
 }
 
 // ProtocolBranchOwnerID is the cluster protocol from which branch owners use
@@ -435,6 +446,8 @@ type Store interface {
 	SetBaseAnonymous(ctx context.Context, base Name, l AnonymousLimits) error
 	// SetBaseConfig sets Base.ConfigOverride (empty clears it).
 	SetBaseConfig(ctx context.Context, base Name, config string) error
+	// SetBaseIdlePause sets Base.IdlePause (nil inherits, 0 disables, >0 overrides).
+	SetBaseIdlePause(ctx context.Context, base Name, idlePause *time.Duration) error
 	// InsertBase stores a new base, or fails with ErrAlreadyExists.
 	InsertBase(ctx context.Context, b Base) error
 	DeleteBase(ctx context.Context, name Name) error

@@ -34,6 +34,9 @@ export type Branch = {
   stats_warning?: string | null;
   // config_warnings holds non-fatal warnings when module options shadow overrides.
   config_warnings?: string[];
+  idle_pause?: string | null;
+  paused_reason?: string | null;
+  last_connected_at?: string | null;
 };
 
 // ownerLabel returns the human-readable owner label, falling back to owner id.
@@ -121,6 +124,7 @@ export type Base = {
   anonymous?: { max_branches: number | null; max_ttl: string | null };
   // config_override is the per-base database configuration override fragment.
   config_override?: string;
+  idle_pause?: string | null;
   // can: what the caller may do on this base (per-base rights); absent on older servers.
   can?: Record<string, boolean>;
 };
@@ -766,8 +770,8 @@ export const api = {
     name: string,
     body: { source_line?: number; checkpoint?: string; dry_run?: boolean; tables?: string[]; allow_ddl?: boolean; ignore_triggers?: boolean },
   ) => call<MergeOperation>("POST", `/v1/branches/${encodeURIComponent(name)}/merge`, body),
-  createBranch: (b: { name: string; base: string; ttl?: string; init_sql?: string; owner?: string; access?: string; record?: boolean; runtime?: string }) => call<Operation>("POST", "/v1/branches", b),
-  forkBranch: (source: string, b: { name: string; checkpoint?: string; at?: string; gtid?: string; before?: boolean; line?: number; clean?: boolean; init_sql?: string; ttl?: string; owner?: string; access?: string; record?: boolean }) =>
+  createBranch: (b: { name: string; base: string; ttl?: string; init_sql?: string; owner?: string; access?: string; record?: boolean; runtime?: string; idle_pause?: string | null }) => call<Operation>("POST", "/v1/branches", b),
+  forkBranch: (source: string, b: { name: string; checkpoint?: string; at?: string; gtid?: string; before?: boolean; line?: number; clean?: boolean; init_sql?: string; ttl?: string; owner?: string; access?: string; record?: boolean; idle_pause?: string | null }) =>
     call<Operation>("POST", `/v1/branches/${encodeURIComponent(source)}/fork`, b),
   forkBranchPreview: (source: string, b: { at?: string; gtid?: string; before?: boolean; line?: number }) =>
     call<HistoryRestorePreview>("POST", `/v1/branches/${encodeURIComponent(source)}/fork`, { ...b, dry_run: true }),
@@ -790,6 +794,7 @@ export const api = {
   restoreCheckpoint: (name: string, checkpoint: string) => call<Operation>("POST", `/v1/branches/${name}/checkpoints/${checkpoint}/restore`),
   deleteCheckpoint: (name: string, checkpoint: string) => call<void>("DELETE", `/v1/branches/${name}/checkpoints/${checkpoint}`),
   extendBranch: (name: string, ttl: string) => call<Branch>("PATCH", `/v1/branches/${name}`, { ttl }),
+  setBranchIdlePause: (name: string, idle_pause: string | null) => call<Branch>("PATCH", `/v1/branches/${encodeURIComponent(name)}`, { idle_pause }),
   dsn: (name: string, via?: "proxy") => call<{ dsn: string }>("GET", `/v1/branches/${name}/dsn${via ? "?via=proxy" : ""}`).then((r) => r.dsn),
 
   bases: () => call<{ items: Base[] }>("GET", "/v1/bases").then((r) => r.items),
@@ -798,6 +803,7 @@ export const api = {
   deleteBase: (name: string) => call<Operation>("DELETE", `/v1/bases/${name}`),
   snapshotBase: (name: string) => call<Operation>("POST", `/v1/bases/${name}/snapshots`),
   describeBase: (name: string, description: string) => call<Base>("PATCH", `/v1/bases/${name}`, { description }),
+  setBaseIdlePause: (name: string, idle_pause: string | null) => call<Base>("PATCH", `/v1/bases/${encodeURIComponent(name)}`, { idle_pause }),
   loadBase: (name: string, dump: string, snapshot: boolean) => call<Operation>("POST", `/v1/bases/${name}/load`, { dump, snapshot }),
   uploadRoom: (node?: string, base?: string) => {
     const q = new URLSearchParams();

@@ -171,10 +171,12 @@ func (s *Store) ListBases(context.Context) ([]domain.Base, error) {
 // PutBase creates or replaces a base, keeping its replica record.
 func (s *Store) PutBase(_ context.Context, b domain.Base) error {
 	return s.update(func(st *state) error {
-		b.Replicas = st.Bases[b.Name.String()].Replicas
-		b.ReplicaNodes = st.Bases[b.Name.String()].ReplicaNodes
-		b.Anonymous = st.Bases[b.Name.String()].Anonymous
-		b.ConfigOverride = st.Bases[b.Name.String()].ConfigOverride
+		old := st.Bases[b.Name.String()]
+		b.Replicas = old.Replicas
+		b.ReplicaNodes = old.ReplicaNodes
+		b.Anonymous = old.Anonymous
+		b.ConfigOverride = old.ConfigOverride
+		b.IdlePause = domain.CloneIdlePause(old.IdlePause)
 		st.Bases[b.Name.String()] = b
 		return nil
 	})
@@ -241,6 +243,19 @@ func (s *Store) SetBaseConfig(_ context.Context, base domain.Name, config string
 			return notFound("base", base)
 		}
 		b.ConfigOverride = config
+		st.Bases[base.String()] = b
+		return nil
+	})
+}
+
+// SetBaseIdlePause sets the per-base auto-pause idle timeout override.
+func (s *Store) SetBaseIdlePause(_ context.Context, base domain.Name, idlePause *time.Duration) error {
+	return s.update(func(st *state) error {
+		b, ok := st.Bases[base.String()]
+		if !ok {
+			return notFound("base", base)
+		}
+		b.IdlePause = domain.CloneIdlePause(idlePause)
 		st.Bases[base.String()] = b
 		return nil
 	})

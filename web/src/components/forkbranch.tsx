@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError, Branch, Checkpoint, HistoryRestorePreview } from "../api";
 import { fullName, MAX_NAME, nameProblem } from "../lib/branchname";
+import { normalizeIdlePause } from "../lib/duration";
 import { formatDateTime } from "../lib/format";
 import { txNumber } from "../lib/history";
 import { t } from "../lib/i18n";
@@ -48,6 +49,7 @@ export function ForkBranch({
   const [previewing, setPreviewing] = useState(!!point && !initialPreview);
   const [previewError, setPreviewError] = useState<unknown>(null);
   const [ttl, setTtl] = useState("24h");
+  const [idlePause, setIdlePause] = useState("");
   const [access, setAccess] = useState<"private" | "open">("private");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -124,6 +126,7 @@ export function ForkBranch({
         name,
         ...pointBody,
         ttl: ttl || undefined,
+        idle_pause: normalizeIdlePause(idlePause),
         access,
       });
       onForked?.(branchName, op.id);
@@ -215,6 +218,9 @@ export function ForkBranch({
               </button>
             ))}
           </div>
+        </Field>
+        <Field label={t("Idle auto-pause")} hint={t("Duration such as 30m, off, or empty to inherit.")}>
+          <input className="mono" value={idlePause} onChange={(e) => setIdlePause(e.target.value)} placeholder="30m" />
         </Field>
         <Field label={t("Access")}>
           <div className="segmented" role="radiogroup">

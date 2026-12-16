@@ -483,6 +483,36 @@ func TestBaseConfig_ベース設定の上書きはPutBaseでも残りクリア�
 	}
 }
 
+func TestBaseIdlePause_設定と継承とクリアができPutBaseでも残る(t *testing.T) {
+	s, _ := newStore(t)
+	_ = s.PutBase(ctx, domain.Base{Name: name("p")})
+	twoH := 2 * time.Hour
+	if err := s.SetBaseIdlePause(ctx, name("p"), &twoH); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.PutBase(ctx, domain.Base{Name: name("p"), Status: domain.BaseReady})
+	b, _ := s.GetBase(ctx, name("p"))
+	if b.IdlePause == nil || *b.IdlePause != twoH || b.Status != domain.BaseReady {
+		t.Fatalf("idle_pause lost: %+v", b)
+	}
+	off := time.Duration(0)
+	if err := s.SetBaseIdlePause(ctx, name("p"), &off); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = s.GetBase(ctx, name("p")); b.IdlePause == nil || *b.IdlePause != 0 {
+		t.Fatalf("expected off (0), got %v", b.IdlePause)
+	}
+	if err := s.SetBaseIdlePause(ctx, name("p"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = s.GetBase(ctx, name("p")); b.IdlePause != nil {
+		t.Errorf("expected nil (inherit), got %v", b.IdlePause)
+	}
+	if !errors.Is(s.SetBaseIdlePause(ctx, name("nope"), &twoH), domain.ErrNotFound) {
+		t.Error("missing base: want ErrNotFound")
+	}
+}
+
 func TestPutBranch_記録の有無は作成時に決まり後から書き換えても変わらない(t *testing.T) {
 	s, _ := newStore(t)
 	for _, tc := range []struct {

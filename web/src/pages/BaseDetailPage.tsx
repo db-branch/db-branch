@@ -12,7 +12,7 @@ import { BaseBody, DeleteBase, UpdateData } from "./Bases";
 // of the list used to hold, as a page to grow.
 export function BaseDetailPage({ name }: { name: string }) {
   const go = useContext(GoContext);
-  const { data: bases, error } = useLive(api.bases, ["base", "operation"]);
+  const { data: bases, error, reload } = useLive(api.bases, ["base", "operation"]);
   const { data: branches } = useLive(api.branches, ["branch"]);
   const { data: cluster } = useLive(api.cluster, ["node"]);
   const [updating, setUpdating] = useState(false);
@@ -56,7 +56,7 @@ export function BaseDetailPage({ name }: { name: string }) {
         </span>
       </header>
       <ErrorLine error={error} />
-      <BaseBody base={base} branches={used} nodes={nodes} onUpdate={() => setUpdating(true)} onDelete={() => setDeleting(true)} />
+      <BaseBody base={base} branches={used} nodes={nodes} onUpdate={() => setUpdating(true)} onDelete={() => setDeleting(true)} onChanged={reload} />
       {updating && <UpdateData base={base} onClose={() => setUpdating(false)} />}
       {deleting && <DeleteBase base={base} branches={used.length} onClose={() => setDeleting(false)} onDeleted={back} />}
     </section>

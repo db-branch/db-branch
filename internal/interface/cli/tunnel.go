@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -44,27 +45,32 @@ type createTunnelResponse struct {
 func (a *App) tunnelCommand() *cobra.Command {
 	var localPort int
 	var execCmd string
+	var wakeTimeout time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "tunnel <branch>",
 		Short: "Forward a branch database port over HTTPS to 127.0.0.1",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.runTunnel(cmd.Context(), args[0], localPort, execCmd)
+			return a.runTunnel(cmd.Context(), args[0], localPort, execCmd, wakeTimeout)
 		},
 	}
 	cmd.Flags().IntVar(&localPort, "local-port", 0, "local 127.0.0.1 TCP port to listen on (0 picks an ephemeral port)")
 	cmd.Flags().StringVar(&execCmd, "exec", "", "run a command with DB connection env vars and close the tunnel when it exits")
+	cmd.Flags().DurationVar(&wakeTimeout, "wake-timeout", 120*time.Second, "max time to wait when waking a paused branch")
 	return cmd
 }
 
-func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execCmd string) error {
+func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execCmd string, wakeTimeout time.Duration) error {
 	n, err := domain.ParseName(branch)
 	if err != nil {
 		return err
 	}
 	if localPort < 0 || localPort > 65535 {
 		return fmt.Errorf("invalid --local-port %d: must be 0..65535", localPort)
+	}
+	if wakeTimeout <= 0 {
+		return fmt.Errorf("invalid --wake-timeout %s: must be positive", wakeTimeout)
 	}
 	if a.DialTunnel == nil {
 		return errors.New("HTTPS tunnel transport is not configured")
@@ -79,8 +85,8 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 		return err
 	}
 
-	var res createTunnelResponse
-	if err := c.Do(ctx, "POST", "/v1/branches/"+n.String()+"/tunnels", nil, &res); err != nil {
+	res, err := a.createTunnelWithWake(ctx, c, n, wakeTimeout)
+	if err != nil {
 		return err
 	}
 
@@ -129,6 +135,40 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 	case serr := <-serveErrCh:
 		return serr
 	}
+}
+
+func (a *App) createTunnelWithWake(ctx context.Context, c Client, n domain.Name, wakeTimeout time.Duration) (createTunnelResponse, error) {
+	var res createTunnelResponse
+	basePath := "/v1/branches/" + n.String() + "/tunnels"
+	wakePath := basePath + "?wake=true&wake_timeout=" + url.QueryEscape(wakeTimeout.String())
+
+	var br branchView
+	if err := c.Do(ctx, "GET", "/v1/branches/"+n.String(), nil, &br); err == nil && isWakingStatus(br.Status) {
+		fmt.Fprintf(a.Stderr, "Starting branch %s...\n", n)
+		err := c.Do(ctx, "POST", wakePath, nil, &res)
+		return res, err
+	}
+	err := c.Do(ctx, "POST", basePath, nil, &res)
+	if err == nil {
+		return res, nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "conflict" {
+		if gerr := c.Do(ctx, "GET", "/v1/branches/"+n.String(), nil, &br); gerr == nil && !isWakingStatus(br.Status) {
+			return res, err
+		}
+		fmt.Fprintf(a.Stderr, "Starting branch %s...\n", n)
+		if werr := c.Do(ctx, "POST", wakePath, nil, &res); werr == nil {
+			return res, nil
+		} else {
+			return res, werr
+		}
+	}
+	return res, err
+}
+
+func isWakingStatus(status string) bool {
+	return status == string(domain.BranchPaused) || status == string(domain.BranchPausing) || status == string(domain.BranchResuming)
 }
 
 func (a *App) runTunnelExec(execCmd string, res createTunnelResponse, host, portStr string, cancel context.CancelFunc, sess TunnelSession, serveErrCh <-chan error) error {

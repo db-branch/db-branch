@@ -872,6 +872,24 @@ func TestStore_ベース設定の上書きは全ノードが新しい版にな�
 	}
 }
 
+func TestStore_ベースの自動停止設定は全ノードが新しい版になるまで書かれない(t *testing.T) {
+	c := newCluster(t, 1)
+	l := c.leader(t)
+	_ = l.PutNode(ctx, domain.Node{Name: "old", Protocol: domain.ProtocolTunnelRevocation})
+	_ = l.PutBase(ctx, domain.Base{Name: name("p")})
+	d := 30 * time.Minute
+	if err := l.SetBaseIdlePause(ctx, name("p"), &d); !errors.Is(err, domain.ErrClusterUpgrading) {
+		t.Errorf("set_base_idle_pause with old protocol node: %v", err)
+	}
+	_ = l.PutNode(ctx, domain.Node{Name: "old", Protocol: raftstore.Protocol})
+	if err := l.SetBaseIdlePause(ctx, name("p"), &d); err != nil {
+		t.Fatalf("after upgrade: %v", err)
+	}
+	if b, _ := l.GetBase(ctx, name("p")); b.IdlePause == nil || *b.IdlePause != d {
+		t.Errorf("IdlePause = %v, want %v", b.IdlePause, d)
+	}
+}
+
 func TestStore_クラスタのユーザーidは最初の記録が残り全メンバーが新版になるまで書かれない(t *testing.T) {
 	c := newCluster(t, 1)
 	l := c.leader(t)

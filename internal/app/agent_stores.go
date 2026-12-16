@@ -143,6 +143,14 @@ func resourceLimits() dbbranch.Limits {
 // pruneSnapshots follows the base.prune_snapshots setting.
 var pruneSnapshots = newBool(true)
 
+// Auto-pause settings follow auto_pause.idle_after (0 = disabled) and
+// auto_pause.check_interval (default 1m).
+var (
+	autoPauseIdleAfter     = newInt64(0)
+	autoPauseCheckInterval = newInt64(int64(time.Minute))
+	autoPauseKick          = make(chan struct{}, 1)
+)
+
 // validOpenPassword accepts the shared password of open branches: letters
 // and digits, so it is safe in any engine's user statement.
 func validOpenPassword(pw string) bool {

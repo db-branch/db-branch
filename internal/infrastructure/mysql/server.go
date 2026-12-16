@@ -89,6 +89,7 @@ var (
 	_ domain.TunnelUserCleaner    = (*Server)(nil)
 	_ domain.ConfigValidator      = (*Server)(nil)
 	_ domain.ConfigInspector      = (*Server)(nil)
+	_ domain.ConnectionCounter    = (*Server)(nil)
 )
 
 func (m *Server) dir(s domain.Server) string          { return filepath.Join(m.StateRoot, s.ID) }
@@ -1102,6 +1103,26 @@ func (m *Server) KillUser(ctx context.Context, s domain.Server, user string) err
 		}
 	}
 	return nil
+}
+
+// ActiveClientConnections counts non-management, non-replication, non-daemon
+// sessions in information_schema.PROCESSLIST.
+func (m *Server) ActiveClientConnections(ctx context.Context, s domain.Server) (int, error) {
+	rows, err := m.query(ctx, s, "SELECT COUNT(*) FROM information_schema.PROCESSLIST "+
+		"WHERE ID <> CONNECTION_ID() "+
+		"AND USER NOT IN ('root', 'system user', 'event_scheduler') "+
+		"AND COMMAND NOT IN ('Daemon', 'Binlog Dump', 'Binlog Dump GTID')")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 || len(rows[0]) == 0 {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(rows[0][0]))
+	if err != nil {
+		return 0, fmt.Errorf("parse active connection count %q: %w", rows[0][0], err)
+	}
+	return n, nil
 }
 
 // DropUsersByPrefix kills and drops all accounts whose username begins with prefix

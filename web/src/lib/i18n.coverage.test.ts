@@ -172,6 +172,7 @@ const JAPANESE_SHORT = new Set([
   "installing",
   "Paused",
   "line {line}",
+  "Auto-paused",
   "Beta",
   "Discontinued",
   "{n} day left",

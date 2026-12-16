@@ -133,6 +133,9 @@ type Command struct {
 	OAuthRotate *domain.OAuthRotateRequest `json:"oauth_rotate,omitempty"`
 	// ConfigOverride is the payload of set_base_config (ProtocolDBConfigOverride, 39).
 	ConfigOverride string `json:"config_override,omitempty"`
+	// IdlePause is the payload of set_base_idle_pause (ProtocolAutoPause, 41).
+	// Not omitempty so &0 ("off") is preserved distinctly from nil ("inherit").
+	IdlePause *time.Duration `json:"idle_pause"`
 
 	raw []byte
 }
@@ -255,7 +258,10 @@ type BranchOwner struct {
 // 40: Tunnel revocation broadcast (domain.ProtocolTunnelRevocation):
 // broadcasts revoke_principal_tunnels across all cluster nodes when a user is
 // disabled, deleted, demoted, logged out via SSO backchannel, or password-reset.
-const Protocol = domain.ProtocolTunnelRevocation
+//
+// 41: Auto-pause (domain.ProtocolAutoPause): replicates Base.IdlePause via
+// set_base_idle_pause and Branch.IdlePause / PausedReason / LastConnectedAt.
+const Protocol = domain.ProtocolAutoPause
 
 // opProtocol is the protocol each command needs. A command is written to the
 // log only once every member speaks it, so an older node never meets a
@@ -278,6 +284,7 @@ var opProtocol = map[string]int{
 	"set_base_replica_nodes": 13, "remove_replica": 13,
 	"set_base_anonymous":     14,
 	"set_base_config":        domain.ProtocolDBConfigOverride,
+	"set_base_idle_pause":    domain.ProtocolAutoPause,
 	"init_service_ids":     15,
 	"init_cluster_id":      17,
 	"delete_module":        22,
@@ -324,6 +331,9 @@ func (c Command) Needs() int {
 		return domain.ProtocolRuntimeModules
 	}
 	if (c.Op == "insert_branch" || c.Op == "put_branch") && c.Branch != nil {
+		if c.Branch.IdlePause != nil || c.Branch.PausedReason != "" || c.Branch.LastConnectedAt != nil {
+			return domain.ProtocolAutoPause
+		}
 		if c.Branch.StatsUpdating || c.Branch.StatsWarning != "" {
 			return domain.ProtocolPGMajorUpgrade
 		}
@@ -473,6 +483,11 @@ func SetBaseAnonymous(base domain.Name, l domain.AnonymousLimits) Command {
 // SetBaseConfig sets the per-base database config override fragment.
 func SetBaseConfig(base domain.Name, config string) Command {
 	return Command{Op: "set_base_config", Name: base.String(), ConfigOverride: config}
+}
+
+// SetBaseIdlePause sets the per-base auto-pause idle timeout override.
+func SetBaseIdlePause(base domain.Name, idlePause *time.Duration) Command {
+	return Command{Op: "set_base_idle_pause", Name: base.String(), IdlePause: domain.CloneIdlePause(idlePause)}
 }
 
 // AddRuntime asks every node to install ref; RemoveRuntime withdraws that.
@@ -757,7 +772,7 @@ func (c Command) complete() bool {
 		return c.OAuthGrant != nil && c.OAuthGrant.ID != ""
 	case "rotate_oauth_refresh":
 		return c.OAuthRotate != nil && c.OAuthRotate.ID != ""
-	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant", "set_base_config", "revoke_principal_tunnels":
+	case "delete_oauth_client", "consume_oauth_code", "delete_oauth_code", "delete_oauth_grant", "set_base_config", "set_base_idle_pause", "revoke_principal_tunnels":
 		return c.Name != ""
 	}
 	return true
@@ -774,7 +789,7 @@ func (f *FSM) apply(c Command) error {
 			return fmt.Errorf("base %s: %w", c.Base.Name, domain.ErrAlreadyExists)
 		}
 		b := *c.Base
-		b.Replicas, b.ReplicaNodes, b.Anonymous, b.ConfigOverride = nil, nil, domain.AnonymousLimits{}, ""
+		b.Replicas, b.ReplicaNodes, b.Anonymous, b.ConfigOverride, b.IdlePause = nil, nil, domain.AnonymousLimits{}, "", nil
 		s.Bases[b.Name.String()] = b
 	case "insert_branch":
 		if _, ok := s.Branches[c.Branch.Name.String()]; ok {
@@ -794,10 +809,12 @@ func (f *FSM) apply(c Command) error {
 		// Replicas change only through add_replica, so a base update written
 		// from an older read cannot drop copies recorded meanwhile.
 		b := *c.Base
-		b.Replicas = s.Bases[b.Name.String()].Replicas
-		b.ReplicaNodes = s.Bases[b.Name.String()].ReplicaNodes
-		b.Anonymous = s.Bases[b.Name.String()].Anonymous
-		b.ConfigOverride = s.Bases[b.Name.String()].ConfigOverride
+		old := s.Bases[b.Name.String()]
+		b.Replicas = old.Replicas
+		b.ReplicaNodes = old.ReplicaNodes
+		b.Anonymous = old.Anonymous
+		b.ConfigOverride = old.ConfigOverride
+		b.IdlePause = domain.CloneIdlePause(old.IdlePause)
 		s.Bases[b.Name.String()] = b
 	case "put_route_user":
 		if s.RouteUsers == nil {
@@ -1014,6 +1031,13 @@ func (f *FSM) apply(c Command) error {
 			return fmt.Errorf("base %s: %w", c.Name, domain.ErrNotFound)
 		}
 		b.ConfigOverride = c.ConfigOverride
+		s.Bases[c.Name] = b
+	case "set_base_idle_pause":
+		b, ok := s.Bases[c.Name]
+		if !ok {
+			return fmt.Errorf("base %s: %w", c.Name, domain.ErrNotFound)
+		}
+		b.IdlePause = domain.CloneIdlePause(c.IdlePause)
 		s.Bases[c.Name] = b
 	case "remove_replica":
 		b, ok := s.Bases[c.Name]

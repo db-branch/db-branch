@@ -152,5 +152,11 @@ describe("TestBranchView_Extend1hが残り72hを短縮せず加算する", () =>
       vi.useRealTimers();
     }
   });
+  it("shows Auto-paused badge, idle_pause, and last_connected_at", () => {
+    const h = view(branch({ status: "paused", paused_reason: "idle", idle_pause: "45m0s", last_connected_at: "2026-11-12T12:00:00Z" }));
+    expect(h).toContain("Auto-paused");
+    expect(h).toContain("45m0s");
+    expect(h).toContain("Last connected");
+  });
 });
 

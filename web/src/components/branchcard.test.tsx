@@ -139,5 +139,12 @@ describe("BranchRow page: SQL", () => {
     expect(h).toContain("Updating stats");
     expect(h).toContain("analyze slow");
   });
+  it("shows Auto-paused chip when paused_reason is idle and displays idle_pause / last_connected_at", () => {
+    const idle = branch({ status: "paused", paused_reason: "idle", idle_pause: "30m0s", last_connected_at: "2026-11-12T12:00:00Z" });
+    expect(row({}, idle)).toContain("Auto-paused");
+    const detail = row({ mode: "page" }, idle);
+    expect(detail).toContain("30m0s");
+    expect(detail).toContain("Last connected");
+  });
 });
 

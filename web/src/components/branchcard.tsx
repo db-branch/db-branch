@@ -13,7 +13,7 @@ import { isUpgraded } from "../lib/upgrade";
 import { ConnectPanel } from "./connect";
 import { CopyButton, Engine, Status, StorageBar, TtlBar } from "./marks";
 import { RecordingBadge, RecordingValue } from "./recording";
-import { ErrorLine, ErrorText } from "./ui";
+import { ErrorLine, ErrorText, IdlePauseEditor } from "./ui";
 import { serverError } from "../lib/errors";
 
 export type SnapInfo = { created_at: string; masked: boolean };
@@ -154,8 +154,8 @@ export function BranchRow({
 
   const paused = b.status === "paused" && !job;
   const chip = paused ? (
-    <span className="chip chip-paused" title={b.expires_at ? formatDateTime(b.expires_at) : undefined}>
-      {t("Paused")}
+    <span className="chip chip-paused" title={b.paused_reason === "idle" ? t("Automatically paused due to inactivity.") : b.expires_at ? formatDateTime(b.expires_at) : undefined}>
+      {b.paused_reason === "idle" ? t("Auto-paused") : t("Paused")}
     </span>
   ) : failed ? (
     <span className="chip chip-failed">{t("Failed")}</span>
@@ -396,6 +396,18 @@ export function BranchRow({
                 <span className="muted">—</span>
               )}
             </dd>
+            <dt>{t("Idle pause")}</dt>
+            <dd className="wide">
+              <IdlePauseEditor value={b.idle_pause} canEdit={manage && extendAllowed} onSave={(v) => api.setBranchIdlePause(b.name, v).then(() => onChange())} />
+            </dd>
+            {b.last_connected_at && (
+              <>
+                <dt>{t("Last connected")}</dt>
+                <dd className="wide" title={formatDateTime(b.last_connected_at)}>
+                  {relative(b.last_connected_at)}
+                </dd>
+              </>
+            )}
             {b.reset_at && (
               <>
                 <dt>Reset</dt>

@@ -93,6 +93,7 @@ info:
     | 503 | `not_initialized` | The node has not run `db-branch init`, or the feature is not set up on it |
     | 503 | `modules_pending` | This node does not yet run every module the cluster requires |
     | 503 | `audit_unavailable`, `logout_not_recorded` | Fail-closed audit sink unavailable, or cluster logout could not be recorded |
+    | 504 | `wake_timeout` | Timed out waiting for a paused branch to wake (`wake=true`) |
     | 500 | `internal` | Unexpected error |
 
     # Long-running operations
@@ -333,7 +334,7 @@ paths:
       description: |-
         Returns one branch. Admins may read every branch; non-admins may read their own branches, `open` branches, and branches shared with them by a branch policy. Without a login this works for `open` branches only.
 
-        **Action:** `branch.read`. Allowed for `full` and `branches` tokens.
+        **Action:** `branch.read` (and `branch.resume` when `wake=true`). Allowed for `full` and `branches` tokens.
       security:
         - bearerAuth: []
         - session: []
@@ -341,6 +342,14 @@ paths:
         - {}
       parameters:
         - {$ref: '#/components/parameters/BranchName'}
+        - name: wake
+          in: query
+          description: When `true` and the branch is paused, start resuming it and wait until it is `ready`.
+          schema: {type: boolean}
+        - name: wake_timeout
+          in: query
+          description: Maximum time to wait when `wake=true` (duration up to `5m`, default `120s`).
+          schema: {$ref: '#/components/schemas/Duration'}
       responses:
         '200':
           description: The branch.
@@ -355,6 +364,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+        '504':
+          description: wake_timeout.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
     patch:
       tags: [branches]
       operationId: extendBranch
@@ -434,9 +448,17 @@ paths:
       description: |-
         Discards every change and returns the branch to its state right after creation (after `init_sql`). Checkpoints are kept. Answers `202` with an operation of kind `branch.reset`. A branch that was upgraded returns to the base's runtime.
 
-        **Action:** `branch.reset`. Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins.
+        **Action:** `branch.reset` (and `branch.resume` when `wake=true`). Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins.
       parameters:
         - {$ref: '#/components/parameters/BranchName'}
+        - name: wake
+          in: query
+          description: When `true` and the branch is paused, wake it first before resetting.
+          schema: {type: boolean}
+        - name: wake_timeout
+          in: query
+          description: Maximum time to wait when `wake=true` (duration up to `5m`, default `120s`).
+          schema: {$ref: '#/components/schemas/Duration'}
       responses:
         '202':
           description: Accepted. Poll the operation or follow the event stream.
@@ -458,6 +480,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+        '504':
+          description: wake_timeout.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/branches/{name}/pause:
     post:
       tags: [branches]
@@ -688,7 +715,7 @@ paths:
       description: |-
         Returns the connection URL including the password. Every call is written to the audit log. Without a login this works for `open` branches only.
 
-        **Action:** `branch.connect`. Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins, and for open branches anyone.
+        **Action:** `branch.connect` (and `branch.resume` when `wake=true`). Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins, and for open branches anyone.
       security:
         - bearerAuth: []
         - session: []
@@ -702,6 +729,14 @@ paths:
           schema:
             type: string
             enum: [proxy]
+        - name: wake
+          in: query
+          description: When `true` and the branch is paused, start resuming it and wait until it is `ready`.
+          schema: {type: boolean}
+        - name: wake_timeout
+          in: query
+          description: Maximum time to wait when `wake=true` (duration up to `5m`, default `120s`).
+          schema: {$ref: '#/components/schemas/Duration'}
       responses:
         '200':
           description: The URL.
@@ -722,6 +757,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
+        '504':
+          description: wake_timeout.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/branches/{name}/query:
     post:
       tags: [branches]
@@ -732,7 +772,7 @@ paths:
       description: |-
         Runs one SQL statement on a `ready` branch as the branch's own user. Changes stay in the branch. Values come back as strings; SQL NULL is null. Statements without rows return `affected` instead of `columns` and `rows`.
 
-        **Action:** `branch.query`. Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins, and for open branches anyone.
+        **Action:** `branch.query` (and `branch.resume` when `wake: true`). Allowed for `full` and `branches` tokens. Allowed for the branch's owner and admins, and for open branches anyone.
       parameters:
         - {$ref: '#/components/parameters/BranchName'}
       requestBody:
@@ -763,6 +803,11 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+        '504':
+          description: wake_timeout.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /v1/branches/{name}/tunnels:
     post:
       tags: [branches]
@@ -773,9 +818,17 @@ paths:
       description: |-
         Allocates a short-lived single-use tunnel session and ticket to forward the database port of a `ready` branch over HTTPS WebSocket (`GET /v1/branches/{name}/tunnels/{id}/connect`). Requires the `tunnel` module to be installed, enabled, and licensed.
 
-        **Action:** `branch.tunnel`. Allowed for `full` and `branches` tokens, branch owners, teammates sharing branches, and admins (even on `open` branches, non-owners are refused).
+        **Action:** `branch.tunnel` (and `branch.resume` when `wake=true`). Allowed for `full` and `branches` tokens, branch owners, teammates sharing branches, and admins (even on `open` branches, non-owners are refused).
       parameters:
         - {$ref: '#/components/parameters/BranchName'}
+        - name: wake
+          in: query
+          description: When `true` and the branch is paused, start resuming it and wait until it is `ready`.
+          schema: {type: boolean}
+        - name: wake_timeout
+          in: query
+          description: Maximum time to wait when `wake=true` (duration up to `5m`, default `120s`).
+          schema: {$ref: '#/components/schemas/Duration'}
       responses:
         '201':
           description: Tunnel session created with single-use WebSocket ticket and credentials.
@@ -796,6 +849,11 @@ paths:
               schema: {$ref: '#/components/schemas/Error'}
         '429':
           description: 'quota_exceeded: per-node or per-user tunnel limit reached.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '504':
+          description: wake_timeout.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -1385,11 +1443,11 @@ paths:
     patch:
       tags: [bases]
       operationId: describeBase
-      summary: Change a base's description
+      summary: Update a base
       x-dbb-action: base.describe
       x-dbb-token-scopes: [full]
       description: |-
-        Changes the description (up to 1000 characters).
+        Changes the description (up to 1000 characters) and/or the base's default `idle_pause` override (returns `503 cluster_upgrading` while a cluster mixes Protocol < 41 nodes).
 
         **Action:** `base.describe`. Needs a console session of an admin, the local socket, or a `full` token.
       parameters:
@@ -1406,7 +1464,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Base'}
         '400':
-          description: 'invalid_request: no `description`, or it is too long.'
+          description: 'invalid_request: empty payload, `description` is too long, or invalid `idle_pause`.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -4778,6 +4836,16 @@ components:
         stats_warning:
           type: [string, 'null']
           description: Warning message if background optimizer statistics collection failed after a PostgreSQL major upgrade.
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-branch idle auto-pause override: a positive duration (e.g. `30m`), `"off"` (`0s`), or omitted/null to inherit from the base/cluster.'
+        paused_reason:
+          type: [string, 'null']
+          description: '`idle` when the branch was paused automatically due to inactivity.'
+        last_connected_at:
+          type: [string, 'null']
+          format: date-time
+          description: Last observed active client connection or wake activity.
         config_warnings:
           type: array
           items: {type: string}
@@ -4874,6 +4942,9 @@ components:
         runtime:
           $ref: '#/components/schemas/RuntimeRef'
           description: Upgrade the new branch to this runtime right away (same rules and operation `result` as the upgrade endpoint). Needs a login. If the upgrade fails the branch stays, on the base's runtime.
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-branch idle auto-pause override (duration such as `30m`, `"off"`, or `"inherit"`/null to inherit).'
       required: [name, base]
       additionalProperties: false
       example:
@@ -4937,6 +5008,9 @@ components:
         record:
           type: boolean
           description: 'Record the forked branch''s changes from its creation (needs the paid `history` module). Defaults to `false` unless `history.record_all` is enabled.'
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-branch idle auto-pause override (duration such as `30m`, `"off"`, or `"inherit"`/null to inherit).'
       additionalProperties: false
       example:
         name: feature-x-try
@@ -4948,8 +5022,11 @@ components:
         ttl:
           $ref: '#/components/schemas/Duration'
           description: The branch now expires this long from now.
-      required: [ttl]
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-branch idle auto-pause override (duration such as `30m`, `"off"`, or `"inherit"`/null to inherit).'
       additionalProperties: false
+      minProperties: 1
       example: {ttl: 24h}
     Dsn:
       type: object
@@ -4969,6 +5046,12 @@ components:
           default: 1000
           maximum: 1000
           description: Rows to return, at most 1000.
+        wake:
+          type: boolean
+          description: When `true` and the branch is paused, start resuming it and wait until it is `ready` before executing SQL.
+        wake_timeout:
+          $ref: '#/components/schemas/Duration'
+          description: Maximum time to wait when `wake=true` (duration up to `5m`, default `120s`).
       required: [sql]
       additionalProperties: false
       example: {sql: 'SELECT id, email FROM users ORDER BY id', max_rows: 100}
@@ -5380,6 +5463,9 @@ components:
         config_override:
           type: string
           description: Per-base database configuration override fragment inherited by branches created or forked from this base.
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-base idle auto-pause override: a positive duration (e.g. `30m`), `"off"` (`0s`), or omitted/null to inherit.'
         can:
           type: object
           additionalProperties: {type: boolean}
@@ -5481,8 +5567,11 @@ components:
       type: object
       properties:
         description: {type: string}
-      required: [description]
+        idle_pause:
+          type: [string, 'null']
+          description: 'Per-base idle auto-pause override (duration such as `30m`, `"off"`, or `"inherit"`/null to inherit).'
       additionalProperties: false
+      minProperties: 1
       example: {description: Masked production data}
     PutReplicas:
       type: object

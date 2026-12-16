@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -115,9 +118,11 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) {
 // queryBranch runs one statement on a ready branch as its own user.
 func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	var in struct {
-		SQL      string `json:"sql"`
-		Database string `json:"database"`
-		MaxRows  int    `json:"max_rows"`
+		SQL         string `json:"sql"`
+		Database    string `json:"database"`
+		MaxRows     int    `json:"max_rows"`
+		Wake        bool   `json:"wake"`
+		WakeTimeout string `json:"wake_timeout"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -127,18 +132,36 @@ func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branche
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	timeout, err := parseWakeTimeout(in.WakeTimeout)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	if s.Providers == nil {
 		writeError(w, http.StatusServiceUnavailable, "not_initialized", "queries are not available on this node")
 		return
 	}
 	b, err := svc.GetBranch(r.Context(), n)
 	if err == nil && b.Status != domain.BranchReady {
-		err = domain.ErrConflict
+		if in.Wake {
+			if s.remote(b.Node) {
+				body, _ := json.Marshal(in)
+				r.Header.Del("Content-Length")
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+				if s.forward(w, r, b.Node) {
+					return
+				}
+			}
+			b, err = s.wakeBranch(r.Context(), r, svc, n, "query", timeout)
+		} else {
+			err = domain.ErrConflict
+		}
 	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
+	s.notifyBranchActivity(n)
 	p, spec, err := s.providerWith(r.Context(), b.Runtime.Engine, "query")
 	if err != nil {
 		fail(w, err)

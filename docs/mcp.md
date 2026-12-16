@@ -33,9 +33,9 @@
 |---|---|
 | `list_bases` | ベースとスナップショット |
 | `list_branches` | ブランチの一覧 |
-| `create_branch` | ベースからブランチを作り（完了まで待つ）、接続先（dsn）を返す。`ttl`・`init_sql`・`snapshot`・`access`・`record`・`runtime` を指定できる |
-| `get_branch` | ブランチと接続先（引数 `branch`、旧 `name` も互換受理） |
-| `query` | ブランチで SQL を 1 文実行（`database` で接続先 DB 指定可）。行（文字列）か影響行数を返す。最大 1000 行、30 秒 |
+| `create_branch` | ベースからブランチを作り（完了まで待つ）、接続先（dsn）を返す。`ttl`・`idle_pause`・`init_sql`・`snapshot`・`access`・`record`・`runtime` を指定できる |
+| `get_branch` | ブランチと接続先（引数 `branch`、旧 `name` も互換受理。`wake: true` で一時停止中のブランチを起床待機可、待機上限 `120s`） |
+| `query` | ブランチで SQL を 1 文実行（`database` で接続先 DB 指定可、`wake: true` で一時停止中のブランチを起床待機可、待機上限 `120s`）。行（文字列）か影響行数を返す。最大 1000 行、30 秒 |
 | `create_checkpoint` | 稼働中のブランチの今の状態をチェックポイントとして保存する（一瞬。`name` は省略可）。危ない作業の前に取る |
 | `list_checkpoints` | ブランチのチェックポイント（時刻・容量・`current`・`auto`） |
 | `restore_checkpoint` | チェックポイントの状態に戻す（完了まで待つ）。今の状態は置き換わり、最後のチェックポイントより後の変更は復元で失われる（残したい場合は先に `create_checkpoint` を呼ぶ）。取ってあるチェックポイントはすべて残る |

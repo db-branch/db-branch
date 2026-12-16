@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon } from "./marks";
 import { formatError } from "../lib/errors";
+import { normalizeIdlePause } from "../lib/duration";
 import { t } from "../lib/i18n";
 
 export function Drawer({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -168,5 +169,91 @@ export function Info({ children, label = "More information" }: { children: React
         </span>
       )}
     </span>
+  );
+}
+
+/** IdlePauseEditor displays and edits an optional idle auto-pause override (duration, "off", or null to inherit). */
+export function IdlePauseEditor({
+  value,
+  canEdit,
+  onSave,
+}: {
+  value?: string | null;
+  canEdit?: boolean;
+  onSave: (idlePause: string | null) => Promise<unknown>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value ?? "");
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!editing) {
+    return (
+      <span>
+        <span className="mono">{value || t("inherit")}</span>
+        {canEdit && (
+          <>
+            {" "}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setDraft(value ?? "");
+                setError(null);
+                setEditing(true);
+              }}
+            >
+              {t("Edit")}
+            </button>
+          </>
+        )}
+      </span>
+    );
+  }
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const next = normalizeIdlePause(draft) ?? null;
+    try {
+      await onSave(next);
+      setEditing(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="form-actions">
+        <input
+          className="mono"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void save();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setEditing(false);
+            }
+          }}
+          placeholder="30m"
+          aria-label={t("Idle auto-pause")}
+          disabled={busy}
+        />
+        <button type="button" className="primary" disabled={busy} onClick={save}>
+          {t("Save")}
+        </button>
+        <button type="button" disabled={busy} onClick={() => setEditing(false)}>
+          {t("Cancel")}
+        </button>
+      </div>
+      <p className="muted small">{t("Duration such as 30m, off, or empty to inherit.")}</p>
+      <ErrorLine error={error} />
+    </div>
   );
 }

@@ -55,10 +55,23 @@ export const parseDuration = parseDurationMs;
 
 /** goDuration writes ms the way Go prints a time.Duration: "12h0m0s", "30m0s". */
 export function goDuration(ms: number): string {
+  if (ms > 0 && ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
   const s = Math.round(ms / 1000);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return `${h ? h + "h" : ""}${m}m${s % 60}s`.replace(/^(\d+h)(\d+m)/, "$1$2");
+}
+
+function parseIdlePauseInput(raw: unknown): { ok: true; value: string | null } | { ok: false; reply: Reply } {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false, reply: fail(400, "invalid_request", "idle_pause must be a duration string, \"off\", or null") };
+  const s = raw.trim().toLowerCase();
+  if (s === "" || s === "inherit") return { ok: true, value: null };
+  if (s === "off" || s === "0" || s === "0s") return { ok: true, value: "off" };
+  const ms = parseDuration(s);
+  if (ms === null || ms < 0) return { ok: false, reply: fail(400, "invalid_request", `invalid idle_pause ${JSON.stringify(raw)}`) };
+  if (ms === 0) return { ok: true, value: "off" };
+  return { ok: true, value: goDuration(ms) };
 }
 
 type Access = "public" | "anon" | "user" | "admin";
@@ -184,6 +197,7 @@ export class DemoBackend {
         const b = s.branches.find((x) => x.name === fx.name);
         if (!b) return;
         b.status = "ready";
+        b.paused_reason = null;
         b.operation = null;
         b.storage = { used: 300 * 1024, referenced: 330 * 1024 };
         if (fx.reset) {
@@ -197,6 +211,7 @@ export class DemoBackend {
         const b = s.branches.find((x) => x.name === fx.name);
         if (!b) return;
         b.status = "paused";
+        b.paused_reason = null;
         b.operation = null;
         this.emit("branch.updated", { name: b.name });
         return;
@@ -471,14 +486,38 @@ export class DemoBackend {
     a("POST", "/v1/branches", "anon", (c) => this.createBranch(c));
     a("GET", "/v1/branches/:name", "anon", (c) => {
       const b = this.branchFor(c);
-      return b ? ok(b) : notFound("branch");
+      if (!b) return notFound("branch");
+      if (c.q.get("wake") === "true" && b.status !== "ready") {
+        if (b.status !== "paused") return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
+        if (!c.who || (!c.who.admin && b.owner !== c.who.id)) return fail(403, "forbidden", "permission required to wake a paused branch");
+        b.status = "ready";
+        b.paused_reason = null;
+        b.last_connected_at = new Date().toISOString();
+        this.emit("branch.updated", { name: b.name });
+      }
+      return ok(b);
     });
     a("PATCH", "/v1/branches/:name", "user", (c) => {
       const b = this.branchFor(c);
       if (!b) return notFound("branch");
-      const ttl = parseDuration(String(c.body.ttl ?? ""));
-      if (ttl === null) return fail(400, "invalid_request", "invalid ttl");
-      b.expires_at = new Date(Date.now() + ttl).toISOString();
+      const reqBody = c.body && typeof c.body === "object" ? c.body : {};
+      const hasTtl = reqBody.ttl !== undefined;
+      const hasIdle = reqBody.idle_pause !== undefined;
+      if (!hasTtl && !hasIdle) return fail(400, "invalid_request", "nothing to change: send ttl and/or idle_pause");
+      let nextExpires: string | undefined;
+      if (hasTtl) {
+        const ttl = parseDuration(String(reqBody.ttl ?? ""));
+        if (ttl === null) return fail(400, "invalid_request", "invalid ttl");
+        nextExpires = new Date(Date.now() + ttl).toISOString();
+      }
+      let nextIdle: string | null | undefined;
+      if (hasIdle) {
+        const parsed = parseIdlePauseInput(reqBody.idle_pause);
+        if (!parsed.ok) return parsed.reply;
+        nextIdle = parsed.value;
+      }
+      if (nextExpires !== undefined) b.expires_at = nextExpires;
+      if (nextIdle !== undefined) b.idle_pause = nextIdle;
       this.emit("branch.updated", { name: b.name });
       return ok(b);
     });
@@ -490,12 +529,32 @@ export class DemoBackend {
       return this.branchAction(c, "branch.delete", "deleting", TIMING.branchDelete, { k: "branch.delete", name: c.p.name }, true);
     });
     a("POST", "/v1/branches/:name/fork", "user", (c) => this.forkBranch(c));
-    a("POST", "/v1/branches/:name/reset", "user", (c) => this.branchAction(c, "branch.reset", "resetting", TIMING.branchReset, { k: "branch.ready", name: c.p.name, reset: true }));
+    a("POST", "/v1/branches/:name/reset", "user", (c) => {
+      const br = this.branchFor(c);
+      if (!br) return notFound("branch");
+      if (c.q.get("wake") === "true" && br.status === "paused") {
+        const res = this.branchAction(c, "branch.reset", "resetting", TIMING.branchReset, { k: "branch.ready", name: c.p.name, reset: true }, true);
+        if (res.status < 300) {
+          br.paused_reason = null;
+          br.last_connected_at = new Date().toISOString();
+        }
+        return res;
+      }
+      return this.branchAction(c, "branch.reset", "resetting", TIMING.branchReset, { k: "branch.ready", name: c.p.name, reset: true });
+    });
     a("POST", "/v1/branches/:name/query", "user", (c) => {
       const br = this.branchFor(c);
       if (!br) return notFound("branch");
+      if (c.body?.wake === true && br.status !== "ready") {
+        if (br.status !== "paused") return fail(409, "conflict", `branch ${br.name} is ${br.status}`);
+        if (!c.who || (!c.who.admin && br.owner !== c.who.id)) return fail(403, "forbidden", "permission required to wake a paused branch");
+        br.status = "ready";
+        br.paused_reason = null;
+        br.last_connected_at = new Date().toISOString();
+        this.emit("branch.updated", { name: br.name });
+      }
       if (br.status !== "ready") return fail(409, "conflict", `branch ${br.name} is ${br.status}`);
-      const sql = String(c.body.sql ?? "").trim();
+      const sql = String(c.body?.sql ?? "").trim();
       if (!sql) return fail(422, "query_failed", "empty statement");
       if (!/^(select|show|describe|explain)\b/i.test(sql)) return ok({ affected: 1, millis: 3 });
       const rows = Array.from({ length: 5 }, (_, i) => [String(i + 1), `user${i + 1}@example.com`, i === 3 ? null : `User ${i + 1}`]);
@@ -515,6 +574,14 @@ export class DemoBackend {
     a("GET", "/v1/branches/:name/dsn", "anon", (c) => {
       const b = this.branchFor(c);
       if (!b) return notFound("branch");
+      if (c.q.get("wake") === "true" && b.status !== "ready") {
+        if (b.status !== "paused") return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
+        if (!c.who || (!c.who.admin && b.owner !== c.who.id)) return fail(403, "forbidden", "permission required to wake a paused branch");
+        b.status = "ready";
+        b.paused_reason = null;
+        b.last_connected_at = new Date().toISOString();
+        this.emit("branch.updated", { name: b.name });
+      }
       if (b.status !== "ready") return fail(409, "conflict", `branch ${b.name} is ${b.status}`);
       const via = c.q.get("via") === "proxy" && b.proxy ? b.proxy : b.connection;
       const scheme = runtimeEngine(b.runtime) === "postgres" ? "postgres" : "mysql";
@@ -905,6 +972,8 @@ export class DemoBackend {
     if (!base) return notFound("base");
     const ttl = body.ttl ? parseDuration(String(body.ttl)) : 7 * DAY;
     if (ttl === null) return fail(400, "invalid_request", "invalid ttl");
+    const idleParsed = parseIdlePauseInput(body.idle_pause);
+    if (!idleParsed.ok) return idleParsed.reply;
     let name = String(body.name ?? "");
     if (who && !who.admin) {
       const prefix = prefixOf(who);
@@ -948,6 +1017,7 @@ export class DemoBackend {
       // Decided here, once: the branch asked to, or record_all is on right now.
       record: (body.record === true || this.recordAll()) && !!who && !pg && this.state.modules.history === "on" ? true : undefined,
       checkpoints: true,
+      idle_pause: idleParsed.value,
     };
     this.state.branches.push(b);
     this.schedule(op, TIMING.branchCreate, { k: "branch.ready", name });
@@ -982,6 +1052,8 @@ export class DemoBackend {
     }
     const ttl = body.ttl ? parseDuration(String(body.ttl)) : 7 * DAY;
     if (ttl === null) return fail(400, "invalid_request", "invalid ttl");
+    const idleParsed = parseIdlePauseInput(body.idle_pause);
+    if (!idleParsed.ok) return idleParsed.reply;
     let name = String(body.name ?? "");
     if (who && !who.admin) {
       const prefix = prefixOf(who);
@@ -1033,6 +1105,7 @@ export class DemoBackend {
       access: body.access === "open" ? "open" : "private",
       record: (body.record === true || this.recordAll()) && !!who && !pg && this.state.modules.history === "on" ? true : undefined,
       checkpoints: true,
+      idle_pause: idleParsed.value,
     };
     this.state.branches.push(b);
     this.schedule(op, TIMING.branchCreate, { k: "branch.ready", name });
@@ -1149,9 +1222,24 @@ export class DemoBackend {
       return busy(rec, "base.create", "provisioning", TIMING.baseCreate, { k: "base.ready", name, snapshot: true, grow: 0 });
     });
     a("PATCH", "/v1/bases/:name", "admin", named((b, c) => {
-      const d = String(c.body.description ?? "");
-      if (d.length > 1000) return fail(400, "invalid_request", "description is too long");
-      b.description = d;
+      const reqBody = c.body && typeof c.body === "object" ? c.body : {};
+      const hasDesc = reqBody.description !== undefined;
+      const hasIdle = reqBody.idle_pause !== undefined;
+      if (!hasDesc && !hasIdle) return fail(400, "invalid_request", "nothing to change: send description and/or idle_pause");
+      let nextDesc: string | undefined;
+      if (hasDesc) {
+        const d = String(reqBody.description ?? "");
+        if (d.length > 1000) return fail(400, "invalid_request", "description is too long");
+        nextDesc = d;
+      }
+      let nextIdle: string | null | undefined;
+      if (hasIdle) {
+        const parsed = parseIdlePauseInput(reqBody.idle_pause);
+        if (!parsed.ok) return parsed.reply;
+        nextIdle = parsed.value;
+      }
+      if (nextDesc !== undefined) b.description = nextDesc;
+      if (nextIdle !== undefined) b.idle_pause = nextIdle;
       this.emit("base.updated", { name: b.name });
       return ok(this.baseView(b, c.who));
     }));

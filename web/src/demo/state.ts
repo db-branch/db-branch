@@ -193,6 +193,20 @@ export function seed(now: number): State {
         title: "General",
         settings: [
           iv("branch.default_ttl", "Default TTL", "duration", "", "Expiry for branches created without one, e.g. 72h. Empty: no expiry."),
+          iv(
+            "auto_pause.idle_after",
+            "Auto-pause after idle",
+            "duration",
+            "",
+            "Automatically pause ready branches after this duration with zero DB client connections and zero tunnel sessions, e.g. 30m. Empty or 0s: disabled.",
+          ),
+          iv(
+            "auto_pause.check_interval",
+            "Auto-pause check interval",
+            "duration",
+            "1m",
+            "How often each node checks local ready branches for idle auto-pause, e.g. 1m.",
+          ),
           iv("branch.memory_mb", "Branch memory (MB)", "int", "512"),
           iv(
             "branch.mysql_profile",

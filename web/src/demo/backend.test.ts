@@ -952,5 +952,23 @@ describe("branch fork", () => {
     expect(call("POST", "/v1/branches/migration-test/fork", { name: "bad-pg", at: target.time }).status).toBe(409);
     expect(call("POST", "/v1/branches/alex-orders-report/fork", { name: "from-now-false", before: false }).status).toBe(202);
   });
+
+  it("handles idle_pause overrides and wake=true safely", () => {
+    b.signOut();
+    expect(call("GET", "/v1/branches/report-fix?wake=true").status).toBe(404);
+    b.signIn("admin");
+    expect(call("PATCH", "/v1/bases/orders", { description: "temp", idle_pause: "bogus" }).status).toBe(400);
+    expect(b.state.bases.find((x) => x.name === "orders")?.description).not.toBe("temp");
+    expect(call("PATCH", "/v1/branches/report-fix", { ttl: "10h", idle_pause: "bogus" }).status).toBe(400);
+    expect(call("PATCH", "/v1/branches/report-fix", { idle_pause: "0.5s" })).toMatchObject({ status: 200, body: { idle_pause: "500ms" } });
+    expect(call("PATCH", "/v1/branches/report-fix", { idle_pause: "0m" })).toMatchObject({ status: 200, body: { idle_pause: "off" } });
+    expect(call("POST", "/v1/branches/report-fix/pause").status).toBe(202);
+    // While pausing (not yet paused), non-admin/non-ready wake returns 409 conflict.
+    expect(call("GET", "/v1/branches/report-fix?wake=true").status).toBe(409);
+    settle();
+    expect(branch("report-fix")?.status).toBe("paused");
+    expect(call("POST", "/v1/branches/report-fix/query").status).toBe(409);
+    expect(call("POST", "/v1/branches/report-fix/reset?wake=true").status).toBe(202);
+  });
 });
 

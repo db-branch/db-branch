@@ -474,6 +474,64 @@ func TestFSM_BaseConfigOverrideの保存とPutBaseでの維持とスナップシ
 	}
 }
 
+func TestFSM_AutoPause_ベースの自動停止設定とブランチの自動停止状態を保持しプロトコル41が必要(t *testing.T) {
+	f := raftstore.NewFSM()
+	apply(t, f, raftstore.PutBase(domain.Base{Name: name("p"), Node: "n1"}))
+	twoH := 2 * time.Hour
+	cmd := raftstore.SetBaseIdlePause(name("p"), &twoH)
+	data, err := cmd.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := raftstore.DecodeCommand(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Op != "set_base_idle_pause" || back.Needs() != domain.ProtocolAutoPause {
+		t.Errorf("op %q needs protocol %d, want %d", back.Op, back.Needs(), domain.ProtocolAutoPause)
+	}
+	apply(t, f, back)
+	if b := f.State().Bases["p"]; b.IdlePause == nil || *b.IdlePause != twoH {
+		t.Fatalf("IdlePause = %v, want %v", b.IdlePause, twoH)
+	}
+	// PutBase preserves IdlePause.
+	apply(t, f, raftstore.PutBase(domain.Base{Name: name("p"), Node: "n1", Status: domain.BaseReady}))
+	if b := f.State().Bases["p"]; b.IdlePause == nil || *b.IdlePause != twoH {
+		t.Errorf("put_base lost IdlePause: %+v", b)
+	}
+	// Off (0) round-trips distinctly from nil (inherit).
+	off := time.Duration(0)
+	offCmd, err := raftstore.DecodeCommand(mustEncode(raftstore.SetBaseIdlePause(name("p"), &off)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, f, offCmd)
+	if b := f.State().Bases["p"]; b.IdlePause == nil || *b.IdlePause != 0 {
+		t.Errorf("IdlePause = %v, want &0", b.IdlePause)
+	}
+	apply(t, f, raftstore.SetBaseIdlePause(name("p"), nil))
+	if b := f.State().Bases["p"]; b.IdlePause != nil {
+		t.Errorf("IdlePause = %v, want nil", b.IdlePause)
+	}
+	if res := f.Apply(&raft.Log{Data: mustEncode(raftstore.SetBaseIdlePause(name("gone"), &twoH))}); res == nil {
+		t.Error("set_base_idle_pause of missing base: want error")
+	}
+
+	// Branch carrying auto-pause fields requires ProtocolAutoPause.
+	ts := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	brCmd := raftstore.PutBranch(domain.Branch{
+		Name: name("b1"), Base: name("p"), Status: domain.BranchPaused,
+		IdlePause: &twoH, PausedReason: domain.PausedReasonIdle, LastConnectedAt: &ts,
+	})
+	if brCmd.Needs() != domain.ProtocolAutoPause {
+		t.Errorf("branch with auto-pause fields Needs() = %d, want %d", brCmd.Needs(), domain.ProtocolAutoPause)
+	}
+	plainBrCmd := raftstore.PutBranch(domain.Branch{Name: name("b2"), Base: name("p"), Status: domain.BranchReady})
+	if plainBrCmd.Needs() >= domain.ProtocolAutoPause {
+		t.Errorf("plain branch Needs() = %d, want < %d", plainBrCmd.Needs(), domain.ProtocolAutoPause)
+	}
+}
+
 func TestFSM_ノードのシステム情報とスナップショットの作成元ディストリビューションを保持する(t *testing.T) {
 	// Both travel inside put_node and put_base: no new command, no Protocol bump.
 	f := raftstore.NewFSM()
@@ -1237,8 +1295,8 @@ func TestFSM_revoke_principal_tunnelsはProtocol40を要求しOnApplyを呼ぶ(t
 	if got := cmd.Needs(); got != domain.ProtocolTunnelRevocation {
 		t.Fatalf("Needs() = %d, want %d", got, domain.ProtocolTunnelRevocation)
 	}
-	if raftstore.Protocol != domain.ProtocolTunnelRevocation {
-		t.Fatalf("Protocol = %d, want %d", raftstore.Protocol, domain.ProtocolTunnelRevocation)
+	if raftstore.Protocol < domain.ProtocolTunnelRevocation {
+		t.Fatalf("Protocol = %d, want >= %d", raftstore.Protocol, domain.ProtocolTunnelRevocation)
 	}
 	f := raftstore.NewFSM()
 	var seen []raftstore.Command

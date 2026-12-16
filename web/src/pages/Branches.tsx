@@ -1,9 +1,9 @@
 import { FormEvent, useContext, useState } from "react";
 import { api, Base, Branch, can, currentSession, isAdmin, ownerLabel } from "../api";
-import { Icon, Status, StorageBar } from "../components/marks";
+import { AutoPausedBadge, Icon, Status, StorageBar } from "../components/marks";
 import { Dialog, Drawer, Empty, ErrorLine, ErrorText, Field } from "../components/ui";
 import { serverError } from "../lib/errors";
-import { parsePositiveDuration } from "../lib/duration";
+import { normalizeIdlePause, parsePositiveDuration } from "../lib/duration";
 import { formatDateTime, relative } from "../lib/format";
 import { useLive, useNow } from "../lib/live";
 import { t } from "../lib/i18n";
@@ -129,6 +129,7 @@ export function BranchesTable({
                 }}>
                   <BranchName name={b.name} owner={ownerLabel(b)} />
                 </a>
+                <AutoPausedBadge status={b.status} reason={b.paused_reason} />
                 {b.access === "open" && (
                   <span className="badge" title={t("Anyone may connect, with the shared password")}>
                     open
@@ -191,6 +192,7 @@ function CreateBranch({ bases, onClose }: { bases: Base[]; onClose: () => void }
   const [sql, setSql] = useState("");
   const [showSql, setShowSql] = useState(false);
   const [owner, setOwner] = useState("");
+  const [idlePause, setIdlePause] = useState("");
   const [access, setAccess] = useState<"private" | "open">("private");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -201,7 +203,15 @@ function CreateBranch({ bases, onClose }: { bases: Base[]; onClose: () => void }
     e.preventDefault();
     setBusy(true);
     try {
-      await api.createBranch({ name, base, ttl: (custom !== null ? customTTL : ttl) || undefined, init_sql: sql || undefined, owner: owner.trim() || undefined, access });
+      await api.createBranch({
+        name,
+        base,
+        ttl: (custom !== null ? customTTL : ttl) || undefined,
+        idle_pause: normalizeIdlePause(idlePause),
+        init_sql: sql || undefined,
+        owner: owner.trim() || undefined,
+        access,
+      });
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("dbb:tour-branch-created", { detail: { name } }));
       }
@@ -270,6 +280,9 @@ function CreateBranch({ bases, onClose }: { bases: Base[]; onClose: () => void }
             <input className="mono" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="alice" maxLength={64} />
           </Field>
         )}
+        <Field label={t("Idle auto-pause")} hint={t("Duration such as 30m, off, or empty to inherit.")}>
+          <input className="mono" value={idlePause} onChange={(e) => setIdlePause(e.target.value)} placeholder="30m" />
+        </Field>
         {showSql ? (
           <Field label={t("Init SQL")} hint={t("Runs once after cloning. Reset returns here.")}>
             <textarea className="mono" rows={8} value={sql} onChange={(e) => setSql(e.target.value)} placeholder={t("UPDATE users SET email = CONCAT('user', id, '@example.invalid');")} />
