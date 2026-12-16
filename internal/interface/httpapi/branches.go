@@ -197,6 +197,7 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 		fail(w, err)
 		return
 	}
+	s.touchBranchAccess(n.String())
 	if r.URL.Query().Get("via") == "proxy" {
 		if !s.routable(b) {
 			writeError(w, http.StatusConflict, "not_routable", "this branch cannot be reached through the proxy here (no proxy, or the branch has no user of its own yet)")
@@ -213,6 +214,7 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 type createBranchJSON struct {
 	Owner     string  `json:"owner,omitempty"`
 	OwnerName string  `json:"owner_name,omitempty"`
+	OwnerTeam string  `json:"owner_team,omitempty"`
 	Access    string  `json:"access,omitempty"`
 	Name      string  `json:"name"`
 	Base      string  `json:"base"`
@@ -300,7 +302,7 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 				return dbbranch.CreateBranchRequest{}, err
 			}
 		}
-		req := dbbranch.CreateBranchRequest{Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, Access: in.Access, Record: in.Record}
+		req := dbbranch.CreateBranchRequest{Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam), Access: in.Access, Record: in.Record}
 		if in.Snapshot != nil {
 			req.Snapshot = *in.Snapshot
 		}
@@ -330,9 +332,11 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 	node, err := svc.PlaceBranch(r.Context(), req)
 	if err != nil {
 		refund()
+		s.auditQuotaExceeded(r, req.Owner, req.OwnerTeam, "", err)
 		fail(w, err)
 		return
 	}
+	in.OwnerTeam = req.OwnerTeam
 	if s.remote(node) {
 		in.Node = node
 		body, _ := json.Marshal(in)
@@ -346,6 +350,10 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 			time.AfterFunc(anonForwardHold, unreserve)
 			forwarded = false
 		}
+		return
+	}
+	if _, ok := s.checkAndWarnQuota(r.Context(), w, r, svc, req.Owner, req.OwnerTeam, ""); !ok {
+		refund()
 		return
 	}
 	req.Node = node
@@ -482,6 +490,7 @@ func (s *Server) branchAction(w http.ResponseWriter, r *http.Request, svc Branch
 }
 
 func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	s.touchBranchAccess(n.String())
 	s.branchAction(w, r, svc, n, "branch.reset", domain.Branch.CanReset,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
 			if s.Tunnels != nil {
@@ -504,6 +513,7 @@ func (s *Server) pauseBranch(w http.ResponseWriter, r *http.Request, svc Branche
 }
 
 func (s *Server) resumeBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	s.touchBranchAccess(n.String())
 	s.branchAction(w, r, svc, n, "branch.resume", domain.Branch.CanResume,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
 			_, err := svc.ResumeBranch(ctx, n, report)
@@ -554,6 +564,7 @@ type forkBranchJSON struct {
 	Node       string `json:"node,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 	OwnerName  string `json:"owner_name,omitempty"`
+	OwnerTeam  string `json:"owner_team,omitempty"`
 	Access     string `json:"access,omitempty"`
 	Record     bool   `json:"record,omitempty"`
 	At         string `json:"at,omitempty"`
@@ -676,6 +687,8 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 			return
 		}
 	}
+	ownerTeam := s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam)
+	in.OwnerTeam = ownerTeam
 	if s.remote(parent.Node) {
 		if in.TTL == "" && ttl > 0 {
 			in.TTL = ttl.String()
@@ -689,9 +702,12 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		}
 		return
 	}
+	if _, ok := s.checkAndWarnQuota(r.Context(), w, r, svc, in.Owner, ownerTeam, source.String()); !ok {
+		return
+	}
 	req := dbbranch.ForkBranchRequest{
 		Source: source, Name: childName, Checkpoint: in.Checkpoint, Clean: in.Clean,
-		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName,
+		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: ownerTeam,
 		Access: in.Access, Record: in.Record,
 	}
 	if isForkAt {

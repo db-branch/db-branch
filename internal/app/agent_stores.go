@@ -106,18 +106,37 @@ func newNotifier(st notify.State, allowPrivateIPs bool, downAfter time.Duration)
 // maxCheckpoints follows the branch.max_checkpoints setting.
 var maxCheckpoints = newInt64(domain.DefaultMaxCheckpoints)
 
-// Resource limits follow the branch.refquota_gb, branch.max_per_user and
-// branch.max_ttl settings.
+// Resource limits follow the branch.refquota_gb, branch.max_per_user,
+// branch.max_ttl, and quota.* settings.
 var refQuotaGB, maxPerUser, maxBranchTTL = newInt64(0), newInt64(0), newInt64(0)
+var quotaBranchGB, quotaUserGB, quotaTeamGB = newInt64(0), newInt64(0), newInt64(0)
+var quotaWarnPercent = newInt64(domain.DefaultQuotaWarnPercent)
+var quotaHardLimit = newBool(false)
+var usageCollectEvery = newInt64(int64(60 * time.Second))
+var quotaUserLimits, quotaTeamLimits atomic.Value
 
 // refreshMaxGB follows the base.refresh_max_gb setting.
 var refreshMaxGB = newInt64(0)
+
+func loadQuotaOverrides(v *atomic.Value) map[string]uint64 {
+	m, _ := v.Load().(map[string]uint64)
+	return m
+}
 
 func resourceLimits() dbbranch.Limits {
 	return dbbranch.Limits{
 		RefQuotaBytes:      uint64(refQuotaGB.Load()) << 30,
 		MaxBranchesPerUser: int(maxPerUser.Load()),
 		MaxTTL:             time.Duration(maxBranchTTL.Load()),
+		Disk: domain.DiskLimits{
+			BranchBytes:   uint64(quotaBranchGB.Load()) << 30,
+			UserBytes:     uint64(quotaUserGB.Load()) << 30,
+			TeamBytes:     uint64(quotaTeamGB.Load()) << 30,
+			UserOverrides: loadQuotaOverrides(&quotaUserLimits),
+			TeamOverrides: loadQuotaOverrides(&quotaTeamLimits),
+			WarnPercent:   int(quotaWarnPercent.Load()),
+			HardLimit:     quotaHardLimit.Load(),
+		},
 	}
 }
 

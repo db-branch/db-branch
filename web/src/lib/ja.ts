@@ -801,4 +801,38 @@ export const ja: Record<string, string> = {
     "このクラスターでは tunnel モジュールが有効化またはライセンス付与されていません。",
   "Filter by branch, user, JIT user, IP, node…": "Branch、ユーザー、JIT ユーザー、IP、ノードで絞り込み…",
   "No active tunnels.": "稼働中のトンネルはありません。",
+
+  // Disk usage & quotas
+  "Disk Usage & Quotas": "ディスク使用量・クォータ",
+  "Cached ZFS written + snapshot consumption across cluster nodes (bases are reported separately from user and team quotas).":
+    "クラスター全体の ZFS written + スナップショット使用量のキャッシュです（Base 本体はユーザー・チームのクォータには含みません）。",
+  "Largest / newest first": "大きい / 新しい順",
+  "Smallest / oldest first": "小さい / 古い順",
+  "No user usage recorded.": "ユーザーごとの使用量データはありません。",
+  "No team usage recorded.": "チームごとの使用量データはありません。",
+  "Large branches that have not been accessed recently (7+ days idle).": "長期間アクセスされていない大きいブランチです（7 日以上未使用）。",
+  "No stale branches found.": "古い未使用ブランチはありません。",
+  "Disk quota exceeded ({scope}: {subject})": "ディスク上限超過（{scope}: {subject}）",
+  "Disk quota warning ({scope}: {subject})": "ディスク上限の警告（{scope}: {subject}）",
+  "{used} of {limit} ({pct}%). New branches, forks, and checkpoints are refused until space is freed.":
+    "{used} / {limit}（{pct}%）。空き容量が戻るまで新規作成・fork・チェックポイントの作成は拒否されます。",
+  "{used} of {limit} ({pct}%).": "{used} / {limit}（{pct}%）。",
+
+  // Core settings help (quota & usage)
+  "Maximum disk space (written + snapshots) per branch before new checkpoints or forks are refused (409 quota_exceeded). Does not stop writes on running databases unless quota.hard_limit is enabled. 0: no limit.":
+    "1 ブランチあたりの最大ディスク使用量（written + スナップショット、GiB）です。達すると新しいチェックポイントと fork を 409 quota_exceeded で拒否します。quota.hard_limit が有効でない限り、稼働中の DB への書き込みは止めません。0 で無制限です。",
+  "Default total disk space (written + snapshots) per user across all nodes before new branches, forks, or checkpoints are refused. 0: no limit.":
+    "全ノード合算での 1 ユーザーあたりの既定ディスク上限（written + スナップショット、GiB）です。達すると新規ブランチ・fork・チェックポイントの作成を拒否します。0 で無制限です。",
+  "Default total disk space (written + snapshots) per team across all nodes before new branches, forks, or checkpoints are refused. 0: no limit.":
+    "全ノード合算での 1 チームあたりの既定ディスク上限（written + スナップショット、GiB）です。達すると新規ブランチ・fork・チェックポイントの作成を拒否します。0 で無制限です。",
+  "Override quota.user_gb for specific users as user=GiB lines (or comma-separated), e.g. user:alice@example.com=100.":
+    "特定のユーザーについて quota.user_gb を上書きします（改行またはカンマ区切りの user=GiB 形式、例: user:alice@example.com=100）。",
+  "Override quota.team_gb for specific teams as team=GiB lines (or comma-separated), e.g. payments=200.":
+    "特定のチームについて quota.team_gb を上書きします（改行またはカンマ区切りの team=GiB 形式、例: payments=200）。",
+  "Percentage of a disk quota at which warnings appear in the console, API headers, and audit log (1-100).":
+    "コンソールバナー、API ヘッダ、監査ログで警告を出すディスク使用率のしきい値（1〜100%）です。",
+  "Opt-in: also enforce quota.branch_gb with ZFS refquota on newly created branches. Warning: reaching refquota fails database writes and may crash or corrupt a running MySQL/PostgreSQL instance.":
+    "オプトイン: 新規作成するブランチに ZFS refquota でも quota.branch_gb を強制します。警告: refquota に達すると書き込みエラーが発生し、稼働中の MySQL / PostgreSQL が停止または破損する恐れがあります。",
+  "How often each node refreshes cached ZFS written and snapshot usage (e.g. 60s).":
+    "各ノードが ZFS の written とスナップショット使用量キャッシュを更新する間隔（例: 60s）です。",
 };

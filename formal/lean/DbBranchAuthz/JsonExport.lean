@@ -165,6 +165,7 @@ def Endpoint.toString : Endpoint → String
   | .nodeMetrics            => "node_metrics"
   | .nodeStorage            => "node_storage"
   | .metricsRead            => "metrics_read"
+  | .usageRead              => "usage_read"
   | .clusterRemove          => "cluster_remove"
   | .clusterToken           => "cluster_token"
   | .backupRead             => "backup_read"
@@ -215,7 +216,7 @@ def allEndpoints : List Endpoint :=
   , .runtimeRead, .runtimeAvailable, .runtimeInstall, .runtimeRemove
   , .runtimeExtAvailable, .runtimeExtRead, .runtimeExtInstall, .runtimeExtRemove
   , .operationList, .operationGet, .eventRead, .capabilityRead
-  , .clusterRead, .nodeMetrics, .nodeStorage, .metricsRead, .clusterRemove, .clusterToken
+  , .clusterRead, .nodeMetrics, .nodeStorage, .metricsRead, .usageRead, .clusterRemove, .clusterToken
   , .backupRead, .backupCreate, .backupDownload, .backupRestore
   , .extPrivateRead, .extPrivateWrite, .extPublicRead, .extPublicWrite ]
 
@@ -365,7 +366,8 @@ def encodeBranchReadCases : List String :=
 def legacyAliasKeys : List String :=
   [ "branch.pause", "branch.resume", "branch.update"
   , "branch.checkpoint.delete", "branch.checkpoint_delete"
-  , "base.snapshot.delete", "base.snapshot_delete" ]
+  , "base.snapshot.delete", "base.snapshot_delete"
+  , "usage.read" ]
 
 def encodeRouteRow (ep : Endpoint) : String :=
   "{" ++

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/settings"
 	"github.com/db-branch/db-branch/internal/usecase/token"
+	"github.com/db-branch/db-branch/internal/usecase/usage"
 	"github.com/db-branch/db-branch/pkg/ext"
 	"github.com/db-branch/db-branch/pkg/ext/plugin"
 )
@@ -90,22 +92,65 @@ func TestResourceLimits_設定値がサービスの上限に変換され既定�
 	refQuotaGB.Store(0)
 	maxPerUser.Store(0)
 	maxBranchTTL.Store(0)
-	if got := resourceLimits(); got != (dbbranch.Limits{}) {
-		t.Errorf("default = %+v, want no limit", got)
+	quotaBranchGB.Store(0)
+	quotaUserGB.Store(0)
+	quotaTeamGB.Store(0)
+	quotaWarnPercent.Store(domain.DefaultQuotaWarnPercent)
+	quotaHardLimit.Store(false)
+	quotaUserLimits.Store(map[string]uint64(nil))
+	quotaTeamLimits.Store(map[string]uint64(nil))
+
+	defaultWant := dbbranch.Limits{Disk: domain.DiskLimits{WarnPercent: domain.DefaultQuotaWarnPercent}}
+	if got := resourceLimits(); !reflect.DeepEqual(got, defaultWant) {
+		t.Errorf("default = %+v, want %+v", got, defaultWant)
 	}
 	refQuotaGB.Store(2)
 	maxPerUser.Store(5)
 	maxBranchTTL.Store(int64(48 * time.Hour))
-	t.Cleanup(func() { refQuotaGB.Store(0); maxPerUser.Store(0); maxBranchTTL.Store(0) })
-	want := dbbranch.Limits{RefQuotaBytes: 2 << 30, MaxBranchesPerUser: 5, MaxTTL: 48 * time.Hour}
-	if got := resourceLimits(); got != want {
+	quotaBranchGB.Store(10)
+	quotaUserGB.Store(20)
+	quotaTeamGB.Store(30)
+	quotaWarnPercent.Store(85)
+	quotaHardLimit.Store(true)
+	quotaUserLimits.Store(map[string]uint64{"alice": 50 << 30})
+	quotaTeamLimits.Store(map[string]uint64{"pay": 80 << 30})
+	t.Cleanup(func() {
+		refQuotaGB.Store(0)
+		maxPerUser.Store(0)
+		maxBranchTTL.Store(0)
+		quotaBranchGB.Store(0)
+		quotaUserGB.Store(0)
+		quotaTeamGB.Store(0)
+		quotaWarnPercent.Store(domain.DefaultQuotaWarnPercent)
+		quotaHardLimit.Store(false)
+		quotaUserLimits.Store(map[string]uint64(nil))
+		quotaTeamLimits.Store(map[string]uint64(nil))
+	})
+	want := dbbranch.Limits{
+		RefQuotaBytes:      2 << 30,
+		MaxBranchesPerUser: 5,
+		MaxTTL:             48 * time.Hour,
+		Disk: domain.DiskLimits{
+			BranchBytes:   10 << 30,
+			UserBytes:     20 << 30,
+			TeamBytes:     30 << 30,
+			UserOverrides: map[string]uint64{"alice": 50 << 30},
+			TeamOverrides: map[string]uint64{"pay": 80 << 30},
+			WarnPercent:   85,
+			HardLimit:     true,
+		},
+	}
+	if got := resourceLimits(); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	keys := map[string]string{}
 	for _, s := range coreSettings(config.Default()) {
 		keys[s.Key] = s.Default
 	}
-	for _, k := range []string{"base.refresh_max_gb", "branch.refquota_gb", "branch.max_per_user", "branch.max_ttl", "cluster.join_token_ttl"} {
+	for _, k := range []string{
+		"base.refresh_max_gb", "branch.refquota_gb", "branch.max_per_user", "branch.max_ttl", "cluster.join_token_ttl",
+		"quota.branch_gb", "quota.user_gb", "quota.team_gb", "quota.user_limits", "quota.team_limits", "quota.warn_percent", "quota.hard_limit", "usage.collect_interval",
+	} {
 		if _, ok := keys[k]; !ok {
 			t.Errorf("setting %s is not declared", k)
 		}
@@ -1256,4 +1301,105 @@ func TestWireModulesAndSettings_エンジン既定設定の検証と同期が動
 		t.Errorf("EngineConfig(postgres) = %q", got)
 	}
 }
+
+type fakeUsageReader struct {
+	branches map[string]domain.Usage
+}
+
+func (f fakeUsageReader) DetailedUsage(_ context.Context, parent string) (map[string]domain.Usage, error) {
+	if strings.HasSuffix(parent, "/branches") {
+		return f.branches, nil
+	}
+	return map[string]domain.Usage{}, nil
+}
+
+type sinkRecorder struct {
+	events []ext.Event
+}
+
+func (s *sinkRecorder) Record(_ context.Context, e ext.Event) error {
+	s.events = append(s.events, e)
+	return nil
+}
+
+func TestWireModulesAndSettings_diskQuota設定を検証し反映し警告監査を記録する(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	st := &filestore.Store{Path: filepath.Join(cfg.DataDir, "state.json")}
+	svc := &dbbranch.Service{Store: st, Clock: time.Now, ResourceLimits: resourceLimits}
+	sink := &sinkRecorder{}
+	srv := &httpapi.Server{Auth: &auth.Service{}, Ext: ext.Module{AuditSink: sink}}
+	arc := &arcNode{ctl: &arccap.Controller{}}
+	problems := &moduleProblems{m: map[string]string{}}
+
+	t.Cleanup(func() {
+		quotaBranchGB.Store(0)
+		quotaUserGB.Store(0)
+		quotaTeamGB.Store(0)
+		quotaWarnPercent.Store(domain.DefaultQuotaWarnPercent)
+		quotaHardLimit.Store(false)
+		usageCollectEvery.Store(int64(60 * time.Second))
+		quotaUserLimits.Store(map[string]uint64(nil))
+		quotaTeamLimits.Store(map[string]uint64(nil))
+	})
+
+	wCtx, wCancel := context.WithCancel(ctx)
+	defer wCancel()
+	_ = wireModulesAndSettings(wCtx, cfg, svc, srv, nil, nil, nil, nil,
+		func() int { return 1 }, problems, arc, nil, nil, func() bool { return true }, discardLog(), nil)
+
+	for _, tc := range []struct{ key, val string }{
+		{"quota.branch_gb", "-1"},
+		{"quota.branch_gb", "17179869184"},
+		{"quota.user_gb", "17179869184"},
+		{"quota.user_limits", "alice=0"},
+		{"quota.team_limits", "badentry"},
+		{"quota.warn_percent", "101"},
+		{"quota.hard_limit", "maybe"},
+		{"usage.collect_interval", "0s"},
+	} {
+		if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{tc.key: tc.val}); !errors.Is(err, settings.ErrInvalid) {
+			t.Errorf("Put(%s=%q) = %v, want ErrInvalid", tc.key, tc.val, err)
+		}
+	}
+
+	if err := srv.Settings.Put(ctx, settings.CoreScope, map[string]string{
+		"quota.branch_gb":      "10",
+		"quota.user_gb":        "20",
+		"quota.team_gb":        "30",
+		"quota.user_limits":    "user:alice@example.com=50",
+		"quota.team_limits":    "payments=80",
+		"quota.warn_percent":   "75",
+		"quota.hard_limit":     "true",
+		"usage.collect_interval": "30s",
+	}); err != nil {
+		t.Fatalf("Put valid quota settings: %v", err)
+	}
+	srv.SyncSettings()
+
+	got := resourceLimits().Disk
+	if got.BranchBytes != 10<<30 || got.UserBytes != 20<<30 || got.TeamBytes != 30<<30 ||
+		got.UserOverrides["user:alice@example.com"] != 50<<30 || got.TeamOverrides["payments"] != 80<<30 ||
+		got.WarnPercent != 75 || !got.HardLimit || time.Duration(usageCollectEvery.Load()) != 30*time.Second {
+		t.Fatalf("applied disk limits = %+v, interval = %v", got, time.Duration(usageCollectEvery.Load()))
+	}
+
+	bName, _ := domain.ParseName("b1")
+	pName, _ := domain.ParseName("prod")
+	_ = st.PutBranch(ctx, domain.Branch{Name: bName, Base: pName, Owner: "user:bob@example.com", OwnerTeam: "core", CreatedAt: time.Now()})
+	col := &usage.Collector{
+		Pool:   "tank",
+		Reader: fakeUsageReader{branches: map[string]domain.Usage{"b1": {Used: 8 << 30, Written: 8 << 30}}},
+		Clock:  time.Now,
+	}
+	svc.CachedUsage = col.Snapshot
+	collectAndAuditUsage(ctx, col, svc, srv, nil, "n1", discardLog())
+	if len(sink.events) == 0 || sink.events[0].Action != "quota.warning" {
+		t.Fatalf("expected quota.warning audit event, got %+v", sink.events)
+	}
+}
+
 

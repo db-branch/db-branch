@@ -30,7 +30,7 @@ info:
 
     Tokens start with `dbb_`, are shown once when created, and only their hash is stored. A service token is made by an admin (`POST /v1/tokens`) and acts as itself; a personal token is made by any signed-in person (`POST /v1/account/tokens`) and acts as that person. A token cannot create another. An invalid, expired or revoked token gets `401 unauthenticated`. The CSRF check does not apply to bearer tokens.
 
-    **Token scopes.** A `branches` token (the default) is governed by an explicit allowlist: it may create, use, checkpoint, fork, merge, upgrade and delete branches, list/get bases (`base.read`, `base.public`), runtimes (`runtime.read`), operations (`operation.read`), events (`event.read`), capabilities (`capability.read`), Prometheus metrics (`metrics.read`), own preferences/tokens (`account.preference.read`, `account.token.read`) and use MCP (`mcp.use`). It cannot change bases, runtimes, settings or tokens, and cannot read settings, tokens, route users, backups, base refresh sources, cluster topology, modules, licenses, updates or extension module APIs (`/v1/ext/<module>/...`). A `full` token may do everything an admin can. Each operation lists the scopes that may call it in `x-dbb-token-scopes`.
+    **Token scopes.** A `branches` token (the default) is governed by an explicit allowlist: it may create, use, checkpoint, fork, merge, upgrade and delete branches, list/get bases (`base.read`, `base.public`), runtimes (`runtime.read`), operations (`operation.read`), events (`event.read`), capabilities (`capability.read`), Prometheus metrics (`metrics.read`), disk usage reports (`usage.read`), own preferences/tokens (`account.preference.read`, `account.token.read`) and use MCP (`mcp.use`). It cannot change bases, runtimes, settings or tokens, and cannot read settings, tokens, route users, backups, base refresh sources, cluster topology, modules, licenses, updates or extension module APIs (`/v1/ext/<module>/...`). A `full` token may do everything an admin can. Each operation lists the scopes that may call it in `x-dbb-token-scopes`.
 
     **Actions and roles.** Which calls are allowed is decided per request by an action name such as `branch.create` or `base.delete`, given for every operation in `x-dbb-action`. Every built-in OSS user (`admin` and `user:<email>`) acts as an admin who may do everything. People with restricted roles (signed in through the paid `auth` module) may read all branches but change, connect to and query only their own, except `open` branches, which anyone may connect to and query; the module's roles decide the rest. The local socket and `full` tokens count as admin.
 
@@ -71,6 +71,7 @@ info:
     | 409 | `rollout_running` | A cluster update is already in progress |
     | 409 | `checkpoints_unavailable` | The node holding the branch cannot take checkpoints |
     | 409 | `not_routable`, `no_proxy`, `not_clustered`, `auto_renew_off`, `not_renewable`, `in_progress` | The feature is not set up or not applicable here |
+    | 409 | `quota_exceeded` | Per-branch, per-user, or per-team disk quota exceeded |
     | 411 / 413 / 507 | `length_required`, `too_large`, `no_space` | Upload problems |
     | 415 | `unsupported_media_type` | `Content-Type` is not `application/json` |
     | 422 | `runtime_unavailable` | The runtime version is not offered |
@@ -301,7 +302,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '409':
-          description: 'already_exists: names are unique across the cluster. conflict: the limit of branches without a login is reached. other_node. feature_not_supported: with `runtime`, the base''s database engine cannot be upgraded; with `record`, the engine does not declare `history_record` (before 2026-11-20 this was a 400).'
+          description: 'already_exists: names are unique across the cluster. conflict: the limit of branches without a login is reached. other_node. quota_exceeded: user or team disk quota exceeded. feature_not_supported: with `runtime`, the base''s database engine cannot be upgraded; with `record`, the engine does not declare `history_record` (before 2026-11-20 this was a 400).'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -585,7 +586,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '409':
-          description: 'already_exists: child name already exists. conflict: parent is not `ready`/`paused` or `node` disagrees with parent''s node. checkpoints_unavailable: storage lacks local ZFS lineage. feature_not_supported: engine does not support checkpoints.'
+          description: 'already_exists: child name already exists. conflict: parent is not `ready`/`paused` or `node` disagrees with parent''s node. quota_exceeded: user or team disk quota exceeded. checkpoints_unavailable: storage lacks local ZFS lineage. feature_not_supported: engine does not support checkpoints.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -1005,7 +1006,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
         '409':
-          description: 'already_exists: the name is taken. conflict: the limit is reached, or the branch is not ready. checkpoints_unavailable. feature_not_supported: the database engine has no checkpoints.'
+          description: 'already_exists: the name is taken. conflict: the limit is reached, or the branch is not ready. quota_exceeded: branch, user, or team disk quota exceeded. checkpoints_unavailable. feature_not_supported: the database engine has no checkpoints.'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -2656,6 +2657,56 @@ paths:
                 dbbranch_node_up{node="node1"} 1
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/usage:
+    get:
+      tags: [monitoring]
+      operationId: getUsage
+      summary: Get disk usage and quota report
+      x-dbb-action: usage.read
+      x-dbb-token-scopes: [full, branches]
+      description: |-
+        Cached ZFS disk consumption per branch, user, team, and base, together with quota warnings (at `quota.warn_percent`, default 80%) and stale branch cleanup candidates. Reads from each node's periodic usage cache and never shells out to `zfs` synchronously during the request. Non-admins only see their own/teammate branches, own user summary, and own team summary (`bases` is empty). Sets `X-Db-Branch-Quota-Warning` when any returned scope is at warning or exceeded state.
+
+        **Action:** `usage.read`. Allowed for `full` and `branches` tokens.
+      parameters:
+        - name: by
+          in: query
+          description: View grouping hint (`all`, `branch`, `user`, `team`, `base`).
+          schema: {type: string, enum: [all, branch, user, team, base], default: all}
+        - name: user
+          in: query
+          description: Filter branches and users by owner ID or display name.
+          schema: {type: string}
+        - name: team
+          in: query
+          description: Filter branches, users, and teams by team name.
+          schema: {type: string}
+        - name: sort
+          in: query
+          description: Sort field (`size`, `accessed`, `created`, `name`). Default `size`.
+          schema: {type: string, enum: [size, accessed, created, name], default: size}
+        - name: order
+          in: query
+          description: Sort direction (`desc` or `asc`). Default `desc`.
+          schema: {type: string, enum: [desc, asc], default: desc}
+        - name: stale_days
+          in: query
+          description: Minimum idle days for `cleanup_candidates` (defaults to 7 days when omitted or non-positive).
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Cached usage and quota report.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UsageReport'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '501':
+          description: 'not_implemented: usage reporting is not enabled on this node.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
         '503': {$ref: '#/components/responses/Unavailable'}
   /healthz:
     get:
@@ -4809,6 +4860,9 @@ components:
         owner_name:
           type: string
           description: 'Display name of the owner when an admin creates a branch for another owner. Ignored for non-admins.'
+        owner_team:
+          type: string
+          description: 'Team identifier used for team disk quota accounting. Admins may set explicitly; non-admins inherit their caller team.'
         access:
           type: string
           enum: [private, open]
@@ -4873,6 +4927,9 @@ components:
         owner_name:
           type: string
           description: Display name of the owner when an admin forks a branch for another owner.
+        owner_team:
+          type: string
+          description: 'Team identifier used for team disk quota accounting. Admins may set explicitly; non-admins inherit their caller team.'
         access:
           type: string
           enum: [private, open]
@@ -5961,6 +6018,101 @@ components:
         orphaned: {type: array, items: {type: string}, description: 'Forgotten bases that still have copies on other nodes (those datasets stay on disk there, unmanaged).'}
       required: [branches, bases, replicas, orphaned]
       example: {branches: [], bases: [], replicas: [], orphaned: []}
+    QuotaStatus:
+      type: string
+      enum: [ok, warning, exceeded]
+    BranchDiskUsage:
+      type: object
+      properties:
+        name: {type: string}
+        base: {type: string}
+        node: {type: string}
+        branch_status: {type: string}
+        owner: {type: string}
+        owner_name: {type: string}
+        team: {type: string}
+        written_bytes: {type: integer, format: int64}
+        snapshots_bytes: {type: integer, format: int64}
+        total_bytes: {type: integer, format: int64}
+        limit_bytes: {type: integer, format: int64}
+        usage_percent: {type: number, format: double}
+        status: {$ref: '#/components/schemas/QuotaStatus'}
+        created_at: {type: string, format: date-time}
+        last_accessed_at: {type: string, format: date-time}
+      required: [name, base, node, branch_status, written_bytes, snapshots_bytes, total_bytes, limit_bytes, usage_percent, status, created_at, last_accessed_at]
+    UserDiskUsage:
+      type: object
+      properties:
+        user: {type: string}
+        display_name: {type: string}
+        team: {type: string}
+        branch_count: {type: integer}
+        written_bytes: {type: integer, format: int64}
+        snapshots_bytes: {type: integer, format: int64}
+        total_bytes: {type: integer, format: int64}
+        limit_bytes: {type: integer, format: int64}
+        usage_percent: {type: number, format: double}
+        status: {$ref: '#/components/schemas/QuotaStatus'}
+      required: [user, branch_count, written_bytes, snapshots_bytes, total_bytes, limit_bytes, usage_percent, status]
+    TeamDiskUsage:
+      type: object
+      properties:
+        team: {type: string}
+        branch_count: {type: integer}
+        written_bytes: {type: integer, format: int64}
+        snapshots_bytes: {type: integer, format: int64}
+        total_bytes: {type: integer, format: int64}
+        limit_bytes: {type: integer, format: int64}
+        usage_percent: {type: number, format: double}
+        status: {$ref: '#/components/schemas/QuotaStatus'}
+      required: [team, branch_count, written_bytes, snapshots_bytes, total_bytes, limit_bytes, usage_percent, status]
+    BaseDiskUsage:
+      type: object
+      properties:
+        name: {type: string}
+        node_count: {type: integer}
+        written_bytes: {type: integer, format: int64}
+        snapshots_bytes: {type: integer, format: int64}
+        total_bytes: {type: integer, format: int64}
+        created_at: {type: string, format: date-time}
+      required: [name, node_count, written_bytes, snapshots_bytes, total_bytes, created_at]
+    QuotaWarning:
+      type: object
+      properties:
+        scope: {type: string, enum: [branch, user, team]}
+        subject: {type: string}
+        status: {$ref: '#/components/schemas/QuotaStatus'}
+        used_bytes: {type: integer, format: int64}
+        limit_bytes: {type: integer, format: int64}
+        usage_percent: {type: number, format: double}
+      required: [scope, subject, status, used_bytes, limit_bytes, usage_percent]
+    CleanupCandidate:
+      type: object
+      properties:
+        name: {type: string}
+        base: {type: string}
+        node: {type: string}
+        owner: {type: string}
+        owner_name: {type: string}
+        team: {type: string}
+        total_bytes: {type: integer, format: int64}
+        last_accessed_at: {type: string, format: date-time}
+        idle_days: {type: integer}
+      required: [name, base, node, total_bytes, last_accessed_at, idle_days]
+    UsageReport:
+      type: object
+      properties:
+        collected_at: {type: string, format: date-time}
+        warn_percent: {type: integer}
+        hard_limit: {type: boolean}
+        by: {type: string}
+        branches: {type: array, items: {$ref: '#/components/schemas/BranchDiskUsage'}}
+        users: {type: array, items: {$ref: '#/components/schemas/UserDiskUsage'}}
+        teams: {type: array, items: {$ref: '#/components/schemas/TeamDiskUsage'}}
+        bases: {type: array, items: {$ref: '#/components/schemas/BaseDiskUsage'}}
+        warnings: {type: array, items: {$ref: '#/components/schemas/QuotaWarning'}}
+        cleanup_candidates: {type: array, items: {$ref: '#/components/schemas/CleanupCandidate'}}
+      required: [collected_at, warn_percent, hard_limit, by, branches, users, teams, bases, warnings, cleanup_candidates]
     Capabilities:
       type: object
       properties:

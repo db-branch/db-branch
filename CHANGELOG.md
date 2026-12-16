@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Per-branch, per-user, and per-team disk quotas & usage reporting**:
+  - **Periodic ZFS usage collection**: each node periodically collects per-branch consumption (`usedbydataset` + `usedbysnapshots` + `history/<branch>`) and separate base dataset usage (never charged against user/team quotas) on `usage.collect_interval` (default `60s`), sharing snapshots across cluster nodes via heartbeat without invoking `zfs` synchronously during API reads.
+  - **Configurable quotas & opt-in hard limit**: added `core` settings `quota.branch_gb`, `quota.user_gb`, `quota.team_gb`, `quota.user_limits`, `quota.team_limits`, `quota.warn_percent` (default `80`), `quota.hard_limit` (default `false`; opt-in ZFS `refquota`), and `usage.collect_interval`. Warnings emit `X-Db-Branch-Quota-Warning` headers and `quota.warning` audit events; reaching 100% refuses branch creation, fork, and checkpoint creation with `409 quota_exceeded` and `quota.exceeded` audit events.
+  - **API, CLI & Web Console**: added `GET /v1/usage` (`usage.read`, owner/team-scoped for non-admins, added to `scope:branches` tokens, OpenAPI, and Lean Authz model), `db-branch usage [--by branch|user|team|base] [--sort] [--json]`, and the Web Console `/usage` report page, cleanup candidates, and quota warning banner.
+
 ## [0.7.0] - 2026-12-15
 
 Zero Trust HTTPS tunnels (Raft Protocol 40), standalone client CLI with OAuth 2.1 login, and point-in-time / GTID branch forking.

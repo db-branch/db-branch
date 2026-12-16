@@ -30,6 +30,10 @@ type Node struct {
 	// Usage is the space each branch on the node uses, by branch name, so
 	// every node can show it.
 	Usage map[string]Usage `json:"usage,omitempty"`
+	// BaseUsage is the space each base and replica on the node uses, by base name.
+	BaseUsage map[string]Usage `json:"base_usage,omitempty"`
+	// BranchAccess records the latest observed access time of branches on this node.
+	BranchAccess map[string]time.Time `json:"branch_access,omitempty"`
 	// Checkpoints is whether the node's storage supports branch checkpoints
 	// (its own ZFS). Nodes from before checkpoints do not report it.
 	Checkpoints bool `json:"checkpoints,omitempty"`
@@ -89,6 +93,19 @@ func (s NodeSystem) OrUnknown() NodeSystem {
 type Usage struct {
 	Used       uint64 `json:"used"`
 	Referenced uint64 `json:"referenced"`
+	// Written is the space unique to the live dataset relative to its clone origin.
+	Written uint64 `json:"written,omitempty"`
+	// Snapshots is the space held by this dataset's snapshots and history lines.
+	Snapshots uint64 `json:"snapshots,omitempty"`
+}
+
+// DiskBytes returns the actual disk space consumed (written + snapshots).
+// For legacy nodes that only reported Used, it falls back to Used.
+func (u Usage) DiskBytes() uint64 {
+	if u.Written == 0 && u.Snapshots == 0 {
+		return u.Used
+	}
+	return u.Written + u.Snapshots
 }
 
 // Down reports whether the node has not been heard from within timeout.

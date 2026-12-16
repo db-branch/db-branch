@@ -78,6 +78,7 @@
 | 409 | `checkpoints_unavailable` | モジュール／共有ストレージ上のためチェックポイント非対応 |
 | 409 | `not_routable` / `no_proxy` | ProxySQL ルーティング未導入、またはブランチがプロキシ経由で到達不能 |
 | 409 | `not_clustered` | クラスタ未構成のノードでクラスタ専用操作を実行 |
+| 409 | `quota_exceeded` | ブランチ・ユーザー・チーム別のディスククォータ上限超過 |
 | 409 | `auto_renew_off` / `not_renewable` / `in_progress` | ライセンス自動更新無効、更新非対応キー、または更新実行中 |
 | 411 | `length_required` | `POST /v1/uploads` で `Content-Length` ヘッダが欠落 |
 | 413 | `too_large` | アップロード・JSON・MCP 本文の上限超過 |
@@ -273,7 +274,7 @@ PUT  /v1/auth/password     {"current_password":"...","new_password":"..."} → 2
   - `full`: 管理者と同等（ソケット限定操作を除く）
   - `branches`: 明示的なホワイトリストにある操作のみを許可し、それ以外はすべて `403 forbidden` で拒否する
     - ブランチ・トンネル操作: `branch.read`, `branch.create`, `branch.extend`, `branch.delete`, `branch.reset`, `branch.pause`, `branch.resume`, `branch.fork`, `branch.recreate`, `branch.checkpoint.read`, `branch.checkpoint`, `branch.restore`, `branch.checkpoint.delete`, `branch.upgrade`, `branch.merge`, `branch.connect`, `branch.tunnel`, `branch.query`, `tunnel.read`, `tunnel.revoke`（互換のため旧名別名 `branch.update`, `branch.checkpoint_delete` も同様に許可）
-    - 参照系・MCP: `base.read`, `base.public`, `runtime.read`, `operation.read`, `event.read`, `capability.read`, `metrics.read`, `account.preference.read`, `account.token.read`, `mcp.use`
+    - 参照系・MCP: `base.read`, `base.public`, `runtime.read`, `operation.read`, `event.read`, `capability.read`, `metrics.read`, `usage.read`, `account.preference.read`, `account.token.read`, `mcp.use`
     - 拒否対象の例: 拡張モジュール API（`ext.<module>.read` / `ext.<module>.write`）、ライセンス（`license.*`）、クラスタ構成・ノード情報（`cluster.*`）、モジュール管理（`module.*`）、更新管理（`update.*`）、設定・トークン・ルートユーザー・バックアップ・ベース変更・リフレッシュ設定（`setting.*`, `token.*`, `route-user.*`, `backup.*`, `base.refresh*` 等）
 - **失効と期限切れ GC**:
   - 有償 `auth` モジュールで利用者（`user:<email>`）を削除すると、その利用者に紐付く個人用トークンは即座にすべて失効・削除される（サービス用トークンは影響を受けない）
@@ -608,6 +609,7 @@ GET  /v1/runtimes/available?engine=mysql&series=8.0
 | `DELETE` | `/v1/cluster/nodes/{name}` | 200 外した内訳（`?force=true` で、残る記録を忘れて外す） | `cluster.remove` |
 | `GET` | `/v1/nodes/{name}/metrics` | 200 ノードの最新メトリクスサンプル | `cluster.read` |
 | `GET` | `/v1/nodes/{name}/storage` | 200 ノードの ZFS データセット／スナップショット一覧 | `cluster.read` |
+| `GET` | `/v1/usage` | 200 キャッシュ済みディスク使用量・クォータ・放置候補レポート（`?by=all\|branch\|user\|team\|base`, `user`, `team`, `sort`, `order`, `stale_days`） | `usage.read` |
 
 ```json
 GET /v1/cluster

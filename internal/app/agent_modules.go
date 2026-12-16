@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,22 @@ func coreSettings(cfg config.Config) []ext.Setting {
 			Help: "Expiry for branches created without one, e.g. 72h. Empty: no expiry."},
 		{Key: "branch.refquota_gb", Label: "Largest branch size (GB)", Type: "int", Default: "0",
 			Help: "Most data one branch may reference (ZFS refquota), set on branches created from now on. A branch that reaches it gets write errors; the others and the pool are unaffected. 0: no limit."},
+		{Key: "quota.branch_gb", Label: "Branch disk quota (GiB)", Type: "int", Default: "0",
+			Help: "Maximum disk space (written + snapshots) per branch before new checkpoints or forks are refused (409 quota_exceeded). Does not stop writes on running databases unless quota.hard_limit is enabled. 0: no limit."},
+		{Key: "quota.user_gb", Label: "User disk quota (GiB)", Type: "int", Default: "0",
+			Help: "Default total disk space (written + snapshots) per user across all nodes before new branches, forks, or checkpoints are refused. 0: no limit."},
+		{Key: "quota.team_gb", Label: "Team disk quota (GiB)", Type: "int", Default: "0",
+			Help: "Default total disk space (written + snapshots) per team across all nodes before new branches, forks, or checkpoints are refused. 0: no limit."},
+		{Key: "quota.user_limits", Label: "Per-user disk quota overrides", Type: "text", Default: "",
+			Help: "Override quota.user_gb for specific users as user=GiB lines (or comma-separated), e.g. user:alice@example.com=100."},
+		{Key: "quota.team_limits", Label: "Per-team disk quota overrides", Type: "text", Default: "",
+			Help: "Override quota.team_gb for specific teams as team=GiB lines (or comma-separated), e.g. payments=200."},
+		{Key: "quota.warn_percent", Label: "Quota warning threshold (%)", Type: "int", Default: "80",
+			Help: "Percentage of a disk quota at which warnings appear in the console, API headers, and audit log (1-100)."},
+		{Key: "quota.hard_limit", Label: "Enforce branch quota with ZFS refquota", Type: "bool", Default: "false",
+			Help: "Opt-in: also enforce quota.branch_gb with ZFS refquota on newly created branches. Warning: reaching refquota fails database writes and may crash or corrupt a running MySQL/PostgreSQL instance."},
+		{Key: "usage.collect_interval", Label: "Disk usage collection interval", Type: "duration", Default: "60s",
+			Help: "How often each node refreshes cached ZFS written and snapshot usage (e.g. 60s)."},
 		{Key: "branch.max_per_user", Label: "Branches per user", Type: "int", Default: "0",
 			Help: "The most branches one signed-in user may have at once. 0: no limit."},
 		{Key: "branch.max_ttl", Label: "Longest branch TTL", Type: "duration", Default: "",
@@ -136,6 +153,44 @@ func positiveDuration(v string) error {
 	return nil
 }
 
+const maxQuotaGiB = math.MaxInt64 >> 30
+
+func validateQuotaGiB(v string) error {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 || n > maxQuotaGiB {
+		return fmt.Errorf("must be a non-negative integer up to %d GiB", maxQuotaGiB)
+	}
+	return nil
+}
+
+func validateQuotaOverrides(v string) error {
+	_, err := domain.ParseQuotaOverrides(v)
+	return err
+}
+
+func validateWarnPercent(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 1 || n > 100 {
+		return fmt.Errorf("must be an integer between 1 and 100")
+	}
+	return nil
+}
+
+func validateBoolSetting(v string) error {
+	s := strings.TrimSpace(v)
+	if s == "" || s == "true" || s == "false" {
+		return nil
+	}
+	return fmt.Errorf("must be true or false")
+}
+
 // wireModulesAndSettings sets up cluster-wide modules and settings and keeps
 // this node in line with them. It returns a function to call when the
 // recorded modules change.
@@ -193,8 +248,16 @@ func newCoreSettingsService(cfg config.Config, moduleSettings map[string][]ext.S
 			"config.mariadb":              checkEngineConfig(domain.MariaDB),
 			"config.postgres":             checkEngineConfig(domain.Postgres),
 			"branch.max_checkpoints":      settings.NonNegativeInt,
-			"branch.refquota_gb":        settings.NonNegativeInt,
-			"base.refresh_max_gb":       settings.NonNegativeInt,
+			"branch.refquota_gb":          validateQuotaGiB,
+			"quota.branch_gb":             validateQuotaGiB,
+			"quota.user_gb":               validateQuotaGiB,
+			"quota.team_gb":               validateQuotaGiB,
+			"quota.user_limits":           validateQuotaOverrides,
+			"quota.team_limits":           validateQuotaOverrides,
+			"quota.warn_percent":          validateWarnPercent,
+			"quota.hard_limit":            validateBoolSetting,
+			"usage.collect_interval":      positiveDuration,
+			"base.refresh_max_gb":         settings.NonNegativeInt,
 			"branch.max_per_user":       settings.NonNegativeInt,
 			"backup.dir":                backupdir.ValidatePath,
 			"notify.slack_url":          checkNotifyURL,
@@ -393,7 +456,25 @@ func (a *settingsApplier) applyCoreAtomics(v map[string]string) {
 	storeNonNegativeInt(&a.anonMax, v["branch.anonymous_max"])
 	storeNonNegativeInt(&a.anonRate, v["branch.anonymous_rate"])
 	storeNonNegativeInt(maxCheckpoints, v["branch.max_checkpoints"])
-	storeNonNegativeInt(refQuotaGB, v["branch.refquota_gb"])
+	storeQuotaGiB(refQuotaGB, v["branch.refquota_gb"])
+	storeQuotaGiB(quotaBranchGB, v["quota.branch_gb"])
+	storeQuotaGiB(quotaUserGB, v["quota.user_gb"])
+	storeQuotaGiB(quotaTeamGB, v["quota.team_gb"])
+	if m, err := domain.ParseQuotaOverrides(v["quota.user_limits"]); err == nil {
+		quotaUserLimits.Store(m)
+	}
+	if m, err := domain.ParseQuotaOverrides(v["quota.team_limits"]); err == nil {
+		quotaTeamLimits.Store(m)
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(v["quota.warn_percent"])); err == nil && n >= 1 && n <= 100 {
+		quotaWarnPercent.Store(int64(n))
+	} else if strings.TrimSpace(v["quota.warn_percent"]) == "" {
+		quotaWarnPercent.Store(domain.DefaultQuotaWarnPercent)
+	}
+	quotaHardLimit.Store(v["quota.hard_limit"] == "true")
+	if d, err := time.ParseDuration(strings.TrimSpace(v["usage.collect_interval"])); err == nil && d > 0 {
+		usageCollectEvery.Store(int64(d))
+	}
 	storeNonNegativeInt(maxPerUser, v["branch.max_per_user"])
 	storeNonNegativeInt(refreshMaxGB, v["base.refresh_max_gb"])
 	d, _ = time.ParseDuration(v["branch.max_ttl"])
@@ -419,6 +500,17 @@ func storePositiveDuration(dst *atomic.Int64, raw string) {
 func storeNonNegativeInt(dst *atomic.Int64, raw string) {
 	if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 		dst.Store(int64(n))
+	}
+}
+
+func storeQuotaGiB(dst *atomic.Int64, raw string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		dst.Store(0)
+		return
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n >= 0 && n <= maxQuotaGiB {
+		dst.Store(n)
 	}
 }
 

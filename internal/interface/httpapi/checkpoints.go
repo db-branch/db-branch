@@ -106,7 +106,17 @@ func (s *Server) createCheckpoint(w http.ResponseWriter, r *http.Request, svc Br
 	// Forwarding re-reads the body: hand it back.
 	body, _ := json.Marshal(in)
 	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	if _, ok := s.checkpointBranch(w, r, svc, n); !ok {
+	b, ok := s.checkpointBranch(w, r, svc, n)
+	if !ok {
+		return
+	}
+	s.touchBranchAccess(n.String())
+	team := b.OwnerTeam
+	if team == "" {
+		team = s.resolvePrincipalTeam(r.Context(), principalOf(r), b.Owner)
+	}
+	warnings, quotaOK := s.checkAndWarnQuota(r.Context(), w, r, svc, b.Owner, team, n.String())
+	if !quotaOK {
 		return
 	}
 	c, err := svc.CreateCheckpoint(r.Context(), n, in.Name)
@@ -115,7 +125,7 @@ func (s *Server) createCheckpoint(w http.ResponseWriter, r *http.Request, svc Br
 		return
 	}
 	v := checkpointView(c)
-	v.Warning = s.spaceWarning(r.Context(), svc, n)
+	v.Warning = combineCheckpointWarnings(s.spaceWarning(r.Context(), svc, n), warnings)
 	writeJSON(w, http.StatusCreated, v)
 }
 
@@ -156,6 +166,7 @@ func (s *Server) restoreCheckpoint(w http.ResponseWriter, r *http.Request, svc B
 		fail(w, fmt.Errorf("checkpoint %s of branch %s: %w", cp, n, domain.ErrNotFound))
 		return
 	}
+	s.touchBranchAccess(n.String())
 	s.branchAction(w, r, svc, n, "branch.restore", domain.Branch.CanRestore,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
 			_, err := svc.RestoreCheckpoint(ctx, n, cp, report)

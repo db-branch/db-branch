@@ -365,6 +365,7 @@ var branchesAllowed = map[string]bool{
 	"event.read":               true,
 	"capability.read":          true,
 	"metrics.read":             true,
+	"usage.read":               true,
 	"account.preference.read":  true,
 	"account.token.read":       true,
 	"mcp.use":                  true,

@@ -16,6 +16,10 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrQuotaExceeded is returned when a configured limit (branches per user) is reached.
 	ErrQuotaExceeded = errors.New("quota exceeded")
+	// ErrDiskQuotaExceeded is returned when a disk quota (branch, user, or team) is reached.
+	ErrDiskQuotaExceeded = errors.New("disk quota exceeded")
+	// ErrInvalidQuota is returned when a disk quota configuration is malformed.
+	ErrInvalidQuota = errors.New("invalid quota")
 	// ErrInvalidTTL is returned for a non-positive TTL extension.
 	ErrInvalidTTL = errors.New("invalid ttl")
 	// ErrInUse is returned when deleting something others still depend on.
@@ -250,6 +254,8 @@ type Branch struct {
 	// OwnerName is the display name of the owner (empty for legacy branches
 	// recorded before Owner and OwnerName were separated).
 	OwnerName string `json:"owner_name,omitempty"`
+	// OwnerTeam is the team associated with the branch owner at creation (if any).
+	OwnerTeam string `json:"owner_team,omitempty"`
 	// Access says who may connect: AccessPrivate (a random password for the
 	// owner) or AccessOpen (the cluster's shared password, for anyone).
 	Access    string     `json:"access,omitempty"`

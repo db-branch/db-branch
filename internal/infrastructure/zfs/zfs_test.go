@@ -248,6 +248,37 @@ func TestUsage_不正な入力や出力はエラー(t *testing.T) {
 	}
 }
 
+func TestDetailedUsage_written相当のusedbydatasetとusedbysnapshotsを取得する(t *testing.T) {
+	f := &fakeRunner{out: []byte("tank/db-branch/branches\t300\t100\t100\t0\ntank/db-branch/branches/a\t2732032\t2498560\t1925120\t806912\ntank/db-branch/branches/b\t1000\t5000\t1000\t0\n")}
+	got, err := zfs.New(f).DetailedUsage(ctx, "tank/db-branch/branches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantA := domain.Usage{Used: 2732032, Referenced: 2498560, Written: 1925120, Snapshots: 806912}
+	if got["a"] != wantA || got["a"].DiskBytes() != 2732032 {
+		t.Errorf("a = %+v, want %+v", got["a"], wantA)
+	}
+	wantB := domain.Usage{Used: 1000, Referenced: 5000, Written: 1000, Snapshots: 0}
+	if got["b"] != wantB {
+		t.Errorf("b = %+v, want %+v", got["b"], wantB)
+	}
+	assertCalls(t, f, call{"zfs", "list", "-Hp", "-d", "1", "-o", "name,used,referenced,usedbydataset,usedbysnapshots", "tank/db-branch/branches"})
+}
+
+func TestDetailedUsage_不正な入力や出力はエラー(t *testing.T) {
+	if _, err := zfs.New(&fakeRunner{}).DetailedUsage(ctx, "-bad"); err == nil {
+		t.Error("bad dataset: want error")
+	}
+	if _, err := zfs.New(&fakeRunner{err: errors.New("boom")}).DetailedUsage(ctx, "tank/x"); err == nil {
+		t.Error("zfs failure: want error")
+	}
+	for _, out := range []string{"tank/x/a\t1\t2\n", "tank/x/a\t1\t2\tbad\t4\n", "tank/x/a\t1\t2\t3\tbad\n"} {
+		if _, err := zfs.New(&fakeRunner{out: []byte(out)}).DetailedUsage(ctx, "tank/x"); err == nil {
+			t.Errorf("out=%q: want error", out)
+		}
+	}
+}
+
 func TestSend_初回は全体を差分は間のスナップショットをまとめて送る(t *testing.T) {
 	f := &fakeRunner{out: []byte("STREAM")}
 	var buf bytes.Buffer

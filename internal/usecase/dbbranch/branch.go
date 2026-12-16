@@ -23,8 +23,8 @@ type CreateBranchRequest struct {
 	// Node to create the branch on; empty lets PlaceBranch choose.
 	Node string
 	// Owner is the principal ID who manages the branch; OwnerName is their
-	// display name; Access is domain.AccessPrivate ("") or AccessOpen.
-	Owner, OwnerName, Access string
+	// display name; OwnerTeam is their team (if any); Access is domain.AccessPrivate ("") or AccessOpen.
+	Owner, OwnerName, OwnerTeam, Access string
 	// Record asks for the branch's changes to be recorded by the history module.
 	Record bool
 	// Runtime, when set, upgrades the new branch to it right after creation
@@ -37,6 +37,9 @@ type CreateBranchRequest struct {
 // PlaceBranch checks the request against the base and chooses the node that
 // should create the branch: one holding the snapshot, up, with memory left.
 func (s *Service) PlaceBranch(ctx context.Context, req CreateBranchRequest) (string, error) {
+	if _, err := s.CheckDiskQuota(ctx, req.Owner, s.effectiveTeam(ctx, req.Owner, req.OwnerTeam), ""); err != nil {
+		return "", err
+	}
 	base, snap, err := s.branchSource(ctx, req)
 	if err != nil {
 		return "", err
@@ -154,6 +157,10 @@ func (s *Service) reserveBranch(ctx context.Context, req CreateBranchRequest) (d
 	if err := s.checkBranchCount(ctx, req.Owner, lim); err != nil {
 		return domain.Branch{}, err
 	}
+	team := s.effectiveTeam(ctx, req.Owner, req.OwnerTeam)
+	if _, err := s.CheckDiskQuota(ctx, req.Owner, team, ""); err != nil {
+		return domain.Branch{}, err
+	}
 	if err := s.checkPoolRoom(ctx); err != nil {
 		return domain.Branch{}, err
 	}
@@ -181,7 +188,7 @@ func (s *Service) reserveBranch(ctx context.Context, req CreateBranchRequest) (d
 	br := domain.Branch{
 		Name: req.Name, Base: base.Name, Snapshot: snap.Name, Runtime: base.Runtime,
 		Status: domain.BranchProvisioning, Port: port, Node: s.Node, User: req.Name.String(), Password: s.Password(),
-		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName, Access: domain.AccessPrivate, Record: req.Record,
+		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName, OwnerTeam: team, Access: domain.AccessPrivate, Record: req.Record,
 	}
 	if !br.Record && s.RecordNew != nil {
 		// The one moment it can be decided: never again after this.

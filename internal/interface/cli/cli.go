@@ -129,7 +129,7 @@ func (a *App) rootCommand() *cobra.Command {
 		root.PersistentFlags().StringVar(&a.clientConfigFlag, "config", "", "path to client.toml")
 		root.AddCommand(
 			a.versionCommand(), a.loginCommand(), a.logoutCommand(), a.profileCommand(),
-			a.branchCommand(), a.baseCommand(), a.connectCommand(), a.tunnelCommand(),
+			a.branchCommand(), a.baseCommand(), a.connectCommand(), a.tunnelCommand(), a.usageCommand(),
 		)
 		return root
 	}
@@ -138,7 +138,7 @@ func (a *App) rootCommand() *cobra.Command {
 	root.AddCommand(
 		a.versionCommand(), a.loginCommand(), a.logoutCommand(), a.profileCommand(),
 		a.agentCommand(), a.initCommand(), a.adminCommand(), a.userCommand(),
-		a.branchCommand(), a.baseCommand(), a.configCommand(), a.connectCommand(), a.tunnelCommand(), a.runtimeCommand(), a.clusterCommand(), a.routeCommand(), a.moduleCommand(), a.settingsCommand(), a.tokenCommand(), a.backupCommand(), a.updateCommand(),
+		a.branchCommand(), a.baseCommand(), a.configCommand(), a.connectCommand(), a.tunnelCommand(), a.usageCommand(), a.runtimeCommand(), a.clusterCommand(), a.routeCommand(), a.moduleCommand(), a.settingsCommand(), a.tokenCommand(), a.backupCommand(), a.updateCommand(),
 	)
 	return root
 }

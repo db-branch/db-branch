@@ -188,27 +188,65 @@ func (d *Driver) Info(ctx context.Context, dataset string) (domain.DatasetInfo, 
 // Usage returns the space used by each direct child of parent, by its last
 // path component.
 func (d *Driver) Usage(ctx context.Context, parent string) (map[string]domain.Usage, error) {
+	return d.listChildUsage(ctx, parent, "name,used,referenced", false)
+}
+
+// DetailedUsage returns space usage including written (usedbydataset) and
+// snapshot (usedbysnapshots) breakdown for each direct child of parent.
+func (d *Driver) DetailedUsage(ctx context.Context, parent string) (map[string]domain.Usage, error) {
+	return d.listChildUsage(ctx, parent, "name,used,referenced,usedbydataset,usedbysnapshots", true)
+}
+
+func (d *Driver) listChildUsage(ctx context.Context, parent, cols string, detailed bool) (map[string]domain.Usage, error) {
 	if err := checkDataset(parent); err != nil {
 		return nil, err
 	}
-	out, err := d.zfs(ctx, "list", "-Hp", "-d", "1", "-o", "name,used,referenced", parent)
+	out, err := d.zfs(ctx, "list", "-Hp", "-d", "1", "-o", cols, parent)
 	if err != nil {
 		return nil, err
 	}
+	wantCols := 3
+	if detailed {
+		wantCols = 5
+	}
 	usage := map[string]domain.Usage{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 3 || f[0] == parent || !strings.HasPrefix(f[0], parent+"/") {
+		if line == "" {
 			continue
 		}
-		used, err1 := strconv.ParseUint(f[1], 10, 64)
-		ref, err2 := strconv.ParseUint(f[2], 10, 64)
-		if err1 != nil || err2 != nil {
+		f := strings.Split(line, "\t")
+		if f[0] == parent || !strings.HasPrefix(f[0], parent+"/") {
+			continue
+		}
+		if len(f) != wantCols {
 			return nil, fmt.Errorf("zfs list %s: unexpected line %q", parent, line)
 		}
-		usage[strings.TrimPrefix(f[0], parent+"/")] = domain.Usage{Used: used, Referenced: ref}
+		u, err := parseUsageColumns(f[1:], detailed)
+		if err != nil {
+			return nil, fmt.Errorf("zfs list %s: unexpected line %q", parent, line)
+		}
+		usage[strings.TrimPrefix(f[0], parent+"/")] = u
 	}
 	return usage, nil
+}
+
+func parseUsageColumns(vals []string, detailed bool) (domain.Usage, error) {
+	used, e1 := strconv.ParseUint(vals[0], 10, 64)
+	ref, e2 := strconv.ParseUint(vals[1], 10, 64)
+	if e1 != nil || e2 != nil {
+		return domain.Usage{}, errors.New("invalid used/referenced")
+	}
+	u := domain.Usage{Used: used, Referenced: ref}
+	if !detailed {
+		return u, nil
+	}
+	written, e3 := strconv.ParseUint(vals[2], 10, 64)
+	snaps, e4 := strconv.ParseUint(vals[3], 10, 64)
+	if e3 != nil || e4 != nil {
+		return domain.Usage{}, errors.New("invalid written/usedbysnapshots")
+	}
+	u.Written, u.Snapshots = written, snaps
+	return u, nil
 }
 
 // Send writes a replication stream of dataset@to: with from, an incremental
