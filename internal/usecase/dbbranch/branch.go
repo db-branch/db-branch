@@ -27,6 +27,8 @@ type CreateBranchRequest struct {
 	Owner, OwnerName, OwnerTeam, Access string
 	// Record asks for the branch's changes to be recorded by the history module.
 	Record bool
+	// IdlePause overrides the base/cluster auto-pause timeout (nil: inherit, 0: off).
+	IdlePause *time.Duration
 	// Runtime, when set, upgrades the new branch to it right after creation
 	// (CreateBranchUpgraded); Force and PoolFree are as in UpgradeRequest.
 	Runtime  domain.RuntimeRef
@@ -127,6 +129,9 @@ func (s *Service) branchSource(ctx context.Context, req CreateBranchRequest) (do
 
 // CreateBranch clones a base snapshot, prepares the branch and takes its reset point.
 func (s *Service) CreateBranch(ctx context.Context, req CreateBranchRequest, report Reporter) (domain.Branch, error) {
+	if err := s.validateIdlePause(ctx, req.IdlePause); err != nil {
+		return domain.Branch{}, err
+	}
 	br, err := s.reserveBranch(ctx, req)
 	if err != nil {
 		return domain.Branch{}, err
@@ -189,6 +194,7 @@ func (s *Service) reserveBranch(ctx context.Context, req CreateBranchRequest) (d
 		Name: req.Name, Base: base.Name, Snapshot: snap.Name, Runtime: base.Runtime,
 		Status: domain.BranchProvisioning, Port: port, Node: s.Node, User: req.Name.String(), Password: s.Password(),
 		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName, OwnerTeam: team, Access: domain.AccessPrivate, Record: req.Record,
+		IdlePause: domain.CloneIdlePause(req.IdlePause),
 	}
 	if !br.Record && s.RecordNew != nil {
 		// The one moment it can be decided: never again after this.
@@ -460,7 +466,7 @@ func (s *Service) doReset(ctx context.Context, br domain.Branch, report Reporter
 	}
 	s.dropBranchTunnelUsers(ctx, srv, spec)
 	now := s.Clock()
-	br.Status, br.ResetAt, br.Error = domain.BranchReady, &now, ""
+	br.Status, br.ResetAt, br.PausedReason, br.Error = domain.BranchReady, &now, "", ""
 	br.StatsUpdating, br.StatsWarning = false, ""
 	if err := s.saveBranch(ctx, br); err != nil {
 		_ = srv.Stop(context.WithoutCancel(ctx), spec, domain.StopImmediate)
@@ -841,5 +847,9 @@ func (s *Service) saveBranch(ctx context.Context, br domain.Branch) error {
 		return err
 	}
 	br.ExpiresAt, br.Owner, br.OwnerName, br.Access, br.User = cur.ExpiresAt, cur.Owner, cur.OwnerName, cur.Access, cur.User
+	br.IdlePause = domain.CloneIdlePause(cur.IdlePause)
+	if br.LastConnectedAt == nil || (cur.LastConnectedAt != nil && cur.LastConnectedAt.After(*br.LastConnectedAt)) {
+		br.LastConnectedAt = cur.LastConnectedAt
+	}
 	return s.Store.PutBranch(ctx, br)
 }

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -69,8 +70,9 @@ var (
 	_ domain.CloneUserCleaner  = (*Server)(nil)
 	_ domain.TunnelUserCleaner = (*Server)(nil)
 	_ domain.ConfigValidator   = (*Server)(nil)
-	_ domain.ConfigInspector  = (*Server)(nil)
-	_ domain.LiveCheckpointer = (*Server)(nil)
+	_ domain.ConfigInspector   = (*Server)(nil)
+	_ domain.LiveCheckpointer  = (*Server)(nil)
+	_ domain.ConnectionCounter = (*Server)(nil)
 )
 
 // Superuser is the local admin initdb creates (trusted on the socket only).
@@ -697,6 +699,28 @@ func (p *Server) TerminateUser(ctx context.Context, s domain.Server, user string
 	return p.maintExec(ctx, s, fmt.Sprintf(
 		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = %s AND pid <> pg_backend_pid();",
 		quotePGLiteral(user)))
+}
+
+// ActiveClientConnections counts external client backend sessions in
+// pg_stat_activity, excluding db-branch management connections ('postgres'),
+// replication workers, and internal background processes.
+func (p *Server) ActiveClientConnections(ctx context.Context, s domain.Server) (int, error) {
+	q := "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend' AND COALESCE(usename, '') <> 'postgres'"
+	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
+		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q)
+	out, err := p.Run.Run(ctx, name, args...)
+	if err != nil {
+		return 0, err
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("parse active connection count %q: %w", raw, err)
+	}
+	return n, nil
 }
 
 // DropUsersByPrefix terminates and drops all roles whose name starts with prefix

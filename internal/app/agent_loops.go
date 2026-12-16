@@ -2,15 +2,18 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
+	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 	"github.com/db-branch/db-branch/internal/usecase/notify"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/routing"
+	"github.com/db-branch/db-branch/pkg/ext"
 )
 
 func expireLoop(ctx context.Context, log *slog.Logger, every time.Duration, f func()) {
@@ -186,6 +189,120 @@ func notifyLoop(ctx context.Context, interval time.Duration, leading func() bool
 		case <-ctx.Done():
 			return
 		case <-time.After(interval):
+		}
+	}
+}
+
+func newAutoPauseMonitor(svc *dbbranch.Service, srv *httpapi.Server, ops *operation.Manager, log *slog.Logger) *dbbranch.AutoPauseMonitor {
+	mon := &dbbranch.AutoPauseMonitor{
+		Service:          svc,
+		DefaultIdleAfter: func() time.Duration { return time.Duration(autoPauseIdleAfter.Load()) },
+		HasTunnel: func(branch string) bool {
+			return srv != nil && srv.Tunnels != nil && srv.Tunnels.HasBranchActivity(branch)
+		},
+		IsBusy: func(branch string) bool {
+			if ops == nil {
+				return false
+			}
+			_, busy := ops.Active("branch", branch)
+			return busy
+		},
+		PauseRunner: func(ctx context.Context, n domain.Name, run func(context.Context, dbbranch.Reporter) (domain.Branch, error)) (domain.Branch, error) {
+			if ops == nil {
+				return run(ctx, nil)
+			}
+			if _, busy := ops.Active("branch", n.String()); busy {
+				return domain.Branch{}, domain.ErrConflict
+			}
+			type pauseResult struct {
+				b   domain.Branch
+				err error
+			}
+			done := make(chan pauseResult, 1)
+			if _, err := ops.Start("branch.pause", operation.Target{Resource: "branch", Name: n.String()},
+				func(opCtx context.Context, report func(string)) error {
+					b, rerr := run(opCtx, report)
+					done <- pauseResult{b: b, err: rerr}
+					return rerr
+				}); err != nil {
+				return domain.Branch{}, err
+			}
+			select {
+			case res := <-done:
+				return res.b, res.err
+			case <-ctx.Done():
+				return domain.Branch{}, ctx.Err()
+			}
+		},
+		OnBranchChanged: func(n domain.Name) {
+			if srv != nil {
+				srv.PublishBranch(context.Background(), n)
+			}
+		},
+		OnAutoPause: func(br domain.Branch, idleAfter time.Duration) {
+			emitAutoPauseAudit(context.Background(), srv, log, br, idleAfter)
+		},
+		Logf: func(format string, args ...any) {
+			if log != nil {
+				log.Warn("auto-pause", "msg", strings.TrimSpace(fmt.Sprintf(format, args...)))
+			}
+		},
+	}
+	if srv != nil {
+		srv.OnBranchReady = func(n domain.Name) { mon.NotifyReady(n, svc.Clock()) }
+		srv.OnBranchActivity = func(n domain.Name) { mon.TouchActivity(n, svc.Clock()) }
+	}
+	return mon
+}
+
+func emitAutoPauseAudit(ctx context.Context, srv *httpapi.Server, log *slog.Logger, br domain.Branch, idleAfter time.Duration) {
+	meta := map[string]string{
+		"reason":     domain.PausedReasonIdle,
+		"idle_after": idleAfter.String(),
+	}
+	if br.LastConnectedAt != nil {
+		meta["last_connected_at"] = br.LastConnectedAt.UTC().Format(time.RFC3339)
+	}
+	if log != nil {
+		log.Info("audit", "action", "branch.auto_pause", "principal", "system", "resource", "branch/"+br.Name.String(),
+			"outcome", ext.OutcomeOK, "idle_after", idleAfter.String())
+	}
+	if srv != nil && srv.Ext.AuditSink != nil {
+		e := ext.Event{
+			Time:      time.Now().UTC(),
+			Node:      srv.Node,
+			Principal: ext.Principal{ID: "system", Name: "system"},
+			Action:    "branch.auto_pause",
+			Resource:  ext.Resource{Kind: "branch", Name: br.Name.String()},
+			Outcome:   ext.OutcomeOK,
+			Meta:      meta,
+		}
+		if err := srv.Ext.AuditSink.Record(ctx, e); err != nil && log != nil {
+			log.Error("audit sink failed", "action", "branch.auto_pause", "err", err)
+		}
+	}
+}
+
+func autoPauseLoop(ctx context.Context, mon *dbbranch.AutoPauseMonitor, intervalFn func() time.Duration) {
+	if mon == nil {
+		return
+	}
+	for {
+		d := time.Minute
+		if intervalFn != nil {
+			if v := intervalFn(); v > 0 {
+				d = v
+			}
+		}
+		timer := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-autoPauseKick:
+			timer.Stop()
+		case <-timer.C:
+			mon.CheckOnce(ctx)
 		}
 	}
 }

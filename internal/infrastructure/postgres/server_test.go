@@ -1043,3 +1043,40 @@ func TestPGJIT資格情報の作成終了削除と掃除(t *testing.T) {
 		t.Fatal("Initialize with malformed tunnel HBA must fail")
 	}
 }
+
+func TestActiveClientConnections_pg_stat_activityから管理接続とバックグラウンドを除いた件数を返す(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.sys.outputs = map[string]string{"pg_stat_activity": "2\n"}
+	n, err := f.srv.ActiveClientConnections(ctx, f.spec)
+	if err != nil {
+		t.Fatalf("ActiveClientConnections: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("ActiveClientConnections = %d, want 2", n)
+	}
+	calls := strings.Join(f.sys.calls, " ")
+	for _, want := range []string{"pg_stat_activity", "pg_backend_pid()", "backend_type = 'client backend'", "'postgres'"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("pg_stat_activity query missing %s:\n%s", want, calls)
+		}
+	}
+
+	fEmpty := newFixture(t)
+	fEmpty.sys.outputs = map[string]string{"pg_stat_activity": "\n"}
+	if n, err := fEmpty.srv.ActiveClientConnections(ctx, fEmpty.spec); err != nil || n != 0 {
+		t.Errorf("empty output = (%d, %v), want (0, nil)", n, err)
+	}
+
+	fBad := newFixture(t)
+	fBad.sys.outputs = map[string]string{"pg_stat_activity": "oops\n"}
+	if _, err := fBad.srv.ActiveClientConnections(ctx, fBad.spec); err == nil {
+		t.Error("expected parse error")
+	}
+
+	fErr := newFixture(t)
+	fErr.sys.failOn = "psql"
+	if _, err := fErr.srv.ActiveClientConnections(ctx, fErr.spec); err == nil {
+		t.Error("expected query error")
+	}
+}

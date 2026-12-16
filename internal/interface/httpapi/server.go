@@ -33,6 +33,7 @@ type Branches interface {
 	ResetBranch(ctx context.Context, name domain.Name, report dbbranch.Reporter) (domain.Branch, error)
 	PauseBranch(ctx context.Context, name domain.Name, report dbbranch.Reporter) (domain.Branch, error)
 	ResumeBranch(ctx context.Context, name domain.Name, report dbbranch.Reporter) (domain.Branch, error)
+	SetBranchIdlePause(ctx context.Context, name domain.Name, idlePause *time.Duration) (domain.Branch, error)
 	ValidateFork(ctx context.Context, req dbbranch.ForkBranchRequest) error
 	ForkBranch(ctx context.Context, req dbbranch.ForkBranchRequest, report dbbranch.Reporter) (domain.Branch, error)
 	PlaceRecreate(ctx context.Context, name domain.Name) (string, error)
@@ -80,6 +81,7 @@ type Branches interface {
 	SetAnonymous(ctx context.Context, name domain.Name, l domain.AnonymousLimits) (domain.Base, error)
 	ValidateEngineConfig(ctx context.Context, engine domain.Engine, raw string) ([]string, error)
 	SetBaseConfig(ctx context.Context, name domain.Name, raw string) (dbbranch.BaseConfigResult, error)
+	SetBaseIdlePause(ctx context.Context, name domain.Name, idlePause *time.Duration) (domain.Base, error)
 	InspectBaseConfig(ctx context.Context, name domain.Name) (dbbranch.ConfigView, error)
 	InspectBranchConfig(ctx context.Context, name domain.Name) (dbbranch.ConfigView, error)
 }
@@ -288,6 +290,11 @@ type Server struct {
 	Bind string
 	// OnRevokeTunnels broadcasts immediate tunnel revocations across the cluster. Optional.
 	OnRevokeTunnels func(ctx context.Context, target, reason string)
+	// OnBranchReady and OnBranchActivity notify the auto-pause monitor of local branch activity. Optional.
+	OnBranchReady    func(domain.Name)
+	OnBranchActivity func(domain.Name)
+	// WakePoll sets the polling interval while waiting for wake=true resumes (default 100ms).
+	WakePoll        time.Duration
 	inner           internalMux
 	requests        requestCounter
 	oauthRegLimiter IPLimiter
@@ -802,6 +809,10 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "seat_limit", err.Error())
 	case errors.Is(err, domain.ErrNoCapacity):
 		writeError(w, http.StatusServiceUnavailable, "no_capacity", err.Error())
+	case errors.Is(err, ErrWakeTimeout):
+		writeError(w, http.StatusGatewayTimeout, "wake_timeout", err.Error())
+	case errors.Is(err, errAuditUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", errAuditUnavailable.Error())
 	case errors.Is(err, domain.ErrNoSpace):
 		writeError(w, http.StatusInsufficientStorage, "no_space", err.Error())
 	case errors.Is(err, domain.ErrQuotaExceeded):
@@ -835,7 +846,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
-		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
+		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, domain.ErrInvalidIdlePause), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())

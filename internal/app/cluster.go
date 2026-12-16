@@ -319,24 +319,31 @@ func (c *clusterRuntime) importSingleNodeState(ctx context.Context, log *slog.Lo
 
 func (c *clusterRuntime) importSingleBases(ctx context.Context, bases []domain.Base, existing map[string]domain.Base, record func(string, error)) {
 	for _, b := range bases {
-		if b.Node == "" {
-			b.Node = c.self.Node
-		}
-		cur, exists := existing[b.Name.String()]
-		if !exists {
-			record("base "+b.Name.String(), c.store.PutBase(ctx, b))
-		}
-		if !b.Anonymous.Inherits() && (!exists || cur.Anonymous.Inherits()) {
-			record("base anonymous "+b.Name.String(), c.store.SetBaseAnonymous(ctx, b.Name, b.Anonymous))
-		}
-		if b.ConfigOverride != "" && (!exists || cur.ConfigOverride == "") {
-			record("base config "+b.Name.String(), c.store.SetBaseConfig(ctx, b.Name, b.ConfigOverride))
-		}
-		if b.ReplicaNodes != nil && (!exists || cur.ReplicaNodes == nil) {
-			record("base replica_nodes "+b.Name.String(), c.store.SetBaseReplicaNodes(ctx, b.Name, b.ReplicaNodes))
-		}
-		c.importSingleBaseReplicas(ctx, b, cur, exists, record)
+		c.importSingleBase(ctx, b, existing, record)
 	}
+}
+
+func (c *clusterRuntime) importSingleBase(ctx context.Context, b domain.Base, existing map[string]domain.Base, record func(string, error)) {
+	if b.Node == "" {
+		b.Node = c.self.Node
+	}
+	cur, exists := existing[b.Name.String()]
+	if !exists {
+		record("base "+b.Name.String(), c.store.PutBase(ctx, b))
+	}
+	if !b.Anonymous.Inherits() && (!exists || cur.Anonymous.Inherits()) {
+		record("base anonymous "+b.Name.String(), c.store.SetBaseAnonymous(ctx, b.Name, b.Anonymous))
+	}
+	if b.ConfigOverride != "" && (!exists || cur.ConfigOverride == "") {
+		record("base config "+b.Name.String(), c.store.SetBaseConfig(ctx, b.Name, b.ConfigOverride))
+	}
+	if b.IdlePause != nil && (!exists || cur.IdlePause == nil) {
+		record("base idle_pause "+b.Name.String(), c.store.SetBaseIdlePause(ctx, b.Name, b.IdlePause))
+	}
+	if b.ReplicaNodes != nil && (!exists || cur.ReplicaNodes == nil) {
+		record("base replica_nodes "+b.Name.String(), c.store.SetBaseReplicaNodes(ctx, b.Name, b.ReplicaNodes))
+	}
+	c.importSingleBaseReplicas(ctx, b, cur, exists, record)
 }
 
 func (c *clusterRuntime) importSingleBaseReplicas(ctx context.Context, b, cur domain.Base, exists bool, record func(string, error)) {

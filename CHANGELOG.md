@@ -4,7 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Upgrade notes (read before upgrading)
+
+- **Raft Protocol `40` → `41`** (`set_base_idle_pause` / per-base & per-branch `idle_pause` and `paused_reason` / `last_connected_at`): upgrade nodes one at a time, **followers first and the leader last**. While the cluster mixes nodes on `40` and `41`, nodes running older versions keep existing Protocol `<= 40` commands working while automatic idle-pause scanning and per-base `idle_pause` updates (`PATCH /v1/bases/{name}` with `idle_pause`) are withheld (`503 cluster_upgrading` on per-base `idle_pause` writes) until every node runs Protocol `41`. **Do not downgrade below Protocol `41`** once `set_base_idle_pause` entries or branches carrying `idle_pause` / `paused_reason` / `last_connected_at` are committed to the Raft log.
+
 ### Added
+
+- **Automatic idle branch auto-pause & wake-on-connect (all plans)** (see [docs/auto-pause.md](docs/auto-pause.md)):
+  - **Cluster, Base & Branch policy (`branch` → `base` → `auto_pause.idle_after`)**: disabled by default (`auto_pause.idle_after=""`, check interval `auto_pause.check_interval="1m"`), configurable per cluster, per Base (`PATCH /v1/bases/{name}`, `db-branch base auto-pause`), and per Branch at create/fork or later (`--idle-pause <duration|off|inherit>`, `PATCH /v1/branches/{name}`, `db-branch branch auto-pause`).
+  - **Idle detection & safety guards**: each node inspects local `ready` branches using active DB client connection counts (`information_schema.PROCESSLIST` on MySQL/MariaDB and `pg_stat_activity` on PostgreSQL, excluding db-branch management, replication, and background workers) and active/pending HTTPS tunnels; `--record` branches and branches with active operations are never auto-paused.
+  - **Wake-on-connect**: `db-branch tunnel` (displays `Starting branch ...` on stderr and waits up to `--wake-timeout 120s`), `db-branch connect --wake`, `db-branch branch dsn --wake`, API `wake=true` / `wake_timeout` (`GET /v1/branches/{name}`, `GET /v1/branches/{name}/dsn`, `POST /v1/branches/{name}/tunnels`, `POST /v1/branches/{name}/reset`, `POST /v1/branches/{name}/query`, returning `504 wake_timeout` on timeout), and MCP `get_branch` / `query` (`wake: true`). Direct TCP connections to raw branch DB ports do not wake paused branches; connect via `db-branch tunnel` or wake/resume first.
+  - **Observability & Web Console**: added `idle_pause`, `paused_reason` (`"idle"`), and `last_connected_at` on `Branch`, audit events `branch.auto_pause` / `branch.auto_resume`, and **Auto-paused** (`自動停止中`) badges plus `idle_pause` / `last_connected_at` views and editors in the Web Console.
 
 - **Per-branch, per-user, and per-team disk quotas & usage reporting**:
   - **Periodic ZFS usage collection**: each node periodically collects per-branch consumption (`usedbydataset` + `usedbysnapshots` + `history/<branch>`) and separate base dataset usage (never charged against user/team quotas) on `usage.collect_interval` (default `60s`), sharing snapshots across cluster nodes via heartbeat without invoking `zfs` synchronously during API reads.

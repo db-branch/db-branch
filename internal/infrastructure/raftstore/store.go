@@ -488,6 +488,10 @@ func (s *Store) SetBaseConfig(ctx context.Context, base domain.Name, config stri
 	return s.Apply(ctx, SetBaseConfig(base, config))
 }
 
+func (s *Store) SetBaseIdlePause(ctx context.Context, base domain.Name, idlePause *time.Duration) error {
+	return s.Apply(ctx, SetBaseIdlePause(base, idlePause))
+}
+
 func (s *Store) InsertBase(ctx context.Context, b domain.Base) error {
 	return s.Apply(ctx, InsertBase(b))
 }

@@ -295,17 +295,17 @@ PUT  /v1/auth/password     {"current_password":"...","new_password":"..."} → 2
 |---|---|---|---|
 | `GET` | `/v1/branches` | 200 一覧 | `branch.read` |
 | `POST` | `/v1/branches` | 202 オペレーション | `branch.create` |
-| `GET` | `/v1/branches/{name}` | 200 | `branch.read` |
-| `PATCH` | `/v1/branches/{name}` | 200（TTL の変更のみ） | `branch.extend` |
+| `GET` | `/v1/branches/{name}` | 200（`?wake=true&wake_timeout=120s` で一時停止中のブランチを起動待機、最大 `5m`・時間切れ `504 wake_timeout`） | `branch.read`（`wake=true` 時は `branch.resume` も検査） |
+| `PATCH` | `/v1/branches/{name}` | 200（`ttl`・`idle_pause` の変更） | `branch.extend` |
 | `DELETE` | `/v1/branches/{name}` | 202 オペレーション | `branch.delete` |
-| `POST` | `/v1/branches/{name}/reset` | 202 オペレーション | `branch.reset` |
+| `POST` | `/v1/branches/{name}/reset` | 202 オペレーション（`?wake=true&wake_timeout=120s` 対応、時間切れ `504 wake_timeout`） | `branch.reset`（`wake=true` 時は `branch.resume` も検査） |
 | `POST` | `/v1/branches/{name}/pause` | 202 オペレーション | `branch.pause` |
 | `POST` | `/v1/branches/{name}/resume` | 202 オペレーション | `branch.resume` |
 | `POST` | `/v1/branches/{name}/fork` | 202 オペレーション（`dry_run: true` は 200 プレビュー） | `branch.fork` |
 | `POST` | `/v1/branches/{name}/recreate` | 202 オペレーション | `branch.recreate` |
-| `GET` | `/v1/branches/{name}/dsn` | 200 接続文字列（パスワード入り） | `branch.connect` |
-| `POST` | `/v1/branches/{name}/query` | 200 クエリ結果 | `branch.query` |
-| `POST` | `/v1/branches/{name}/tunnels` | 201 トンネルセッション＋使い捨てチケット＋JIT DB 資格情報作成（要 `tunnel` モジュール・席数枠検査） | `branch.tunnel` |
+| `GET` | `/v1/branches/{name}/dsn` | 200 接続文字列（パスワード入り、`?wake=true&wake_timeout=120s` 対応、時間切れ `504 wake_timeout`） | `branch.connect`（`wake=true` 時は `branch.resume` も検査） |
+| `POST` | `/v1/branches/{name}/query` | 200 クエリ結果（`wake: true`, `wake_timeout` 対応、時間切れ `504 wake_timeout`） | `branch.query`（`wake: true` 時は `branch.resume` も検査） |
+| `POST` | `/v1/branches/{name}/tunnels` | 201 トンネルセッション＋使い捨てチケット＋JIT DB 資格情報作成（`?wake=true&wake_timeout=120s` 対応、時間切れ `504 wake_timeout`、要 `tunnel` モジュール・席数枠検査） | `branch.tunnel`（`wake=true` 時は `branch.resume` も検査） |
 | `GET` | `/v1/branches/{name}/tunnels/{id}/connect` | 101 WebSocket+yamux ストリーム接続（Cookie 不可・Origin 拒否・HTTP/1.1 必須） | `branch.tunnel` |
 | `GET` | `/v1/tunnels` | 200 アクティブトンネル一覧（非管理者は自分のみ、チケット・パスワードは非返却） | `tunnel.read` |
 | `DELETE` | `/v1/tunnels/{id}` | 200 トンネル即時失効＋DB 接続強制切断＋JIT ユーザー削除（所有者または管理者） | `tunnel.revoke` |
@@ -420,7 +420,9 @@ POST /v1/branches
 - `checkpoints`: ブランチを持つノードのストレージがチェックポイントに対応しているか（そのノード自身の ZFS なら `true`。モジュール／共有ストレージでは `false`。クラスタではブランチのノードが報告した値で、未報告の古いノードも `false`）。`false` のとき、チェックポイントの API は `409`（エラーコード `checkpoints_unavailable`）を返し、コンソールはチェックポイントの操作を出さない
 - `connection`: 直接つなぐ場合。ProxySQL 経由で到達可能な場合は `proxy` が付く（そうでなければ `null`）
 - `operation`: 進行中のオペレーションがあればその ID と kind。なければ `null`
+- `idle_pause` / `paused_reason` / `last_connected_at`: ブランチのアイドル自動停止設定（継承時は省略/`null`）・自動停止理由（`"idle"`）・最終接続観測時刻（詳細: [auto-pause.md](auto-pause.md)）
 - `GET /v1/branches/{name}/dsn` は `{"dsn": "mysql://feature-x:<password>@node2:40001/"}`（`?via=proxy` 指定時はプロキシ経由）を返す。パスワードは一覧・単体取得には含めない。この呼び出しは読み取りだが監査イベントを出す
+- 一時停止中のブランチを直接 DB ポート（例: `40001`）への TCP 接続だけで自動起動することはできません。`?wake=true` 付き API / CLI / `db-branch tunnel` または `resume` で先に起動してください
 
 ### 5.2 ベースとスナップショット
 
@@ -434,7 +436,7 @@ POST /v1/branches
 | `POST` | `/v1/bases/{name}/snapshots` | 202 オペレーション（作成と伝搬） | `base.snapshot` |
 | `PATCH` | `/v1/bases/{name}/snapshots/{snapshot}` | 200 ベース（`{"public": true}` で公開） | `base.publish` |
 | `DELETE` | `/v1/bases/{name}/snapshots/{snapshot}` | 204 | `base.snapshot.delete` |
-| `PATCH` | `/v1/bases/{name}` | 200 ベース（`{"description": "..."}`、1000 バイトまで） | `base.describe` |
+| `PATCH` | `/v1/bases/{name}` | 200 ベース（`{"description": "...", "idle_pause": "2h"}`。`description` は 1000 バイトまで、`idle_pause` は期間・`"off"`・`"inherit"`・`null`。混合クラスタ時は `503 cluster_upgrading`） | `base.describe` |
 | `PUT` | `/v1/bases/{name}/replicas` | 200 ベース（`{"replica_nodes": null}` で全ノード、`[]` で起点ノードだけ、`["n2","n3"]` でそれらと起点）。存在しないノードは 400 | `base.replicas` |
 | `PATCH` | `/v1/bases/{name}/anonymous` | 200 ベース（ログインなしの上限。`{"max_branches": 3, "max_ttl": "4h"}`。書いたキーだけ変わり、`null` は継承に戻す。負の数・0 以下の期間・型違いは 400） | `base.publish` |
 | `POST` | `/v1/bases/{name}/start` | 200 ベース（ベースの DB サーバーを起動） | `base.start` |

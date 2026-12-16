@@ -97,6 +97,11 @@ func (s *Server) recordTunnelLifecycle(r *http.Request, p ext.Principal, action,
 }
 
 func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	wake, timeout, err := parseWakeQuery(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	p := principalOf(r)
 	b, err := svc.GetBranch(r.Context(), n)
 	if err != nil {
@@ -114,6 +119,14 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 	if s.Seats != nil && p.ID != LocalPrincipal.ID {
 		if err := s.Seats.AdmitLogin(r.Context(), p.ID); err != nil {
 			s.auditTunnelDenied(r, p, n.String(), "", "seat_limit", http.StatusForbidden)
+			fail(w, err)
+			return
+		}
+	}
+	if wake && b.Status != domain.BranchReady {
+		b, err = s.wakeBranch(r.Context(), r, svc, n, "tunnel", timeout)
+		if err != nil {
+			s.auditTunnelDenied(r, p, n.String(), "", err.Error(), tunnelErrorStatus(err))
 			fail(w, err)
 			return
 		}
@@ -139,6 +152,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		return
 	}
 	s.touchBranchAccess(n.String())
+	s.notifyBranchActivity(n)
 	cfg := s.Tunnels.Config()
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"tunnel_id":  sess.ID,
@@ -208,6 +222,7 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, svc Branc
 		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
 		return
 	}
+	s.notifyBranchActivity(n)
 
 	var closeReason string
 	_ = tunnelws.ServeHTTP(sess.Context, w, r, tunnelws.ServerOptions{
@@ -219,6 +234,7 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, svc Branc
 		OnClose:     func(reason string) { closeReason = reason },
 	})
 	s.Tunnels.Release(sess.ID, closeReason)
+	s.notifyBranchActivity(n)
 }
 
 func (s *Server) listTunnels(w http.ResponseWriter, r *http.Request) {

@@ -1610,3 +1610,40 @@ func TestJIT資格情報の作成削除強制終了と掃除(t *testing.T) {
 		t.Fatal("expected DropUsersByPrefix DROP USER error")
 	}
 }
+
+func TestActiveClientConnections_管理接続やバックグラウンドとレプリケーションを除いた件数を返す(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t).with("8.4.13")
+	f.sys.outputs = map[string]string{"PROCESSLIST": "3\n"}
+	n, err := f.srv.ActiveClientConnections(ctx, f.spec)
+	if err != nil {
+		t.Fatalf("ActiveClientConnections: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("ActiveClientConnections = %d, want 3", n)
+	}
+	q := f.sys.stdin[len(f.sys.stdin)-1]
+	for _, want := range []string{"information_schema.PROCESSLIST", "CONNECTION_ID()", "'root'", "'system user'", "'event_scheduler'", "'Daemon'", "'Binlog Dump'"} {
+		if !strings.Contains(q, want) {
+			t.Errorf("PROCESSLIST query missing %s:\n%s", want, q)
+		}
+	}
+
+	fEmpty := newFixture(t).with("8.4.13")
+	fEmpty.sys.outputs = map[string]string{"PROCESSLIST": ""}
+	if n, err := fEmpty.srv.ActiveClientConnections(ctx, fEmpty.spec); err != nil || n != 0 {
+		t.Errorf("empty output = (%d, %v), want (0, nil)", n, err)
+	}
+
+	fBad := newFixture(t).with("8.4.13")
+	fBad.sys.outputs = map[string]string{"PROCESSLIST": "notanint\n"}
+	if _, err := fBad.srv.ActiveClientConnections(ctx, fBad.spec); err == nil {
+		t.Error("expected parse error for non-integer count")
+	}
+
+	fErr := newFixture(t).with("8.4.13")
+	fErr.sys.failOn = "PROCESSLIST"
+	if _, err := fErr.srv.ActiveClientConnections(ctx, fErr.spec); err == nil {
+		t.Error("expected query error")
+	}
+}

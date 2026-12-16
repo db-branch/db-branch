@@ -42,6 +42,15 @@ describe("BranchesTable", () => {
     expect(html).toContain("12 MiB");
     expect(html).toContain("—");
   });
+  it("shows Auto-paused badge when status is paused and paused_reason is idle", () => {
+    const html = renderToStaticMarkup(
+      <BranchesTable
+        branches={[branch({ status: "paused", paused_reason: "idle" }), branch({ name: "manual", status: "paused" })]}
+        onOpen={() => {}}
+      />,
+    );
+    expect(html).toContain("Auto-paused");
+  });
 });
 
 describe("parseTTL", () => {

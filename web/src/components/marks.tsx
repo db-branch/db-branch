@@ -23,6 +23,15 @@ export function Status({ status, reason, tone }: { status: string; reason?: stri
   );
 }
 
+export function AutoPausedBadge({ status, reason }: { status: string; reason?: string | null }) {
+  if (status !== "paused" || reason !== "idle") return null;
+  return (
+    <span className="badge chip-paused" title={t("Automatically paused due to inactivity.")}>
+      {t("Auto-paused")}
+    </span>
+  );
+}
+
 export function Engine({ runtime }: { runtime: string }) {
   const e = engineLabel(runtime);
   return (

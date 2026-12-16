@@ -39,6 +39,10 @@ func (s *Service) PauseBranch(ctx context.Context, name domain.Name, report Repo
 }
 
 func (s *Service) doPause(ctx context.Context, br domain.Branch, report Reporter) (domain.Branch, error) {
+	return s.doPauseWithReason(ctx, br, "", report)
+}
+
+func (s *Service) doPauseWithReason(ctx context.Context, br domain.Branch, reason string, report Reporter) (domain.Branch, error) {
 	srv, err := s.server(br.Runtime)
 	if err != nil {
 		return s.keepRunning(ctx, br, err)
@@ -51,7 +55,7 @@ func (s *Service) doPause(ctx context.Context, br domain.Branch, report Reporter
 	if err := srv.Stop(ctx, spec, domain.StopClean); err != nil {
 		return s.keepRunning(ctx, br, err)
 	}
-	br.Status, br.Error = domain.BranchPaused, ""
+	br.Status, br.PausedReason, br.Error = domain.BranchPaused, reason, ""
 	br.StatsUpdating = false
 	return br, s.saveBranch(ctx, br)
 }
@@ -61,7 +65,7 @@ func (s *Service) doPause(ctx context.Context, br domain.Branch, report Reporter
 func (s *Service) keepRunning(ctx context.Context, br domain.Branch, cause error) (domain.Branch, error) {
 	wctx := context.WithoutCancel(ctx)
 	err := s.ensureRunning(wctx, br)
-	br.Status = domain.BranchReady
+	br.Status, br.PausedReason = domain.BranchReady, ""
 	saveErr := s.saveBranch(wctx, br)
 	if err == nil && saveErr == nil && br.StatsUpdating {
 		s.startBackgroundStats(br)
@@ -115,7 +119,7 @@ func (s *Service) doResume(ctx context.Context, br domain.Branch, report Reporte
 		br.Status, br.Error = domain.BranchPaused, err.Error()
 		return br, errors.Join(err, s.saveBranch(context.WithoutCancel(ctx), br))
 	}
-	br.Status, br.Error = domain.BranchReady, ""
+	br.Status, br.PausedReason, br.Error = domain.BranchReady, "", ""
 	if err := s.saveBranch(ctx, br); err != nil {
 		_ = s.stopBranchImmediate(ctx, br)
 		return br, err

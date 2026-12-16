@@ -8,6 +8,7 @@ The documents in this directory are written in **Japanese**. English user docume
 | [design.md](design.md) | Overall design: goals, terminology, architecture, engines and runtimes, branch lifecycle, base snapshots, ZFS tuning, ProxySQL routing, clustering, packaging, the web console, extension modules |
 | [api.md](api.md) | REST API design: conventions, resources, operations and events, with examples (machine-readable definition: [../api/openapi.yaml](../api/openapi.yaml)) |
 | [checkpoints.md](checkpoints.md) | Branch checkpoints: saving a branch's state and restoring it without losing the others (dataset layout, restore steps, crash safety, limits) |
+| [auto-pause.md](auto-pause.md) | Idle branch auto-pause and on-demand wake (`tunnel`, API/CLI/MCP `wake`, direct port caveat, Protocol 41 upgrade notes) |
 | [upgrade.md](upgrade.md) | Per-branch database engine upgrades: pre-checks, automatic checkpoints and rollback, supported paths |
 | [branch-fork.md](branch-fork.md) | Branch forking: cloning an existing running or paused branch (or one of its checkpoints) into a new independent child branch |
 | [branch-merge.md](branch-merge.md) | Branch line merging: logical 3-way merge of row and schema changes from a past history line (or checkpoint) into the live line within a single branch |

@@ -73,6 +73,12 @@ type branchJSON struct {
 	StatsUpdating bool `json:"stats_updating,omitempty"`
 	// StatsWarning holds a warning if background statistics collection failed.
 	StatsWarning *string `json:"stats_warning,omitempty"`
+	// IdlePause is the per-branch auto-pause override ("off", duration, or omitted/null to inherit).
+	IdlePause *string `json:"idle_pause,omitempty"`
+	// PausedReason is "idle" when stopped automatically due to inactivity.
+	PausedReason *string `json:"paused_reason,omitempty"`
+	// LastConnectedAt is the most recent observed client/tunnel connection time.
+	LastConnectedAt *string `json:"last_connected_at,omitempty"`
 	// ConfigWarnings holds non-fatal warnings when module options shadow overrides.
 	ConfigWarnings []string `json:"config_warnings,omitempty"`
 }
@@ -102,6 +108,7 @@ func (s *Server) branchView(ctx context.Context, svc Branches, b domain.Branch) 
 		Connection: connectionJSON{Host: s.hostOf(b.Node), Port: b.Port, User: b.User},
 		Owner:      optString(b.Owner), OwnerName: optString(b.DisplayOwner()), ID: b.Name.String(), Access: domain.AccessPrivate, Record: b.Record,
 		StatsUpdating: b.StatsUpdating, StatsWarning: optString(b.StatsWarning),
+		IdlePause: formatIdlePausePtr(b.IdlePause), PausedReason: optString(b.PausedReason), LastConnectedAt: optTS(b.LastConnectedAt),
 	}
 	if b.ParentBranch != (domain.Name{}) {
 		v.ParentBranch = optString(b.ParentBranch.String())
@@ -160,10 +167,25 @@ func (s *Server) listBranches(w http.ResponseWriter, r *http.Request, svc Branch
 }
 
 func (s *Server) getBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	wake, timeout, err := parseWakeQuery(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	b, err := svc.GetBranch(r.Context(), n)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	if wake && b.Status != domain.BranchReady {
+		if s.forward(w, r, b.Node) {
+			return
+		}
+		b, err = s.wakeBranch(r.Context(), r, svc, n, "branch", timeout)
+		if err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	v := s.branchView(r.Context(), svc, b)
 	if domain.SupportsConfigOverride(b.Runtime.Engine) && !s.remote(b.Node) {
@@ -192,12 +214,28 @@ func (s *Server) getBranchConfig(w http.ResponseWriter, r *http.Request, svc Bra
 }
 
 func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
+	wake, timeout, err := parseWakeQuery(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	b, err := svc.GetBranch(r.Context(), n)
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	s.touchBranchAccess(n.String())
+	s.notifyBranchActivity(n)
+	if wake && b.Status != domain.BranchReady {
+		if s.forward(w, r, b.Node) {
+			return
+		}
+		b, err = s.wakeBranch(r.Context(), r, svc, n, "dsn", timeout)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	if r.URL.Query().Get("via") == "proxy" {
 		if !s.routable(b) {
 			writeError(w, http.StatusConflict, "not_routable", "this branch cannot be reached through the proxy here (no proxy, or the branch has no user of its own yet)")
@@ -225,6 +263,8 @@ type createBranchJSON struct {
 	// Record asks for the branch's changes to be recorded (needs the history
 	// module, a login, and a MySQL base).
 	Record bool `json:"record,omitempty"`
+	// IdlePause overrides the base/cluster auto-pause timeout ("off", duration, or empty/null).
+	IdlePause *string `json:"idle_pause,omitempty"`
 	// Runtime upgrades the new branch to it right away ("engine@version").
 	Runtime string `json:"runtime,omitempty"`
 }
@@ -302,7 +342,24 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 				return dbbranch.CreateBranchRequest{}, err
 			}
 		}
-		req := dbbranch.CreateBranchRequest{Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam), Access: in.Access, Record: in.Record}
+		idlePause, err := parseIdlePausePtr(in.IdlePause)
+		if err != nil {
+			return dbbranch.CreateBranchRequest{}, err
+		}
+		if idlePause != nil && s.Cluster != nil {
+			st, err := s.Cluster.Status(r.Context())
+			if err != nil {
+				return dbbranch.CreateBranchRequest{}, err
+			}
+			if st.Protocol > 0 && st.Protocol < domain.ProtocolAutoPause {
+				return dbbranch.CreateBranchRequest{}, fmt.Errorf("%w: auto-pause is available once every node runs the new version", domain.ErrClusterUpgrading)
+			}
+		}
+		req := dbbranch.CreateBranchRequest{
+			Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node,
+			Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam),
+			Access: in.Access, Record: in.Record, IdlePause: idlePause,
+		}
 		if in.Snapshot != nil {
 			req.Snapshot = *in.Snapshot
 		}
@@ -367,6 +424,9 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 			func(ctx context.Context, report func(string)) (any, error) {
 				defer unreserve()
 				b, res, err := svc.CreateBranchUpgraded(ctx, req, report)
+				if err == nil {
+					s.notifyBranchReady(b.Name)
+				}
 				s.publishBranch(ctx, svc, b.Name)
 				return res, err
 			})
@@ -376,6 +436,9 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 		func(ctx context.Context, report func(string)) error {
 			defer unreserve()
 			b, err := svc.CreateBranch(ctx, req, report)
+			if err == nil {
+				s.notifyBranchReady(b.Name)
+			}
 			s.publishBranch(ctx, svc, b.Name)
 			return err
 		})
@@ -440,24 +503,60 @@ func (s *Server) seedBranchAudiences(ctx context.Context) {
 
 func (s *Server) patchBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	var in struct {
-		TTL string `json:"ttl"`
+		TTL       string          `json:"ttl"`
+		IdlePause json.RawMessage `json:"idle_pause"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	ttl, err := time.ParseDuration(in.TTL)
-	if err != nil {
-		fail(w, fmt.Errorf("%w: %v", domain.ErrInvalidTTL, err))
+	if in.TTL == "" && len(in.IdlePause) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "nothing to change: send ttl and/or idle_pause")
 		return
 	}
-	if err := s.checkExtendPolicy(r.Context(), svc, principalOf(r), n, ttl); err != nil {
-		fail(w, err)
-		return
+	var ttl time.Duration
+	if in.TTL != "" {
+		var err error
+		ttl, err = time.ParseDuration(in.TTL)
+		if err != nil {
+			fail(w, fmt.Errorf("%w: %v", domain.ErrInvalidTTL, err))
+			return
+		}
+		if err := s.checkExtendPolicy(r.Context(), svc, principalOf(r), n, ttl); err != nil {
+			fail(w, err)
+			return
+		}
 	}
-	b, err := svc.ExtendBranch(r.Context(), n, ttl)
-	if err != nil {
-		fail(w, err)
-		return
+	var idlePause *time.Duration
+	if len(in.IdlePause) > 0 {
+		var err error
+		idlePause, err = parseIdlePauseJSON(in.IdlePause)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if !s.requireClusterProtocol(w, r, domain.ProtocolAutoPause, "Auto-pause") {
+			return
+		}
+	}
+	var b domain.Branch
+	if in.TTL != "" {
+		var err error
+		b, err = svc.ExtendBranch(r.Context(), n, ttl)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	if len(in.IdlePause) > 0 {
+		var err error
+		b, err = svc.SetBranchIdlePause(r.Context(), n, idlePause)
+		if err != nil {
+			if in.TTL != "" {
+				s.publishBranch(r.Context(), svc, n)
+			}
+			fail(w, err)
+			return
+		}
 	}
 	v := s.branchView(r.Context(), svc, b)
 	s.publishBranch(r.Context(), svc, n)
@@ -491,12 +590,36 @@ func (s *Server) branchAction(w http.ResponseWriter, r *http.Request, svc Branch
 
 func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
 	s.touchBranchAccess(n.String())
+	wake, timeout, err := parseWakeQuery(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if wake {
+		b, err := svc.GetBranch(r.Context(), n)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if b.Status != domain.BranchReady {
+			if s.forward(w, r, b.Node) {
+				return
+			}
+			if _, err := s.wakeBranch(r.Context(), r, svc, n, "reset", timeout); err != nil {
+				fail(w, err)
+				return
+			}
+		}
+	}
 	s.branchAction(w, r, svc, n, "branch.reset", domain.Branch.CanReset,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
 			if s.Tunnels != nil {
 				s.Tunnels.CloseBranch(n.String())
 			}
 			_, err := svc.ResetBranch(ctx, n, report)
+			if err == nil {
+				s.notifyBranchReady(n)
+			}
 			return err
 		})
 }
@@ -517,6 +640,9 @@ func (s *Server) resumeBranch(w http.ResponseWriter, r *http.Request, svc Branch
 	s.branchAction(w, r, svc, n, "branch.resume", domain.Branch.CanResume,
 		func(ctx context.Context, svc Branches, n domain.Name, report func(string)) error {
 			_, err := svc.ResumeBranch(ctx, n, report)
+			if err == nil {
+				s.notifyBranchReady(n)
+			}
 			return err
 		})
 }
@@ -566,8 +692,9 @@ type forkBranchJSON struct {
 	OwnerName  string `json:"owner_name,omitempty"`
 	OwnerTeam  string `json:"owner_team,omitempty"`
 	Access     string `json:"access,omitempty"`
-	Record     bool   `json:"record,omitempty"`
-	At         string `json:"at,omitempty"`
+	Record     bool    `json:"record,omitempty"`
+	IdlePause  *string `json:"idle_pause,omitempty"`
+	At         string  `json:"at,omitempty"`
 	GTID       string `json:"gtid,omitempty"`
 	Before     bool   `json:"before,omitempty"`
 	Line       *int   `json:"line,omitempty"`
@@ -676,6 +803,11 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		fail(w, fmt.Errorf("branch %s: %w; names are unique across the cluster, so pick another name or delete the existing branch first", childName, domain.ErrAlreadyExists))
 		return
 	}
+	idlePause, err := parseIdlePausePtr(in.IdlePause)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	if s.Cluster != nil {
 		st, err := s.Cluster.Status(r.Context())
 		if err != nil {
@@ -684,6 +816,10 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		}
 		if st.Protocol > 0 && st.Protocol < domain.ProtocolBranchFork {
 			fail(w, fmt.Errorf("%w: a branch can only be forked once every node runs the new version", domain.ErrClusterUpgrading))
+			return
+		}
+		if idlePause != nil && st.Protocol > 0 && st.Protocol < domain.ProtocolAutoPause {
+			fail(w, fmt.Errorf("%w: auto-pause is available once every node runs the new version", domain.ErrClusterUpgrading))
 			return
 		}
 	}
@@ -708,7 +844,7 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 	req := dbbranch.ForkBranchRequest{
 		Source: source, Name: childName, Checkpoint: in.Checkpoint, Clean: in.Clean,
 		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: ownerTeam,
-		Access: in.Access, Record: in.Record,
+		Access: in.Access, Record: in.Record, IdlePause: idlePause,
 	}
 	if isForkAt {
 		_, pl, ok := s.callHistoryForkPlan(w, r.Context(), p, source.String(), in)
@@ -737,6 +873,9 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 		func(ctx context.Context, report func(string)) error {
 			defer unreserve()
 			b, err := svc.ForkBranch(ctx, req, report)
+			if err == nil {
+				s.notifyBranchReady(b.Name)
+			}
 			if b.Name != (domain.Name{}) {
 				s.publishBranch(ctx, svc, b.Name)
 			} else if _, gerr := svc.GetBranch(ctx, req.Name); gerr == nil {

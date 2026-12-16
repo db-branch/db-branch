@@ -835,4 +835,14 @@ export const ja: Record<string, string> = {
     "オプトイン: 新規作成するブランチに ZFS refquota でも quota.branch_gb を強制します。警告: refquota に達すると書き込みエラーが発生し、稼働中の MySQL / PostgreSQL が停止または破損する恐れがあります。",
   "How often each node refreshes cached ZFS written and snapshot usage (e.g. 60s).":
     "各ノードが ZFS の written とスナップショット使用量キャッシュを更新する間隔（例: 60s）です。",
+
+  // Auto-pause UI & coreSettings
+  "Auto-paused": "自動停止中",
+  "Automatically paused due to inactivity.": "未使用のため自動停止されました。",
+  "Duration such as 30m, off, or empty to inherit.": "30m などの時間、無効化は off、空欄で継承。",
+  "Timed out waiting for the paused branch to start.": "一時停止中の Branch の起動待機がタイムアウトしました。",
+  "Automatically pause ready branches after this duration with zero DB client connections and zero tunnel sessions, e.g. 30m. Empty or 0s: disabled.":
+    "DB クライアント接続とトンネルセッションが 0 の状態がこの時間続いた ready ブランチを自動停止します（例: 30m）。空欄または 0s で無効。",
+  "How often each node checks local ready branches for idle auto-pause, e.g. 1m.":
+    "各ノードがローカルの ready ブランチのアイドル自動停止を確認する間隔（例: 1m）。",
 };

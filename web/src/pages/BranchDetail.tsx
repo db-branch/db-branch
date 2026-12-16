@@ -73,7 +73,7 @@ export function createResetHandlers(
 // BranchDetail is the page of one branch (/admin/branches/<name>).
 export function BranchDetail({ name }: { name: string }) {
   const go = useContext(GoContext);
-  const { data: branches, error } = useLive(api.branches, ["branch", "operation"]);
+  const { data: branches, error, reload } = useLive(api.branches, ["branch", "operation"]);
   const { data: cluster } = useLive(api.cluster, ["node"]);
   const [deleting, setDeleting] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -185,6 +185,7 @@ export function BranchDetail({ name }: { name: string }) {
         onDelete={() => setDeleting(true)}
         onFork={can("branch.fork") ? () => setForking({}) : undefined}
         onOpenParent={(parent) => go(`${ADMIN}/branches/${encodeURIComponent(parent)}`)}
+        onChanged={reload}
         onCopyProxy={() => run(api.dsn(b.name, "proxy").then((d) => navigator.clipboard.writeText(d)))}
       />
       {resetting && (

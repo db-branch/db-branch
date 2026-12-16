@@ -52,6 +52,8 @@ type AgentOptions struct {
 	Log     *slog.Logger
 	// ExpireEvery is the TTL sweep interval (default 30s).
 	ExpireEvery time.Duration
+	// AutoPauseEvery overrides the auto-pause check interval when positive (tests).
+	AutoPauseEvery time.Duration
 }
 
 func authService(cfg config.Config) *auth.Service {
@@ -834,6 +836,17 @@ func recoverAndStartLoops(runCtx context.Context, cfg config.Config, a *App, cl 
 	}
 	sweepBranchTunnels(runCtx, a, srv.Tunnels, srv.Node, log)
 	go tunnelReapLoop(runCtx, srv.Tunnels)
+	mon := newAutoPauseMonitor(svc, srv, ops, log)
+	go autoPauseLoop(runCtx, mon, func() time.Duration {
+		if opts.AutoPauseEvery > 0 {
+			return opts.AutoPauseEvery
+		}
+		d := time.Duration(autoPauseCheckInterval.Load())
+		if d > 0 && d < time.Second {
+			return time.Second
+		}
+		return d
+	})
 	go expireLoop(runCtx, log, opts.ExpireEvery, func() {
 		runPeriodicMaintenance(runCtx, cfg, a, cl, srv, svc, ops, tokens, oauthSvc, backups, log)
 	})

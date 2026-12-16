@@ -2,7 +2,7 @@ import { FormEvent, useContext, useEffect, useState } from "react";
 import { api, ApiError, Base, Branch, can, canBase, ownerLabel } from "../api";
 import { BranchName } from "../components/branchname";
 import { Engine, Icon, Status } from "../components/marks";
-import { Dialog, Drawer, Empty, ErrorLine, ErrorText, Field, Info } from "../components/ui";
+import { Dialog, Drawer, Empty, ErrorLine, ErrorText, Field, IdlePauseEditor, Info } from "../components/ui";
 import { skippedReasons } from "../lib/bases";
 import { FilterBar } from "../components/filterbar";
 import { engineDisplayName } from "../lib/caps";
@@ -350,12 +350,14 @@ export function BaseBody({
   nodes,
   onUpdate,
   onDelete,
+  onChanged,
 }: {
   base: Base;
   branches: Branch[];
   nodes: string[];
   onUpdate: () => void;
   onDelete: () => void;
+  onChanged?: () => void;
 }) {
   const go = useContext(GoContext);
   const [error, setError] = useState<unknown>(null);
@@ -398,6 +400,11 @@ export function BaseBody({
         <ErrorLine error={error} />
 
         <Description base={base} />
+
+        <div className="description">
+          <span className="muted small">{t("Idle pause")}: </span>
+          <IdlePauseEditor value={base.idle_pause} canEdit={canBase(base, "base.describe")} onSave={(v) => api.setBaseIdlePause(base.name, v).then(() => onChanged?.())} />
+        </div>
 
         <ReplicasCard base={base} />
 

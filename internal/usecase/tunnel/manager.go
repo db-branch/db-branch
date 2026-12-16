@@ -443,6 +443,34 @@ func (m *Manager) Reap() {
 	runCleanups(items)
 }
 
+// HasBranchActivity reports whether branchName currently has any non-expired
+// pending, connected, or in-creation tunnel sessions.
+func (m *Manager) HasBranchActivity(branchName string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	expired := m.collectExpiredLocked(m.cfg.Clock())
+	active := false
+	for _, e := range m.sessions {
+		if e.sess.BranchName == branchName {
+			active = true
+			break
+		}
+	}
+	if !active {
+		for _, c := range m.creating {
+			if c.branchName == branchName && !c.aborted {
+				active = true
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
+	runCleanups(expired)
+	return active
+}
+
 func defaultDBForEngine(engine string) string {
 	if engine == "postgres" {
 		return "postgres"

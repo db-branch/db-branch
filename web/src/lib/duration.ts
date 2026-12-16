@@ -30,3 +30,10 @@ export function parsePositiveDuration(input: string, options?: { allowDays?: boo
   const ms = parseDurationMs(normalized);
   return ms !== null && ms > 0 ? normalized : null;
 }
+
+/** Normalizes idle_pause form text: "inherit" or empty maps to undefined (inherit from base/cluster). */
+export function normalizeIdlePause(input: string): string | undefined {
+  const s = input.trim().toLowerCase();
+  if (!s || s === "inherit") return undefined;
+  return s;
+}

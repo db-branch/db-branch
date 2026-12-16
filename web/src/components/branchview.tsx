@@ -6,9 +6,9 @@ import { engineLabel, formatDateTime, relative } from "../lib/format";
 import { serverError } from "../lib/errors";
 import { t } from "../lib/i18n";
 import { BranchName } from "./branchname";
-import { CopyButton, Engine, Status, StorageBar, TtlBar } from "./marks";
+import { AutoPausedBadge, CopyButton, Engine, Status, StorageBar, TtlBar } from "./marks";
 import { RecordingBadge } from "./recording";
-import { ErrorText } from "./ui";
+import { ErrorText, IdlePauseEditor } from "./ui";
 
 export type BranchSection = { id: string; title: string; body: ReactNode };
 
@@ -31,6 +31,7 @@ export function BranchView({
   onResume,
   onFork,
   onOpenParent,
+  onChanged,
 }: {
   b: Branch;
   clustered: boolean;
@@ -47,6 +48,7 @@ export function BranchView({
   onResume: () => void;
   onFork?: () => void;
   onOpenParent?: (name: string) => void;
+  onChanged?: () => void;
 }): ReactNode {
   const ready = b.status === "ready";
   const may = (action: string, legacy?: string) => !allow || allow(action) || (legacy ? allow(legacy) : false);
@@ -61,6 +63,7 @@ export function BranchView({
             <BranchName name={b.name} owner={ownerLabel(b)} />
           </h1>
           <Status status={b.status} reason={b.status_reason} />
+          <AutoPausedBadge status={b.status} reason={b.paused_reason} />
           {b.access === "open" && (
             <span className="badge" title={t("Anyone may connect, with the shared password")}>
               open
@@ -129,6 +132,16 @@ export function BranchView({
         <dd>
           <StorageBar storage={b.storage} max={max} />
         </dd>
+        <dt>{t("Idle pause")}</dt>
+        <dd>
+          <IdlePauseEditor value={b.idle_pause} canEdit={may("branch.extend", "branch.update")} onSave={(v) => api.setBranchIdlePause(b.name, v).then(() => onChanged?.())} />
+        </dd>
+        {b.last_connected_at && (
+          <>
+            <dt>{t("Last connected")}</dt>
+            <dd title={formatDateTime(b.last_connected_at)}>{relative(b.last_connected_at)}</dd>
+          </>
+        )}
       </dl>
       <div className="branch-actions" role="group" aria-label={t("Actions")}>
         {b.status === "lost" && !b.parent_branch && may("branch.recreate") && <button onClick={onRecreate}>{t("Recreate")}</button>}

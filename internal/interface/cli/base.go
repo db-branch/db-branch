@@ -18,6 +18,7 @@ type baseView struct {
 	Node         string        `json:"node"`
 	ReplicaNodes *[]string     `json:"replica_nodes"`
 	Anonymous    anonymousView `json:"anonymous"`
+	IdlePause    *string       `json:"idle_pause,omitempty"`
 	Holders      []struct {
 		Node   string `json:"node"`
 		State  string `json:"state"`
@@ -162,6 +163,7 @@ func (a *App) baseCommand() *cobra.Command {
 			}
 			fmt.Fprintf(tw, "Replicas:\t%s\n", replicasText(b.ReplicaNodes))
 			fmt.Fprintf(tw, "Without sign-in:\t%s\n", anonymousText(b.Anonymous))
+			fmt.Fprintf(tw, "Idle pause:\t%s\n", idlePauseText(b.IdlePause))
 			for _, h := range b.Holders {
 				role := h.State
 				if h.Origin {
@@ -197,7 +199,23 @@ func (a *App) baseCommand() *cobra.Command {
 		a.baseRefreshCommand(),
 		a.baseReplicasCommand(),
 		a.baseAnonymousCommand(),
+		a.baseAutoPauseCommand(),
 		a.baseConfigCommand(),
 	)
+	return cmd
+}
+
+func (a *App) baseAutoPauseCommand() *cobra.Command {
+	var idlePause string
+	cmd := &cobra.Command{
+		Use:   "auto-pause <base> [--idle-pause <duration|off|inherit>]",
+		Short: "Show or set a base's default idle auto-pause override",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.exactNamed(func(cmd *cobra.Command, c Client, n domain.Name) error {
+			var b baseView
+			return a.runAutoPauseSetting(cmd, c, "/v1/bases/"+n.String(), "base", n.String(), cmd.Flags().Changed("idle-pause"), idlePause, &b, func() *string { return b.IdlePause })
+		}),
+	}
+	cmd.Flags().StringVar(&idlePause, "idle-pause", "", "idle duration before auto-pause (e.g. 2h), off, or inherit")
 	return cmd
 }
