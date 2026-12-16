@@ -299,6 +299,8 @@ type Server struct {
 	OnRuntimesChanged func()
 	// SyncSettings applies saved settings to loaded modules right away. Optional.
 	SyncSettings func()
+	// TouchBranchAccess updates a branch's last accessed timestamp in the usage cache. Optional.
+	TouchBranchAccess func(branch string)
 }
 
 type ctxKey struct{}
@@ -518,6 +520,7 @@ func (s *Server) routes(mux router, local bool) {
 	r("GET /v1/events", "event.read", s.events)
 	r("GET /v1/capabilities", "capability.read", s.capabilities)
 	r("GET /v1/cluster", "cluster.read", s.cluster)
+	r("GET /v1/usage", "usage.read", s.withService(s.getUsage))
 	r("GET /v1/metrics", "metrics.read", s.withService(s.metrics))
 	r("GET /v1/nodes/{name}/metrics", "cluster.read", s.nodeMetrics)
 	r("GET /v1/nodes/{name}/storage", "cluster.read", s.nodeStorage)
@@ -803,6 +806,8 @@ func fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusInsufficientStorage, "no_space", err.Error())
 	case errors.Is(err, domain.ErrQuotaExceeded):
 		writeError(w, http.StatusTooManyRequests, "quota_exceeded", err.Error())
+	case errors.Is(err, domain.ErrDiskQuotaExceeded):
+		writeError(w, http.StatusConflict, "quota_exceeded", err.Error())
 	case errors.Is(err, domain.ErrRolloutRunning):
 		writeError(w, http.StatusConflict, "rollout_running", err.Error())
 	case errors.Is(err, domain.ErrCheckpointsUnavailable):

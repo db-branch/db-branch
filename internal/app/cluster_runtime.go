@@ -69,6 +69,8 @@ type clusterRuntime struct {
 	// system returns the node's OS, kernel and ZFS version for the heartbeat.
 	// Optional.
 	system func(context.Context) domain.NodeSystem
+	// usageSnapshot returns cached branch usage, base usage, and branch access times.
+	usageSnapshot func() (branches, bases map[string]domain.Usage, access map[string]time.Time, collectedAt time.Time)
 }
 
 func (c *clusterRuntime) leaderAddr() (string, error) {

@@ -13,6 +13,7 @@ import { SqlRunner } from "../components/sqlrunner";
 import { engineLabel } from "../lib/format";
 import { hasHistoryModule } from "../lib/history";
 import { Empty, ErrorLine } from "../components/ui";
+import { QuotaBanner } from "../components/quotabanner";
 import { Limits, NewBranch, NewBranchSkeleton } from "../components/newbranch";
 import { Choice } from "../lib/bases";
 import { chooseLanguage, language, remembered as rememberedLanguage, setLanguage, t } from "../lib/i18n";
@@ -176,6 +177,8 @@ export function Portal() {
 
   const pollReady = session !== undefined && !mustChange;
   const caps = useCapabilities(!!session, pollReady);
+  const canUsage = !!session && allowed(session.can, "usage.read");
+  const usageRep = usePoll(() => api.usage(), [session], 15000, session, pollReady && canUsage);
   const bases = usePoll<Offer>(
     async () => {
       if (session) {
@@ -529,6 +532,11 @@ export function Portal() {
         </main>
       ) : (
       <main className={`portal-main portal-two ${rows.length > 0 ? "has-mine" : ""}`}>
+        {usageRep.data && usageRep.data.warnings.length > 0 && (
+          <div style={{ gridColumn: "1 / -1" }}>
+            <QuotaBanner warnings={usageRep.data.warnings} />
+          </div>
+        )}
         <section className="portal-get" data-tour="portal-get">
           <h1>{t("Get a database")}</h1>
           <p className="muted">{t("A full copy of a base, ready in seconds. Change anything; it never touches the original.")}</p>

@@ -720,6 +720,8 @@ func (h *leanHarness) endpointMethodPathBody(ep, branch string, seq int64) (stri
 		return http.MethodGet, "/v1/nodes/node1/storage", nil
 	case "metrics_read":
 		return http.MethodGet, "/v1/metrics", nil
+	case "usage_read":
+		return http.MethodGet, "/v1/usage", nil
 	case "cluster_remove":
 		return http.MethodDelete, "/v1/cluster/nodes/n2", nil
 	case "cluster_token":

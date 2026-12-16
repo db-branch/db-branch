@@ -491,3 +491,11 @@ func TestCreateService_BaseとTeam制限を検証しPrincipalへ引き継ぐ(t *
 		t.Errorf("personal token OwnerRoles = %v %v", perRec.OwnerRoles, err)
 	}
 }
+
+func TestScoped_branchesトークンはusageReadを許可する(t *testing.T) {
+	p := ext.Principal{ID: "token:t1", Roles: []string{"scope:" + domain.ScopeBranches}}
+	if err := (token.Scoped{}).Authorize(ctx, p, "usage.read", ext.Resource{Kind: "usage"}); err != nil {
+		t.Fatalf("usage.read should be allowed for scope:branches: %v", err)
+	}
+}
+

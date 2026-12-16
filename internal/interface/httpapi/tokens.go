@@ -149,6 +149,7 @@ func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branche
 		writeError(w, http.StatusUnprocessableEntity, "query_failed", err.Error())
 		return
 	}
+	s.touchBranchAccess(n.String())
 	writeJSON(w, http.StatusOK, res)
 }
 

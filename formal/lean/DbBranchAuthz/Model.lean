@@ -12,7 +12,7 @@ def Endpoint.isGet : Endpoint → Bool
   | .oauthAuthorize | .oauthConsentRead
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
   | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
-  | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead
+  | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead | .usageRead
   | .backupRead | .backupDownload
   | .extPrivateRead | .extPublicRead => true
   | _ => false
@@ -116,6 +116,7 @@ def Endpoint.action : Endpoint → String
   | .capabilityRead => "capability.read"
   | .clusterRead | .nodeMetrics | .nodeStorage => "cluster.read"
   | .metricsRead => "metrics.read"
+  | .usageRead => "usage.read"
   | .clusterRemove => "cluster.remove"
   | .clusterToken => "cluster.token"
   | .backupRead => "backup.read"
@@ -136,7 +137,7 @@ def Endpoint.routeMethod : Endpoint → String
   | .userList | .userGet
   | .settingRead | .licenseRead | .licenseRenewalRead | .moduleRead | .updateRead
   | .runtimeRead | .runtimeAvailable | .runtimeExtAvailable | .runtimeExtRead | .operationList | .operationGet
-  | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead
+  | .eventRead | .capabilityRead | .clusterRead | .nodeMetrics | .nodeStorage | .metricsRead | .usageRead
   | .backupRead | .backupDownload
   | .extPrivateRead | .extPublicRead => "GET"
   | .userPatch | .branchExtend | .baseDescribe | .basePatchAnonymous | .baseSnapshotPatch => "PATCH"
@@ -240,6 +241,7 @@ def Endpoint.routePath : Endpoint → String
   | .nodeMetrics => "/v1/nodes/{name}/metrics"
   | .nodeStorage => "/v1/nodes/{name}/storage"
   | .metricsRead => "/v1/metrics"
+  | .usageRead => "/v1/usage"
   | .clusterRemove => "/v1/cluster/nodes/{name}"
   | .clusterToken => "/v1/cluster/token"
   | .backupRead | .backupCreate => "/v1/backups"
@@ -281,6 +283,7 @@ def Endpoint.resourceKind : Endpoint → String
   | .capabilityRead => "capability"
   | .clusterRead | .nodeMetrics | .nodeStorage | .clusterRemove | .clusterToken => "cluster"
   | .metricsRead => "metrics"
+  | .usageRead => "usage"
   | .backupRead | .backupCreate | .backupDownload | .backupRestore => "backup"
   | .extPrivateRead | .extPrivateWrite | .extPublicRead | .extPublicWrite => "ext"
 
@@ -324,7 +327,7 @@ def isDotReadAction (action : String) : Bool :=
   action == "module.read" || action == "update.read" ||
   action == "runtime.read" || action == "operation.read" ||
   action == "event.read" || action == "capability.read" ||
-  action == "cluster.read" || action == "metrics.read" ||
+  action == "cluster.read" || action == "metrics.read" || action == "usage.read" ||
   action == "backup.read" || action == "ext.mod.read"
 
 /-- Decision 13 canonicalization: maps legacy aliases to new dot-separated action names. -/
@@ -343,7 +346,7 @@ def branchesAllowedList : List String :=
     "branch.connect", "branch.tunnel", "branch.query",
     "tunnel.read", "tunnel.revoke",
     "base.read", "base.public", "runtime.read", "operation.read",
-    "event.read", "capability.read", "metrics.read",
+    "event.read", "capability.read", "metrics.read", "usage.read",
     "account.preference.read", "account.token.read", "mcp.use" ]
 
 /-- token.Scoped.Authorize in internal/usecase/token/token.go:318-329 (post-R-02). -/
@@ -571,6 +574,7 @@ def legacyAliases : String → List String
   | "branch.checkpoint_delete" => ["branch.checkpoint.delete"]
   | "base.snapshot.delete"     => ["base.snapshot_delete"]
   | "base.snapshot_delete"     => ["base.snapshot.delete"]
+  | "usage.read"               => ["branch.create"]
   | _                          => []
 
 def legacyActionAuthorize (baseAllow : String → Bool) (action : String) : Bool :=

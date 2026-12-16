@@ -172,3 +172,180 @@ func TestRefreshBase_プール残量が足りなければダンプせずに拒�
 		t.Errorf("dumped %d times", len(d.jobs))
 	}
 }
+
+func TestCreateBranch_hardLimit有効時のみBranchBytesをZFSrefquotaに設定する(t *testing.T) {
+	e := newEnv(t)
+	e.withBase(t)
+	rec := &setPropsRecorder{}
+	e.svc.Lineage = rec
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{BranchBytes: 5 << 30, HardLimit: false}})
+	if err := create(e, "soft", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rec.sets["tank/db-branch/branches/soft"]["refquota"]; ok {
+		t.Fatalf("soft limit must not set ZFS refquota: %v", rec.sets)
+	}
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{BranchBytes: 5 << 30, HardLimit: true}})
+	if err := create(e, "hard", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.sets["tank/db-branch/branches/hard"]["refquota"]; got != "5368709120" {
+		t.Fatalf("hard refquota = %q, sets = %v", got, rec.sets)
+	}
+}
+
+func TestCreateBranch_ユーザーとチームのディスククォータ超過でErrDiskQuotaExceededを返す(t *testing.T) {
+	e := newEnv(t)
+	e.withBase(t)
+	e.svc.CachedUsage = func() (map[string]domain.Usage, map[string]domain.Usage, map[string]time.Time, time.Time) {
+		return map[string]domain.Usage{
+			"b-alice": {Used: 7 << 30, Written: 5 << 30, Snapshots: 2 << 30},
+			"b-ci":    {Used: 4 << 30, Written: 4 << 30},
+		}, nil, nil, e.now
+	}
+	e.svc.TokenTeams = func(context.Context) map[string]string {
+		return map[string]string{"token:ci1": "payments"}
+	}
+	_ = e.store.PutBranch(ctx, domain.Branch{Name: name("b-alice"), Base: name("prod"), Node: "node1", Status: domain.BranchReady, Owner: "user:alice@example.com", OwnerTeam: "payments", CreatedAt: e.now})
+	_ = e.store.PutBranch(ctx, domain.Branch{Name: name("b-ci"), Base: name("prod"), Node: "node1", Status: domain.BranchReady, Owner: "token:ci1", CreatedAt: e.now})
+
+	// 1. ユーザー個別上限 7 GiB -> alice 7 GiB で超過、bob(payments) はチーム上限 15 GiB に対して 11 GiB なので作成可
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{
+		UserBytes: 7 << 30,
+		TeamBytes: 15 << 30,
+	}})
+	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{
+		Name: name("b-alice-2"), Base: name("prod"), Owner: "user:alice@example.com", OwnerTeam: "payments",
+	}, nil); !errors.Is(err, domain.ErrDiskQuotaExceeded) {
+		t.Fatalf("alice over user limit: err = %v, want ErrDiskQuotaExceeded", err)
+	}
+	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{
+		Name: name("b-bob"), Base: name("prod"), Owner: "user:bob@example.com", OwnerTeam: "payments",
+	}, nil); err != nil {
+		t.Fatalf("bob under team limit should succeed: %v", err)
+	}
+	saved, err := e.store.GetBranch(ctx, name("b-bob"))
+	if err != nil || saved.OwnerTeam != "payments" {
+		t.Fatalf("saved OwnerTeam = %q, err = %v", saved.OwnerTeam, err)
+	}
+
+	// 2. チーム上限 11 GiB -> alice(7) + ci(4) = 11 GiB で payments の他メンバー carol も拒否される
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{
+		UserBytes: 20 << 30,
+		TeamBytes: 11 << 30,
+	}})
+	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{
+		Name: name("b-carol"), Base: name("prod"), Owner: "user:carol@example.com", OwnerTeam: "payments",
+	}, nil); !errors.Is(err, domain.ErrDiskQuotaExceeded) {
+		t.Fatalf("carol over team limit: err = %v, want ErrDiskQuotaExceeded", err)
+	}
+	// 別チーム core は影響を受けない
+	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{
+		Name: name("b-dave"), Base: name("prod"), Owner: "user:dave@example.com", OwnerTeam: "core",
+	}, nil); err != nil {
+		t.Fatalf("dave in other team should succeed: %v", err)
+	}
+}
+
+func TestForkBranchとCreateCheckpoint_1ブランチ上限超過を拒否し80パーセントで警告を返す(t *testing.T) {
+	e := newEnv(t)
+	e.withBase(t)
+	e.svc.Lineage = &setPropsRecorder{}
+	var used uint64 = 4 << 30 // 80% of 5 GiB
+	e.svc.CachedUsage = func() (map[string]domain.Usage, map[string]domain.Usage, map[string]time.Time, time.Time) {
+		return map[string]domain.Usage{
+			"b1": {Used: used, Written: used},
+		}, nil, nil, e.now
+	}
+	_ = e.store.PutBranch(ctx, domain.Branch{Name: name("b1"), Base: name("prod"), Node: "node1", Status: domain.BranchReady, Owner: "user:alice@example.com", OwnerTeam: "payments", CreatedAt: e.now})
+
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{
+		BranchBytes: 5 << 30,
+		WarnPercent: 80,
+	}})
+	warnings, err := e.svc.CheckDiskQuota(ctx, "user:alice@example.com", "payments", "b1")
+	if err != nil {
+		t.Fatalf("at 80%% should not fail: %v", err)
+	}
+	if len(warnings) != 1 || warnings[0].Scope != "branch" || warnings[0].Status != domain.QuotaStatusWarning {
+		t.Fatalf("warnings = %+v", warnings)
+	}
+
+	// 100% (5 GiB) -> CreateCheckpoint と ForkBranch を ErrDiskQuotaExceeded で断る
+	used = 5 << 30
+	if _, err := e.svc.CreateCheckpoint(ctx, name("b1"), "cp1"); !errors.Is(err, domain.ErrDiskQuotaExceeded) {
+		t.Fatalf("CreateCheckpoint over limit: err = %v, want ErrDiskQuotaExceeded", err)
+	}
+	if err := e.svc.ValidateFork(ctx, dbbranch.ForkBranchRequest{Source: name("b1"), Name: name("b1-fork"), Owner: "user:alice@example.com", OwnerTeam: "payments"}); !errors.Is(err, domain.ErrDiskQuotaExceeded) {
+		t.Fatalf("ValidateFork over limit: err = %v, want ErrDiskQuotaExceeded", err)
+	}
+}
+
+func TestCheckDiskQuotaとUsageReport_ユーザーとチームの警告やエラー経路を網羅する(t *testing.T) {
+	e := newEnv(t)
+	e.withBase(t)
+	e.svc.CachedUsage = func() (map[string]domain.Usage, map[string]domain.Usage, map[string]time.Time, time.Time) {
+		return map[string]domain.Usage{
+			"b1": {Used: 900 << 20, Written: 900 << 20},
+		}, map[string]domain.Usage{
+			"prod": {Used: 2 << 30, Written: 2 << 30},
+		}, nil, e.now
+	}
+	_ = e.store.PutBranch(ctx, domain.Branch{Name: name("b1"), Base: name("prod"), Node: "node1", Status: domain.BranchReady, Owner: "user:alice@example.com", OwnerTeam: "payments", CreatedAt: e.now})
+
+	// 80% of 1 GiB (1024 MiB) -> 900 MiB is ~87.9% warning for both user and team
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{
+		UserBytes: 1 << 30,
+		TeamBytes: 1 << 30,
+	}})
+	warnings, err := e.svc.CheckDiskQuota(ctx, "user:alice@example.com", "payments", "")
+	if err != nil {
+		t.Fatalf("warnings should not fail: %v", err)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("want 2 warnings (user+team), got %+v", warnings)
+	}
+
+	// PlaceBranch also rejects when user quota exceeded (using MiB formatting)
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{
+		UserOverrides: map[string]uint64{"user:alice@example.com": 500 << 20},
+	}})
+	if _, err := e.svc.PlaceBranch(ctx, dbbranch.CreateBranchRequest{Name: name("b2"), Base: name("prod"), Owner: "user:alice@example.com"}); !errors.Is(err, domain.ErrDiskQuotaExceeded) {
+		t.Fatalf("PlaceBranch err = %v, want ErrDiskQuotaExceeded", err)
+	}
+
+	// UsageReport returns cached base & branch data
+	rep, err := e.svc.UsageReport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Branches) != 1 || len(rep.Bases) != 1 || rep.Bases[0].TotalBytes != 2<<30 {
+		t.Fatalf("rep = %+v", rep)
+	}
+
+	// checkBranchQuota skips when BranchBytes==0 or branch not found, and works with Nodes store
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{UserBytes: 10 << 30}})
+	if _, err := e.svc.CheckDiskQuota(ctx, "user:alice@example.com", "", "missing-branch"); err != nil {
+		t.Fatalf("CheckDiskQuota with BranchBytes=0: %v", err)
+	}
+	e.limits(dbbranch.Limits{Disk: domain.DiskLimits{BranchBytes: 10 << 30}})
+	if _, err := e.svc.CheckDiskQuota(ctx, "", "", "missing-branch"); err != nil {
+		t.Fatalf("CheckDiskQuota missing branch: %v", err)
+	}
+	// Cluster nodes error propagation
+	e.svc.Nodes = errNodeStore{err: errors.New("nodes unavailable")}
+	if _, err := e.svc.UsageReport(ctx); err == nil {
+		t.Fatal("UsageReport should propagate ListNodes error")
+	}
+}
+
+type errNodeStore struct{ err error }
+
+func (e errNodeStore) PutNode(context.Context, domain.Node) error { return e.err }
+func (e errNodeStore) ListNodes(context.Context) ([]domain.Node, error) {
+	return nil, e.err
+}
+func (e errNodeStore) DeleteNode(context.Context, string) error { return e.err }
+
+
+

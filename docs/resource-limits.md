@@ -8,6 +8,14 @@
 | `branch.max_per_user` | `0`（なし） | 所有者ごとの最大ブランチ数。超える作成は `429 quota_exceeded`。所有者のないブランチ（ログインなしの作成など）には効かない。`failed` のブランチも数える |
 | `branch.max_ttl` | なし | TTL の上限。TTL なしで作ったブランチにはこの値が付く。これを超える作成・延長は `400 invalid_request` |
 | `base.refresh_max_gb` | `0` | 定期 refresh のソースダンプの上限。超えたらダンプを止めて消す |
+| `quota.branch_gb` | `0`（無制限） | ブランチ単位のディスク上限（GiB、クローン元以降の `written` + スナップショット + history）。上限に達すると新しいチェックポイント作成や fork を `409 quota_exceeded` で拒否する（稼働中の DB 書き込み自体は止めない） |
+| `quota.user_gb` | `0`（無制限） | ユーザー単位の合計ディスク上限（GiB）。ベース領域は合算に含めない。上限に達するとブランチ新規作成・fork・チェックポイント作成を `409 quota_exceeded` で拒否する |
+| `quota.team_gb` | `0`（無制限） | チーム単位の合計ディスク上限（GiB）。ベース領域は合算に含めない。上限に達するとブランチ新規作成・fork・チェックポイント作成を `409 quota_exceeded` で拒否する |
+| `quota.user_limits` | 空 | `quota.user_gb` を個別上書きする指定（例: `user:alice@example.com=100` をカンマまたは改行区切り） |
+| `quota.team_limits` | 空 | `quota.team_gb` を個別上書きする指定（例: `payments=200` をカンマまたは改行区切り） |
+| `quota.warn_percent` | `80` | 警告を出し始める使用率（1〜100%）。超過時に `X-Db-Branch-Quota-Warning` ヘッダ、`quota.warning` 監査イベント、コンソールの警告バナーを出す |
+| `quota.hard_limit` | `false` | **オプトイン**: `true` にすると新規作成・復元ブランチに `quota.branch_gb` 相当の ZFS `refquota` を適用する。**警告**: ZFS `refquota` に達すると MySQL / MariaDB / PostgreSQL への書き込みが I/O エラーで失敗し、稼働中インスタンスのクラッシュやデータ破損につながるおそれがあるため、既定は `false` である |
+| `usage.collect_interval` | `60s` | 各ノードが ZFS 使用量を定期収集してメモリキャッシュへ反映する間隔。`GET /v1/usage` はキャッシュを返し、リクエスト時に `zfs` コマンドを同期実行しない |
 
 ## プールの空き容量
 

@@ -154,6 +154,93 @@ export type PublicBase = {
 
 export type BackupFile = { name: string; size: number; taken_at: string };
 
+export type QuotaStatus = "ok" | "warning" | "exceeded";
+
+export type BranchDiskUsage = {
+  name: string;
+  base: string;
+  node: string;
+  branch_status: string;
+  owner?: string;
+  owner_name?: string;
+  team?: string;
+  written_bytes: number;
+  snapshots_bytes: number;
+  total_bytes: number;
+  limit_bytes: number;
+  usage_percent: number;
+  status: QuotaStatus;
+  created_at: string;
+  last_accessed_at: string;
+};
+
+export type UserDiskUsage = {
+  user: string;
+  display_name?: string;
+  team?: string;
+  branch_count: number;
+  written_bytes: number;
+  snapshots_bytes: number;
+  total_bytes: number;
+  limit_bytes: number;
+  usage_percent: number;
+  status: QuotaStatus;
+};
+
+export type TeamDiskUsage = {
+  team: string;
+  branch_count: number;
+  written_bytes: number;
+  snapshots_bytes: number;
+  total_bytes: number;
+  limit_bytes: number;
+  usage_percent: number;
+  status: QuotaStatus;
+};
+
+export type BaseDiskUsage = {
+  name: string;
+  node_count: number;
+  written_bytes: number;
+  snapshots_bytes: number;
+  total_bytes: number;
+  created_at: string;
+};
+
+export type QuotaWarning = {
+  scope: "branch" | "user" | "team";
+  subject: string;
+  status: QuotaStatus;
+  used_bytes: number;
+  limit_bytes: number;
+  usage_percent: number;
+};
+
+export type CleanupCandidate = {
+  name: string;
+  base: string;
+  node: string;
+  owner?: string;
+  owner_name?: string;
+  team?: string;
+  total_bytes: number;
+  last_accessed_at: string;
+  idle_days: number;
+};
+
+export type UsageReport = {
+  collected_at: string;
+  warn_percent: number;
+  hard_limit: boolean;
+  by?: string;
+  branches: BranchDiskUsage[];
+  users: UserDiskUsage[];
+  teams: TeamDiskUsage[];
+  bases: BaseDiskUsage[];
+  warnings: QuotaWarning[];
+  cleanup_candidates: CleanupCandidate[];
+};
+
 export type Upload = { id: string; name: string; size: number; node: string };
 
 // uploadDump streams a dump file to the node that will use it, reporting
@@ -739,6 +826,15 @@ export const api = {
   deleteSnapshot: (name: string, snapshot: string) => call<void>("DELETE", `/v1/bases/${name}/snapshots/${snapshot}`),
 
   runtimes: () => call<{ items: Runtime[] }>("GET", "/v1/runtimes").then((r) => r.items),
+  usage: (params?: { by?: string; sort?: string; order?: string; stale_days?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.by) q.set("by", params.by);
+    if (params?.sort) q.set("sort", params.sort);
+    if (params?.order) q.set("order", params.order);
+    if (params?.stale_days) q.set("stale_days", String(params.stale_days));
+    const qs = q.toString();
+    return call<UsageReport>("GET", `/v1/usage${qs ? `?${qs}` : ""}`);
+  },
   nodeStorage: (node: string) => call<StorageReport>("GET", `/v1/nodes/${encodeURIComponent(node)}/storage`),
   availableRuntimesReport: (params?: { engine?: string; series?: string }) => {
     const q = new URLSearchParams();

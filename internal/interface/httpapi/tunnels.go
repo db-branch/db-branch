@@ -138,6 +138,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
 		return
 	}
+	s.touchBranchAccess(n.String())
 	cfg := s.Tunnels.Config()
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"tunnel_id":  sess.ID,

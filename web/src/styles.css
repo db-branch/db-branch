@@ -249,6 +249,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; margin: 0
 .snap-age { font-size: 12px; }
 .badge { font: 500 10px var(--mono); border: 1px solid var(--line-strong); color: var(--muted); padding: 0 4px; border-radius: 2px; margin-left: 6px; vertical-align: 1px; }
 .badge.on { border-color: var(--accent); color: var(--accent); }
+.badge.warn { border-color: var(--warn); color: var(--warn); }
+.badge.bad { border-color: var(--bad); color: var(--bad); }
+.badge.ok { border-color: var(--ok); color: var(--ok); }
 .snap-actions { display: flex; gap: 4px; margin-top: 4px; }
 .snap-actions .text-button { font-size: 12px; padding: 0; }
 .sprouts { list-style: none; margin: 8px 0 0; padding: 0 0 0 4px; border-left: 1px solid var(--line-strong); }

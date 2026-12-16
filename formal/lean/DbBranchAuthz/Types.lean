@@ -169,6 +169,7 @@ inductive Endpoint where
   | nodeMetrics
   | nodeStorage
   | metricsRead
+  | usageRead
   | clusterRemove
   | clusterToken
   | backupRead

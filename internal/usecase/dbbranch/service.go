@@ -59,6 +59,11 @@ type Service struct {
 	Nodes domain.NodeStore
 	// ResourceLimits are the operator's resource limits (settings). Nil: none.
 	ResourceLimits func() Limits
+	// CachedUsage returns the node's latest cached ZFS branch/base usage and
+	// branch access timestamps without querying ZFS on the request path. Nil: empty.
+	CachedUsage func() (branches, bases map[string]domain.Usage, access map[string]time.Time, collectedAt time.Time)
+	// TokenTeams resolves service token IDs ("token:<id>") to team names. Optional.
+	TokenTeams func(ctx context.Context) map[string]string
 	// PoolSpace reports the ZFS pool's size and free bytes, for the guard that
 	// refuses new data when the pool is nearly full. Nil: no guard.
 	PoolSpace func(ctx context.Context) (size, free uint64, err error)

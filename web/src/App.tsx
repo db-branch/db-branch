@@ -3,6 +3,7 @@ import { api, ApiError, can, isAdmin, LoginMethod, managesBases, onUnauthorized,
 import { AccountMenu } from "./components/account";
 import { AuthFallbackBanner } from "./components/authfallback";
 import { LicenseExpiryBanner } from "./components/licensebanner";
+import { QuotaBanner } from "./components/quotabanner";
 import { SeatsBanner } from "./components/seatsbanner";
 import { licenseBanner } from "./lib/license";
 import { seatsBanner } from "./lib/seats";
@@ -26,14 +27,15 @@ import { Modules } from "./pages/Modules";
 import { Settings } from "./pages/Settings";
 import { Storage } from "./pages/Storage";
 import { Tunnels } from "./pages/Tunnels";
+import { Usage } from "./pages/Usage";
 import { Users } from "./pages/Users";
 
-const pages = { branches: Branches, bases: Bases, storage: Storage, cluster: Cluster, tunnels: Tunnels, users: Users, settings: Settings } as const;
+const pages = { branches: Branches, bases: Bases, storage: Storage, usage: Usage, cluster: Cluster, tunnels: Tunnels, users: Users, settings: Settings } as const;
 type Page = keyof typeof pages;
 
 // Who sees each page: maintainers get branches, bases and the cluster;
 // settings and users are for admins.
-const pageAction: Record<Page, string> = { branches: "branch.read", bases: "base.read", storage: "cluster.read", cluster: "cluster.read", tunnels: "tunnel.read", users: "user.read", settings: "setting.write" };
+const pageAction: Record<Page, string> = { branches: "branch.read", bases: "base.read", storage: "cluster.read", usage: "usage.read", cluster: "cluster.read", tunnels: "tunnel.read", users: "user.read", settings: "setting.write" };
 export const visiblePages = (hideUsers = false) =>
   (Object.keys(pages) as Page[]).filter((p) => !(hideUsers && p === "users") && (isAdmin() || can(pageAction[p])));
 
@@ -233,6 +235,8 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
   const { data: lic } = useLive(() => (canSettings ? api.license() : Promise.resolve(undefined)), ["setting", "module"]);
   const { data: bases } = useLive(api.bases, ["base", "operation"]);
   const { data: branches } = useLive(api.branches, ["branch", "operation"]);
+  const canUsage = isAdmin() || can(pageAction.usage);
+  const { data: usageRep } = useLive(() => (canUsage ? api.usage() : Promise.resolve(undefined)), ["branch", "setting"]);
   // A module's pages for those allowed its API (e.g. maintainers: auth's Users).
   const modPages = caps && (caps.pages ?? []).filter((p) => isAdmin() || can(`ext.${p.module}.read`));
   const authPage = modPages?.find((p) => p.module === "auth");
@@ -376,6 +380,7 @@ function Shell({ session, onLogout }: { session: Session; onLogout: () => void }
         <AuthFallbackBanner state={authFallback(lic, mods?.items)} onGo={go} />
         <SeatsBanner state={seatsBanner(lic?.seats)} onGo={go} />
         <LicenseExpiryBanner state={licenseBanner(lic, canSettings)} onGo={go} />
+        <QuotaBanner warnings={usageRep?.warnings} onGo={go} />
         {frame ? (
           <iframe className="module-frame" title={frame.title} {...moduleFrame(frame.module, frame.path, language())} />
         ) : route.kind === "overview" ? (

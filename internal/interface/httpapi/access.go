@@ -185,6 +185,7 @@ var legacyActionAliases = map[string][]string{
 	"branch.checkpoint_delete": {"branch.checkpoint.delete"},
 	"base.snapshot.delete":     {"base.snapshot_delete"},
 	"base.snapshot_delete":     {"base.snapshot.delete"},
+	"usage.read":               {"branch.create"},
 }
 
 type legacyActionAuthorizer struct{ next ext.Authorizer }

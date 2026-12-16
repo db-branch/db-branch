@@ -37,6 +37,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/tunnel"
 	"github.com/db-branch/db-branch/internal/usecase/runtime"
 	"github.com/db-branch/db-branch/internal/usecase/token"
+	"github.com/db-branch/db-branch/internal/usecase/usage"
 	"github.com/db-branch/db-branch/pkg/ext"
 	"github.com/db-branch/db-branch/pkg/ext/plugin"
 	"github.com/db-branch/db-branch/web"
@@ -582,6 +583,104 @@ func wireHostMetrics(a *App, cl *clusterRuntime, latest func() *domain.Metrics) 
 	}
 }
 
+func startUsageCollector(runCtx context.Context, a *App, cl *clusterRuntime, srv *httpapi.Server, pool, node string, log *slog.Logger) {
+	col := &usage.Collector{Pool: pool, Reader: zfs.New(execx.Runner{}), Clock: time.Now}
+	srv.TouchBranchAccess = func(name string) { col.TouchAccess(name, time.Now().UTC()) }
+	if cl != nil {
+		cl.usageSnapshot = col.Snapshot
+	}
+	svc, err := a.Branches()
+	if err != nil {
+		return
+	}
+	svc.CachedUsage = col.Snapshot
+	svc.TokenTeams = func(ctx context.Context) map[string]string {
+		if srv.Tokens == nil {
+			return nil
+		}
+		list, err := srv.Tokens.ListService(ctx)
+		if err != nil {
+			return nil
+		}
+		out := make(map[string]string, len(list))
+		for _, t := range list {
+			if t.Team != "" {
+				out["token:"+t.ID] = t.Team
+			}
+		}
+		return out
+	}
+	if pool == "" {
+		return
+	}
+	_ = col.Collect(runCtx)
+	if cl != nil {
+		cl.beatNow()
+	}
+	go runUsageLoop(runCtx, col, svc, srv, cl, node, log)
+}
+
+func runUsageLoop(ctx context.Context, col *usage.Collector, svc *dbbranch.Service, srv *httpapi.Server, cl *clusterRuntime, node string, log *slog.Logger) {
+	for {
+		interval := time.Duration(usageCollectEvery.Load())
+		if interval <= 0 {
+			interval = usage.DefaultCollectInterval
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		collectAndAuditUsage(ctx, col, svc, srv, cl, node, log)
+	}
+}
+
+func collectAndAuditUsage(ctx context.Context, col *usage.Collector, svc *dbbranch.Service, srv *httpapi.Server, cl *clusterRuntime, node string, log *slog.Logger) {
+	if err := col.Collect(ctx); err != nil {
+		if log != nil {
+			log.Debug("collecting zfs disk usage", "err", err)
+		}
+		return
+	}
+	if branches, err := svc.Store.ListBranches(ctx); err == nil {
+		live := make(map[string]bool, len(branches))
+		for _, b := range branches {
+			live[b.Name.String()] = true
+		}
+		col.PruneAccess(live)
+	}
+	if cl != nil {
+		cl.beatNow()
+	}
+	rep, err := svc.UsageReport(ctx)
+	if err != nil {
+		return
+	}
+	for _, w := range col.EvaluateNewWarnings(rep, time.Now().UTC(), time.Hour) {
+		ev := ext.Event{
+			Time:      time.Now().UTC(),
+			Node:      node,
+			Principal: ext.Principal{ID: "system", Name: "system", Roles: []string{"admin"}},
+			Action:    "quota.warning",
+			Resource:  ext.Resource{Kind: w.Scope, Name: w.Subject},
+			Outcome:   ext.OutcomeOK,
+			Status:    http.StatusOK,
+			Meta: map[string]string{
+				"scope":   w.Scope,
+				"subject": w.Subject,
+				"status":  string(w.Status),
+				"percent": fmt.Sprintf("%.1f", w.UsagePercent),
+			},
+		}
+		if srv.Ext.AuditSink != nil {
+			_ = srv.Ext.AuditSink.Record(ctx, ev)
+		}
+		if log != nil {
+			log.Warn("disk quota threshold reached", "scope", w.Scope, "subject", w.Subject, "status", w.Status, "percent", fmt.Sprintf("%.1f", w.UsagePercent))
+		}
+	}
+}
+
 func wireTelemetryAndStorage(runCtx context.Context, a *App, cfg config.Config, cl *clusterRuntime, srv *httpapi.Server, pool, node string, api *lateHandler) *backup.Service {
 	// Performance: a sample every 10s, the last hour kept here; the latest
 	// travels in the heartbeat.
@@ -596,6 +695,7 @@ func wireTelemetryAndStorage(runCtx context.Context, a *App, cfg config.Config, 
 		return nil
 	}
 	wireHostMetrics(a, cl, latestMetrics)
+	startUsageCollector(runCtx, a, cl, srv, pool, node, srv.Log)
 	if pool != "" { // a node with its own ZFS pool (shared storage reports none)
 		srv.Storage = func(ctx context.Context) (domain.StorageReport, error) {
 			z := zfs.New(execx.Runner{})

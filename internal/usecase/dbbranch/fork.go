@@ -30,7 +30,7 @@ type ForkBranchRequest struct {
 	Node string
 	// Owner is the principal ID who manages the child; OwnerName is their display name;
 	// Access is domain.AccessPrivate ("") or domain.AccessOpen.
-	Owner, OwnerName, Access string
+	Owner, OwnerName, OwnerTeam, Access string
 	// Record asks for the child's changes to be recorded by the history module.
 	Record bool
 	// ReplayNote, when set, runs AfterRestore in maintenance mode on the cloned
@@ -113,6 +113,10 @@ func (s *Service) planFork(ctx context.Context, req ForkBranchRequest) (forkPlan
 		return forkPlan{}, err
 	}
 	if err := s.checkBranchCount(ctx, req.Owner, lim); err != nil {
+		return forkPlan{}, err
+	}
+	team := s.effectiveTeam(ctx, req.Owner, req.OwnerTeam)
+	if _, err := s.CheckDiskQuota(ctx, req.Owner, team, parent.Name.String()); err != nil {
 		return forkPlan{}, err
 	}
 	if err := s.checkPoolRoom(ctx); err != nil {
@@ -267,7 +271,7 @@ func (s *Service) beginFork(ctx context.Context, req ForkBranchRequest, report R
 		Name: req.Name, Base: plan.parent.Base, Snapshot: plan.parent.Snapshot,
 		Runtime: plan.childRuntime, Status: domain.BranchProvisioning, Port: port,
 		Node: s.Node, User: req.Name.String(), Password: s.Password(),
-		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName,
+		CreatedAt: s.Clock(), InitSQL: req.InitSQL, Owner: req.Owner, OwnerName: req.OwnerName, OwnerTeam: s.effectiveTeam(ctx, req.Owner, req.OwnerTeam),
 		Access: domain.AccessPrivate, Record: req.Record, LegacyAuth: plan.childLegacyAuth,
 		ParentBranch: plan.parent.Name, ParentSnapshot: plan.snapName,
 		ForkRuntime: plan.childRuntime, ForkLegacyAuth: plan.childLegacyAuth,
