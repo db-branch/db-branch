@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_7_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_8_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +316,61 @@ func TestDocs_CHANGELOGはv0_7_0からv0_4_5の見出しとProtocol注意を含�
 		forbiddenReason  string
 		bodyWants        []string
 	}{
+		{
+			version:          "0.8.0",
+			headingRe:        regexp.MustCompile(`^## \[0\.8\.0\] - \d{4}-\d{2}-\d{2}$`),
+			forbiddenPattern: regexp.MustCompile(`\b(DISK-QUOTA|AUTO-PAUSE|Phase 1|Phase 2|TODO)\b`),
+			forbiddenReason:  "keep internal phase/task tag",
+			subWants: map[string][]string{
+				"### Upgrade notes (read before upgrading)": {
+					"Raft Protocol `40` → `41`",
+					"set_base_idle_pause",
+					"followers first and the leader last",
+					"503 cluster_upgrading",
+					"0.7.x",
+					"disabled by default",
+					"auto_pause.idle_after",
+					"quota.branch_gb",
+					"quota.user_gb",
+					"quota.team_gb",
+					"quota.hard_limit",
+					"refquota",
+					"db-branch-auth",
+					"0.1.14",
+				},
+				"### Added": {
+					"#204",
+					"#205",
+					"quota.warn_percent",
+					"80",
+					"409 quota_exceeded",
+					"GET /v1/usage",
+					"db-branch usage",
+					"/usage",
+					"X-Db-Branch-Quota-Warning",
+					"quota.warning",
+					"quota.exceeded",
+					"usage.read",
+					"auto_pause.idle_after",
+					"auto_pause.check_interval",
+					"PATCH /v1/bases/{name}",
+					"PATCH /v1/branches/{name}",
+					"--idle-pause",
+					"--record",
+					"db-branch tunnel",
+					"wake=true",
+					"504 wake_timeout",
+					"do not wake paused branches",
+					"branch.auto_pause",
+					"branch.auto_resume",
+					"last_connected_at",
+				},
+			},
+			bodyWants: []string{
+				"docs/auto-pause.md",
+				"docs/resource-limits.md",
+			},
+		},
 		{
 			version:          "0.7.0",
 			headingRe:        regexp.MustCompile(`^## \[0\.7\.0\] - \d{4}-\d{2}-\d{2}$`),
