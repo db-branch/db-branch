@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-17
+
+Dependency maintenance release (No Raft Protocol change, staying at `41`, so clusters on `0.8.0` can upgrade directly).
+
+### Changed
+
+- **Go and Web console dependency updates (#207, #199)**: updated `go-sql-driver/mysql` (`v1.11.0`), `modelcontextprotocol/go-sdk` (`v1.9.1`), `golang.org/x/crypto` (`v0.61.0`), `google.golang.org/grpc` (`v1.86.0`), and Web console frontend packages (`vite`, `vitest`, `@vitejs/plugin-react`, IBM Plex fonts) with no API, CLI, or configuration changes.
+- **Direct upgrade from `0.8.0`**: No Raft Protocol change (stays at `41`); clusters on `0.8.0` can upgrade directly one node at a time (followers first, leader last), and `db-branch-modules` `0.1.14`+ remains compatible.
+
 ## [0.8.0] - 2026-12-16
 
 Per-branch, per-user, and per-team disk quotas with usage reporting, and automatic idle branch auto-pause with wake-on-connect (Raft Protocol 41).
