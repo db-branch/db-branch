@@ -19,7 +19,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/crypto v0.61.0
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	google.golang.org/grpc v1.86.0
