@@ -300,7 +300,7 @@ func assertContainsAll(t *testing.T, label, text string, wants []string, caseIns
 	}
 }
 
-func TestDocs_CHANGELOGはv0_8_0からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
+func TestDocs_CHANGELOGはv0_8_1からv0_4_5の見出しとProtocol注意を含みセクション重複がない(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "CHANGELOG.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -316,6 +316,21 @@ func TestDocs_CHANGELOGはv0_8_0からv0_4_5の見出しとProtocol注意を含�
 		forbiddenReason  string
 		bodyWants        []string
 	}{
+		{
+			version:   "0.8.1",
+			headingRe: regexp.MustCompile(`^## \[0\.8\.1\] - \d{4}-\d{2}-\d{2}$`),
+			subWants: map[string][]string{
+				"### Changed": {
+					"No Raft Protocol change",
+					"41",
+					"0.8.0",
+					"go-sql-driver/mysql",
+					"go-sdk",
+					"x/crypto",
+					"grpc",
+				},
+			},
+		},
 		{
 			version:          "0.8.0",
 			headingRe:        regexp.MustCompile(`^## \[0\.8\.0\] - \d{4}-\d{2}-\d{2}$`),
