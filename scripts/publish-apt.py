@@ -731,6 +731,32 @@ def _try_acquire_lease(
         return False
 
 
+def _acquire_lease_with_wait(
+    storage,
+    owner: str,
+    ttl_seconds: float,
+    confirm_seconds: float,
+    poll_base: float,
+    poll_max: float,
+    rng: random.Random,
+) -> bool:
+    deadline = time.monotonic() + ttl_seconds
+    step = 0
+    while True:
+        if _try_acquire_lease(storage, owner, ttl_seconds, confirm_seconds):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        step += 1
+        if poll_max > 0 and poll_base > 0:
+            cap = min(poll_base, poll_max)
+            time.sleep(rng.uniform(cap * 0.5, cap))
+        elif confirm_seconds > 0:
+            time.sleep(confirm_seconds)
+        else:
+            time.sleep(0.02)
+
+
 def _release_lease(storage, owner: str) -> None:
     try:
         raw = storage.get(LOCK_KEY)
@@ -820,11 +846,13 @@ def publish_repo(
         lease_held = False
         try:
             if lease_ttl_seconds > 0:
-                if not _try_acquire_lease(storage, owner, lease_ttl_seconds, lease_confirm_seconds):
-                    last_errors = ["concurrent publish lease held on origin"]
+                poll_base = min(retry_base_delay, 10.0) if retry_base_delay > 0 else 0.05
+                poll_max = min(retry_max_delay, 15.0) if retry_max_delay > 0 else 0.1
+                if not _acquire_lease_with_wait(
+                    storage, owner, lease_ttl_seconds, lease_confirm_seconds, poll_base, poll_max, rand
+                ):
+                    last_errors = ["timed out waiting for concurrent publish lease on origin"]
                     print(f"attempt {attempt}/{max_attempts}: {last_errors[0]}; retrying", file=sys.stderr)
-                    if attempt < max_attempts:
-                        _sleep_backoff(retry_base_delay, retry_max_delay, attempt, rand)
                     continue
                 lease_held = True
 
