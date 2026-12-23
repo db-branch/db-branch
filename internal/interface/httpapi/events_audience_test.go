@@ -72,7 +72,7 @@ func TestHTTPAPI_SSEは権限のない人へ他人や管理用のイベントを
 	bus.PublishTo(operation.Audience{Open: true}, "stop", nil)
 
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	for _, c := range []struct {
 		tok  string
@@ -103,7 +103,7 @@ func TestHTTPAPI_ブランチの更新と削除は所有者宛てに届き他人
 	f.srv.Bus.PublishTo(operation.Audience{Open: true}, "stop", nil)
 
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	for _, c := range []struct {
 		tok  string
 		want string
@@ -127,7 +127,7 @@ func TestHTTPAPI_SSEはチームの人へ互いのイベントを流しログイ
 	f.srv.Bus.PublishTo(operation.Audience{Open: true}, "stop", nil)
 
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	if got := strings.Join(sseTypes(t, srv, "t-bob", "1")("stop"), ","); got != "operation.updated" {
 		t.Errorf("teammate receives %q", got)
 	}
@@ -145,7 +145,7 @@ func TestHTTPAPI_SSEはチームの人へ互いのイベントを流しログイ
 func TestHTTPAPI_再起動後でも削除イベントは所有者とopenの閲覧者に届く(t *testing.T) {
 	f := ownedFixture(t) // alices (private) and opened (open) exist; nothing was published since "boot"
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	bob, alice := sseStream(t, srv, "t-bob", ""), sseStream(t, srv, "t-alice", "")
 
 	ctx := context.Background()
@@ -168,7 +168,7 @@ func TestHTTPAPI_再起動後でも削除イベントは所有者とopenの閲�
 func TestHTTPAPI_openから非公開にしたブランチは閲覧者の一覧から消える(t *testing.T) {
 	f := ownedFixture(t)
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	bob := sseStream(t, srv, "t-bob", "")
 
 	f.branches.mu.Lock()
@@ -189,7 +189,7 @@ func TestHTTPAPI_初期化前のストリームは次の接続で宛先を覚え
 	ready := f.srv.Branches
 	f.srv.Branches = func() (httpapi.Branches, error) { return nil, errors.New("not initialized") }
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	first := sseStream(t, srv, "t-full", "")
 	f.srv.Bus.PublishTo(operation.Audience{Open: true}, "stop", nil)
 	first("stop")
@@ -213,7 +213,7 @@ func TestHTTPAPI_宛先にアクションを持つイベントはそのアクシ
 	f.srv.Bus.PublishTo(operation.Audience{Action: "runtime.read"}, "runtime.updated", "x")
 	f.srv.Bus.PublishTo(operation.Audience{Open: true}, "stop", nil)
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	if got := strings.Join(sseTypes(t, srv, "t-bob", "1")("stop"), ","); got != "runtime.updated" {
 		t.Errorf("bob receives %q", got)
 	}
@@ -234,7 +234,7 @@ func TestHTTPAPI_SSE中に無効化された利用者のストリームは閉じ
 	res.active.Store(true)
 	f.srv.Ext = ext.Module{PrincipalResolver: res}
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -282,7 +282,7 @@ func TestHTTPAPI_SSEはBase制限サービスTokenへ許可Base以外のイベ�
 	}
 
 	srv := httptest.NewServer(f.srv.Handler(false))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	// Connect SSE client BEFORE events happen so seedBranchAudiences also records ana-open / ana-alice.
 	sCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
