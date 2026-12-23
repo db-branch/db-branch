@@ -91,16 +91,14 @@ jobs:
           want=$(tr -d ' \n' < packaging/apt-signing-key.fpr)
           [ "$fpr" = "$want" ] || { echo "imported key $fpr is not the pinned key $want"; exit 1; }
           echo "APT_KEY=$fpr" >> "$GITHUB_ENV"
-      - name: Keep the versions that are already published
-        run: scripts/apt-restore-pool.sh https://apt.db-branch.com dist/apt
-      - name: Build and sign the repository
+      - name: Build package indexes for this release
         run: make apt-repo APT_KEY="$APT_KEY"
+      - name: Publish to R2 (merge with live index, sign, and verify)
+        run: python3 scripts/publish-apt.py dist/apt --key "$APT_KEY" --discontinued scripts/apt-discontinued-packages
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: apt-repo
           path: dist/apt
-      - name: Publish to R2
-        run: python3 scripts/publish-apt.py dist/apt
       - name: Check the published repository like a user would
         run: |
           version=${GITHUB_REF_NAME#v}

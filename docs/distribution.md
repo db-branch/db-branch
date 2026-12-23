@@ -42,11 +42,10 @@ sudo apt upgrade                    # db-branch と導入済みの db-branch-* �
 - CI（`.github/workflows/release.yml`）: `v*` のタグを push すると、両アーキテクチャの .deb（`make deb-oss`: `db-branch` と `db-branch-proxysql`。マスカーの各モジュールは別リポジトリで配布）を作り、`release` 環境の `publish` ジョブが次を行う。タイマーでの定期実行はない。
   1. タグが main の履歴にあることを確かめる
   2. 署名鍵を取り込み、`packaging/apt-signing-key.fpr` に書いた指紋と同じ鍵か確かめる（違えば止まる）
-  3. 公開済みの索引から、これまでの版を取り込む（`scripts/apt-restore-pool.sh`。古い版が消えない）
-  4. `make apt-repo` で署名した索引を作る
-  5. R2 に上げる（`scripts/publish-apt.py`。`pool/` の新しいファイルを先に、索引を次に、`InRelease` を最後に。`pool/` は 1 年の immutable、索引と公開鍵は 60 秒のキャッシュ）
-  6. 公開されたリポジトリに、利用者と同じ手順で `apt-get update` と `download` をして確かめる
-  7. 続いて `deb-release` ジョブが GitHub Release へ `.deb`（`db-branch` / `db-branch-proxysql`、amd64/arm64）と `SHA256SUMS` / `SHA256SUMS.asc` を添付する（`v1` 以降等で `client-release` も走る場合は `deb-release` の後に実行し、`SHA256SUMS` に `.deb` とクライアント書庫の両方を含めて署名・更新する）
+  3. `make apt-repo` で今回リリースする `.deb`（および ProxySQL）を `dist/apt/pool/` に配置し、今回分の索引と公開鍵を作る
+  4. `scripts/publish-apt.py --key "$APT_KEY"` で R2 に上げる。`pool/` の新しいファイル（1 年の immutable）と公開鍵を先に上げたあと、CDN キャッシュを通さず R2 から直接 `Packages` を読み直して今回のパッケージをマージ（同一 `Package` / `Version` / `Architecture` の重複除去および提供終了パッケージ除外）・`Release` / `Release.gpg` / `InRelease` 署名を行い、アップロード直前にも R2 上の `Packages` が変わっていないか確認する。`Packages*` → `Release` → `Release.gpg` → `InRelease` の順で上げたあと（60 秒キャッシュ）、R2 から直接読み直して（直後と一定時間後の 2 回）自分の版と他パッケージの最新版が残っていること・署名とハッシュが整合していることを検証し、欠けていれば最大 5 回（間にゆらぎ付き待機）読み直しからやり直す（上限到達時は失敗終了）
+  5. 公開されたリポジトリに、利用者と同じ手順で `apt-get update` と `download` をして確かめる
+  6. 続いて `deb-release` ジョブが GitHub Release へ `.deb`（`db-branch` / `db-branch-proxysql`、amd64/arm64）と `SHA256SUMS` / `SHA256SUMS.asc` を添付する（`v1` 以降等で `client-release` も走る場合は `deb-release` の後に実行し、`SHA256SUMS` に `.deb` とクライアント書庫の両方を含めて署名・更新する）
 
 ## 公開先と設定
 

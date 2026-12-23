@@ -968,3 +968,22 @@ func TestCI_lintジョブでdocsOnly時はスキップしGitHub公式Actionの�
 			hasFullCheckout, hasSetupGo, hasMakeLint, hasPushFallback)
 	}
 }
+
+func TestReleaseWorkflow_publishジョブはR2直読みマージ検証付き公開スクリプトを呼ぶ(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if strings.Contains(s, "apt-restore-pool.sh") {
+		t.Errorf("release.yml must not restore pool via CDN before publish-apt.py")
+	}
+	for _, want := range []string{
+		`python3 scripts/publish-apt.py dist/apt --key "$APT_KEY" --discontinued scripts/apt-discontinued-packages`,
+		"GPG_PASSPHRASE:",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("release.yml missing %q", want)
+		}
+	}
+}
