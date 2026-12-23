@@ -242,10 +242,6 @@ func remoteFixture(t *testing.T) (*fixture, *fakeCluster) {
 	f := newFixture(t)
 	c := &fakeCluster{}
 	f.srv.Cluster = c
-	// The fake never replicates its operations here; do not wait the full time.
-	old := httpapi.ForwardWait
-	httpapi.ForwardWait = 300 * time.Millisecond
-	t.Cleanup(func() { httpapi.ForwardWait = old })
 	f.branches.bases["far"] = domain.Base{Name: name("far"), Node: "n2", Runtime: mysql84, Status: domain.BaseReady, Snapshots: []domain.BaseSnapshot{{Name: "s1"}}}
 	f.branches.branches["there"] = domain.Branch{Name: name("there"), Base: name("far"), Node: "n2", Runtime: mysql84, Status: domain.BranchReady, Port: 40000, User: "branch", Password: "pw"}
 	return f, c
@@ -395,6 +391,9 @@ func Test操作を記録できなければ始めない(t *testing.T) {
 
 func Test転送先で始まった操作がこのノードに届くまで待って返す(t *testing.T) {
 	f, _ := remoteFixture(t)
+	old := httpapi.ForwardWait
+	httpapi.ForwardWait = 300 * time.Millisecond
+	t.Cleanup(func() { httpapi.ForwardWait = old })
 	store := &operation.MemoryStore{}
 	f.srv.Ops = &operation.Manager{Store: store, Clock: time.Now}
 	go func() {
@@ -416,6 +415,9 @@ func Test転送先で始まった操作がこのノードに届くまで待っ�
 
 func Test届かなくても待つのは一定時間まで(t *testing.T) {
 	f, _ := remoteFixture(t)
+	old := httpapi.ForwardWait
+	httpapi.ForwardWait = 50 * time.Millisecond
+	t.Cleanup(func() { httpapi.ForwardWait = old })
 	began := time.Now()
 	if resp, _ := f.do(t, "POST", "/v1/branches/there/reset", nil); resp.StatusCode != 202 {
 		t.Errorf("status = %d", resp.StatusCode)
