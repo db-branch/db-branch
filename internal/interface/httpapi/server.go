@@ -846,7 +846,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
-		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, domain.ErrInvalidIdlePause), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
+		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, domain.ErrInvalidIdlePause), errors.Is(err, domain.ErrInvalidQuota), errors.Is(err, domain.ErrInvalidDatabase), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ext.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())

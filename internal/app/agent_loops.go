@@ -33,7 +33,13 @@ func expireLoop(ctx context.Context, log *slog.Logger, every time.Duration, f fu
 }
 
 func expireOnce(ctx context.Context, log *slog.Logger, a *App) {
-	svc, _ := a.Branches()
+	svc, err := a.Branches()
+	if err != nil {
+		if log != nil {
+			log.Debug("expiring branches skipped", "err", err)
+		}
+		return
+	}
 	deleted, err := svc.Expire(ctx)
 	for _, n := range deleted {
 		log.Info("branch expired", "branch", n.String())

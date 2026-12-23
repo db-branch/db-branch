@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **Concurrent APT repository publish race (`scripts/publish-apt.py`, `.github/workflows/release.yml`)**: read live `Packages` indexes directly from R2 origin immediately before signing and uploading, merge new packages with deduplication, and verify origin consistency after upload with jittered retries so simultaneous core and module releases no longer overwrite each other.
+- **Pre-initialization safety & audit logging**: prevented branch expiration checks from panicking and runtime removal from deleting installed runtimes before `db-branch init` completes, and logged audit sink write errors during periodic disk usage collection.
+- **HTTP validation error status**: mapped invalid quota and invalid database name errors to `400 invalid_request` in the HTTP API error handler instead of `500 internal`.
 
 ## [0.8.1] - 2026-12-17
 
