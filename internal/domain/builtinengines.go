@@ -76,7 +76,7 @@ func postgresSpec() EngineSpec {
 		CheckUpgradePath: checkPostgresPath,
 		// PostgreSQL clients land in the maintenance database "postgres".
 		FormatDSN: func(host string, port int, user, password string) string {
-			return formatDSN(Postgres, host, port, user, password, "/postgres")
+			return formatDSN(Postgres, host, port, user, password, "/"+DefaultPostgresDB)
 		},
 	}
 }

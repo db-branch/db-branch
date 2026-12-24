@@ -148,7 +148,7 @@ func TestForkBranch_ReplayNote失敗時と後処理失敗時は子を完全に�
 
 		z2 := newZEnv(t)
 		z2.history(t)
-		z2.svc.Store = failPutOnReadyStore{Store: z2.store, err: errors.New("raft lost")}
+		z2.svc.Store = &failingStore{Store: z2.store, failOn: "put-branch-ready", err: errors.New("raft lost")}
 		child2, err := z2.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{
 			Source: name("x"), Name: name("c"), Checkpoint: "c1", CleanupOnFail: true,
 		}, nil)
@@ -166,7 +166,7 @@ func TestForkBranch_ReplayNote失敗時と後処理失敗時は子を完全に�
 		z.svc.AfterRestore = func(context.Context, domain.Branch, string) error {
 			return errors.New("replay boom")
 		}
-		z.svc.Store = failDeleteStore{Store: z.store, err: errors.New("delete failed")}
+		z.svc.Store = &failingStore{Store: z.store, deleteBranchErr: errors.New("delete failed")}
 		child, err := z.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{
 			Source: name("x"), Name: name("c"), Checkpoint: "c1", ReplayNote: `{"v":1}`, CleanupOnFail: true,
 		}, nil)

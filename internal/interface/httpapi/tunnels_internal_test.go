@@ -19,7 +19,7 @@ import (
 )
 
 type errCluster struct {
-	Cluster
+	noopCluster
 }
 
 func (errCluster) Status(context.Context) (ClusterStatus, error) {

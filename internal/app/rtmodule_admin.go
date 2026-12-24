@@ -345,10 +345,3 @@ func runtimeEngine(raw string) domain.Engine {
 	eng, _, _ := strings.Cut(raw, "@")
 	return domain.Engine(eng)
 }
-
-// isClustered reports whether this node is a cluster member. An unreadable
-// cluster config counts as clustered: warning too often beats not warning.
-func isClustered(cfg config.Config) bool {
-	cc, err := LoadClusterConfig(cfg)
-	return err != nil || cc != nil
-}

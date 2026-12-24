@@ -16,9 +16,11 @@ import (
 	"github.com/db-branch/db-branch/pkg/ext"
 )
 
+const defaultExpireEvery = 30 * time.Second
+
 func expireLoop(ctx context.Context, log *slog.Logger, every time.Duration, f func()) {
 	if every == 0 {
-		every = 30 * time.Second
+		every = defaultExpireEvery
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -294,7 +296,7 @@ func autoPauseLoop(ctx context.Context, mon *dbbranch.AutoPauseMonitor, interval
 		return
 	}
 	for {
-		d := time.Minute
+		d := defaultAutoPauseCheckInterval
 		if intervalFn != nil {
 			if v := intervalFn(); v > 0 {
 				d = v

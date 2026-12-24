@@ -905,7 +905,7 @@ func TestRecover_統計更新中にエージェントが再起動したらバッ
 	z3.store = z2.store
 	z3.sim = z2.sim
 	z3.wire(z3.svc)
-	z3.svc.Store = crashStore{z2.store, z3.crash}
+	z3.svc.Store = &failingStore{Store: z2.store, onPutBranch: func(domain.Branch) error { return z3.crash.step() }}
 	z3.svc.Servers[domain.Postgres] = z3.server
 	z3.svc.Runtimes = z2.svc.Runtimes
 	z3.svc.Pool = z2.svc.Pool

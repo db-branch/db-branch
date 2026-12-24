@@ -43,19 +43,6 @@ func (s crashServer) Stop(ctx context.Context, sp domain.Server, m domain.StopMo
 	return s.fakeServer.Stop(ctx, sp, m)
 }
 
-// crashStore lets the crash strike between state changes.
-type crashStore struct {
-	domain.Store
-	c *crasher
-}
-
-func (s crashStore) PutBranch(ctx context.Context, b domain.Branch) error {
-	if err := s.c.step(); err != nil {
-		return err
-	}
-	return s.Store.PutBranch(ctx, b)
-}
-
 // zenv is an environment on the ZFS simulation with checkpoint support.
 type zenv struct {
 	*env
@@ -71,7 +58,7 @@ func newZEnv(t *testing.T) *zenv {
 	z.sim = newZsim(e.j, t.TempDir(), func() time.Time { return e.now }, z.crash)
 	z.wire(e.svc)
 	e.svc.Servers = map[domain.Engine]domain.DBServer{domain.MySQL: crashServer{e.server, z.crash}}
-	e.svc.Store = crashStore{e.store, z.crash}
+	e.svc.Store = &failingStore{Store: e.store, onPutBranch: func(domain.Branch) error { return z.crash.step() }}
 	return z
 }
 

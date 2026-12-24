@@ -429,13 +429,6 @@ func (z *zenv) promoted() bool {
 	return !strings.HasPrefix(o, history+"/") && strings.HasPrefix(o, "tank/db-branch/bases/")
 }
 
-// stuckSnapshots is storage that cannot destroy snapshots.
-type stuckSnapshots struct{ *zsim }
-
-func (stuckSnapshots) DestroySnapshot(context.Context, domain.Snapshot) error {
-	return errors.New("dataset is busy")
-}
-
 func TestRestoreCheckpoint_復元後のデータセットにもrefquotaを設定する(t *testing.T) {
 	z := newZEnv(t)
 	z.svc.ResourceLimits = func() dbbranch.Limits { return dbbranch.Limits{RefQuotaBytes: 3 << 30} }

@@ -74,9 +74,9 @@ func TestMySQL_ValidateConfigは版ごとのコマンドを呼び出し失敗時
 	}
 	// Inject a specific mysqld error via failOn override.
 	f.srv.Run = &validateErrRunner{
-		inner:   f.sys,
-		trigger: "--validate-config",
-		stderr:  "[ERROR] [MY-000067] [Server] unknown variable 'bad_var=1'.",
+		fakeSystem: f.sys,
+		trigger:    "--validate-config",
+		stderr:     "[ERROR] [MY-000067] [Server] unknown variable 'bad_var=1'.",
 	}
 	err := f.srv.ValidateConfig(ctx, f.spec)
 	if !errors.Is(err, domain.ErrInvalidConfigOverride) {
@@ -220,7 +220,7 @@ func TestMySQL_起動失敗時に上書き由来のエラーなら層と行を�
 }
 
 type validateErrRunner struct {
-	inner   *fakeSystem
+	*fakeSystem
 	trigger string
 	stderr  string
 }
@@ -229,14 +229,10 @@ func (r *validateErrRunner) Run(ctx context.Context, name string, args ...string
 	return r.RunInputEnv(ctx, nil, nil, name, args...)
 }
 
-func (r *validateErrRunner) RunInput(ctx context.Context, in io.Reader, name string, args ...string) ([]byte, error) {
-	return r.inner.RunInputEnv(ctx, nil, in, name, args...)
-}
-
 func (r *validateErrRunner) RunInputEnv(ctx context.Context, env []string, in io.Reader, name string, args ...string) ([]byte, error) {
 	call := filepath.Base(name) + " " + strings.Join(args, " ")
 	if strings.Contains(call, r.trigger) {
 		return []byte(r.stderr), &execx.Error{Command: call, Stderr: r.stderr, Err: errors.New("exit 1")}
 	}
-	return r.inner.RunInputEnv(ctx, env, in, name, args...)
+	return r.fakeSystem.RunInputEnv(ctx, env, in, name, args...)
 }

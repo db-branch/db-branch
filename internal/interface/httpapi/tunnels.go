@@ -158,7 +158,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		"expires_in": int(cfg.HandshakeTimeout.Seconds()),
 		"max_ttl":    int(cfg.MaxTTL.Seconds()),
 		"engine":     sess.Engine,
-		"host":       "127.0.0.1",
+		"host":       domain.LoopbackHost,
 		"database":   sess.Database,
 		"user":       sess.User,
 		"password":   sess.Password,

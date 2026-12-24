@@ -16,6 +16,7 @@ import (
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 	"github.com/db-branch/db-branch/internal/usecase/notify"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
+	"github.com/db-branch/db-branch/internal/usecase/usage"
 )
 
 // newInt64 and newBool make the atomics that back live settings.
@@ -112,7 +113,7 @@ var refQuotaGB, maxPerUser, maxBranchTTL = newInt64(0), newInt64(0), newInt64(0)
 var quotaBranchGB, quotaUserGB, quotaTeamGB = newInt64(0), newInt64(0), newInt64(0)
 var quotaWarnPercent = newInt64(domain.DefaultQuotaWarnPercent)
 var quotaHardLimit = newBool(false)
-var usageCollectEvery = newInt64(int64(60 * time.Second))
+var usageCollectEvery = newInt64(int64(usage.DefaultCollectInterval))
 var quotaUserLimits, quotaTeamLimits atomic.Value
 
 // refreshMaxGB follows the base.refresh_max_gb setting.
@@ -145,9 +146,11 @@ var pruneSnapshots = newBool(true)
 
 // Auto-pause settings follow auto_pause.idle_after (0 = disabled) and
 // auto_pause.check_interval (default 1m).
+const defaultAutoPauseCheckInterval = time.Minute
+
 var (
 	autoPauseIdleAfter     = newInt64(0)
-	autoPauseCheckInterval = newInt64(int64(time.Minute))
+	autoPauseCheckInterval = newInt64(int64(defaultAutoPauseCheckInterval))
 	autoPauseKick          = make(chan struct{}, 1)
 )
 

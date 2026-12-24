@@ -19,7 +19,7 @@ import (
 
 // Target is where and as whom to run.
 type Target struct {
-	Engine   string // "mysql" or "postgres"
+	Engine   string // "mysql", "mariadb", or "postgres"
 	Host     string
 	Port     int
 	Database string
@@ -57,19 +57,19 @@ func (r Runner) open(t Target) (*sql.DB, error) {
 		open = sql.Open
 	}
 	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
-	switch t.Engine {
-	case "mysql", "mariadb":
+	switch domain.Engine(t.Engine) {
+	case domain.MySQL, domain.MariaDB:
 		c := mysql.NewConfig()
 		c.User, c.Passwd, c.Net, c.Addr = t.User, t.Password, "tcp", addr
 		c.DBName = t.Database
 		c.Timeout = 10 * time.Second
 		return open("mysql", c.FormatDSN())
-	case "postgres":
+	case domain.Postgres:
 		db := t.Database
 		if db == "" {
-			db = "postgres"
+			db = domain.DefaultDBForEngine(domain.Postgres)
 		}
-		u := url.URL{Scheme: "postgres", User: url.UserPassword(t.User, t.Password), Host: addr, Path: "/" + db, RawQuery: "sslmode=disable&connect_timeout=10"}
+		u := url.URL{Scheme: string(domain.Postgres), User: url.UserPassword(t.User, t.Password), Host: addr, Path: "/" + db, RawQuery: "sslmode=disable&connect_timeout=10"}
 		return open("pgx", u.String())
 	}
 	return nil, fmt.Errorf("unsupported engine %q", t.Engine)
@@ -123,7 +123,7 @@ func scanSQLTokens(q, engine string) []sqlToken {
 			i += 2
 			continue
 		}
-		if (strings.HasPrefix(q[i:], "--") && isLineCommentDash(q, i, engine)) || (c == '#' && engine != "postgres") {
+		if (strings.HasPrefix(q[i:], "--") && isLineCommentDash(q, i, engine)) || (c == '#' && !isPostgres(engine)) {
 			if nl := strings.IndexByte(q[i:], '\n'); nl >= 0 {
 				i += nl + 1
 			} else {
@@ -144,11 +144,11 @@ func scanSQLTokens(q, engine string) []sqlToken {
 			continue
 		}
 		if c == '\'' || c == '"' || c == '`' {
-			backslashEscape := c != '`' && (engine != "postgres" || (c == '\'' && isPGCEscape(q, i)))
+			backslashEscape := c != '`' && (!isPostgres(engine) || (c == '\'' && isPGCEscape(q, i)))
 			i = skipQuoted(q, i, c, backslashEscape)
 			continue
 		}
-		if c == '$' && engine == "postgres" {
+		if c == '$' && isPostgres(engine) {
 			if next, ok := skipDollarQuoted(q, i); ok {
 				i = next
 				continue
@@ -181,7 +181,11 @@ func scanSQLTokens(q, engine string) []sqlToken {
 }
 
 func isMySQLLike(engine string) bool {
-	return engine == "mysql" || engine == "mariadb"
+	return domain.Engine(engine).IsMySQLLike()
+}
+
+func isPostgres(engine string) bool {
+	return domain.Engine(engine) == domain.Postgres
 }
 
 func isLineCommentDash(q string, i int, engine string) bool {
@@ -335,7 +339,7 @@ func (r Runner) QueryHook() func(context.Context, domain.Server, domain.QueryReq
 	return func(ctx context.Context, s domain.Server, q domain.QueryRequest) (domain.QueryResult, error) {
 		host := q.Host
 		if host == "" {
-			host = "127.0.0.1"
+			host = domain.LoopbackHost
 		}
 		res, err := r.Run(ctx, Target{Engine: string(s.Runtime.Engine), Host: host, Port: s.Port, Database: q.Database, User: q.User, Password: q.Password}, q.SQL, q.MaxRows)
 		if err != nil {

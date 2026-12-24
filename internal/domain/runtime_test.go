@@ -92,3 +92,24 @@ func TestRuntimeRef_UnmarshalTextは未登録エンジンでも構文が正し�
 		}
 	}
 }
+
+func TestEngineDefaultsAndHelpers_ループバックとエンジン判定と既定DBを返す(t *testing.T) {
+	if domain.LoopbackHost != "127.0.0.1" {
+		t.Fatalf("LoopbackHost = %q, want 127.0.0.1", domain.LoopbackHost)
+	}
+	if domain.DefaultPostgresDB != "postgres" {
+		t.Fatalf("DefaultPostgresDB = %q, want postgres", domain.DefaultPostgresDB)
+	}
+	if !domain.MySQL.IsMySQLLike() || !domain.MariaDB.IsMySQLLike() || domain.Postgres.IsMySQLLike() || domain.Engine("mongodb").IsMySQLLike() {
+		t.Fatalf("IsMySQLLike mismatch: mysql=%v mariadb=%v postgres=%v", domain.MySQL.IsMySQLLike(), domain.MariaDB.IsMySQLLike(), domain.Postgres.IsMySQLLike())
+	}
+	if got := domain.DefaultDBForEngine(domain.Postgres); got != "postgres" {
+		t.Fatalf("DefaultDBForEngine(postgres) = %q, want postgres", got)
+	}
+	if got := domain.DefaultDBForEngine(domain.MySQL); got != "" {
+		t.Fatalf("DefaultDBForEngine(mysql) = %q, want empty", got)
+	}
+	if got := domain.DefaultDBForEngine(domain.MariaDB); got != "" {
+		t.Fatalf("DefaultDBForEngine(mariadb) = %q, want empty", got)
+	}
+}

@@ -23,11 +23,6 @@ func (s *Server) preferences(ctx context.Context, principal string) map[string]s
 	return v
 }
 
-// language is the principal's chosen language ("" when none or unknown).
-func (s *Server) language(ctx context.Context, principal string) string {
-	return s.preferences(ctx, principal)["language"]
-}
-
 func (s *Server) getPreferences(w http.ResponseWriter, r *http.Request) {
 	if s.Preferences == nil {
 		writeError(w, http.StatusServiceUnavailable, "not_initialized", "preferences are not available on this node")

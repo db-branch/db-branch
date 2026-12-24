@@ -12,20 +12,17 @@ import (
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
-	"github.com/db-branch/db-branch/internal/usecase/membership"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 )
 
 type maskTestCluster struct {
+	noopCluster
 	forwarded []string
 	peer      http.Handler
 }
 
 func (c *maskTestCluster) Status(context.Context) (ClusterStatus, error) {
 	return ClusterStatus{Mode: "cluster", Leader: "node1"}, nil
-}
-func (c *maskTestCluster) NewToken(context.Context, time.Duration) (string, time.Time, error) {
-	return "", time.Time{}, nil
 }
 func (c *maskTestCluster) Forward(node string) (http.Handler, error) {
 	if c.peer != nil {
@@ -37,18 +34,6 @@ func (c *maskTestCluster) Forward(node string) (http.Handler, error) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"id":"op_remote"}`))
 	}), nil
-}
-func (c *maskTestCluster) NodeHost(string) string                          { return "" }
-func (c *maskTestCluster) BranchUsage(string, string) (domain.Usage, bool) { return domain.Usage{}, false }
-func (c *maskTestCluster) NodeCheckpoints(string) bool                     { return false }
-func (c *maskTestCluster) AddRuntime(context.Context, domain.RuntimeRef) error {
-	return nil
-}
-func (c *maskTestCluster) RemoveRuntime(context.Context, domain.RuntimeRef) error {
-	return nil
-}
-func (c *maskTestCluster) RemoveNode(context.Context, string, bool) (membership.RemoveReport, error) {
-	return membership.RemoveReport{}, nil
 }
 
 type maskTestBranches struct {
