@@ -1,6 +1,9 @@
 package mysql_test
 
 import (
+	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -92,7 +95,7 @@ func TestCheckUpgrade_8_4へはnative_passwordのユーザーを警告してプ�
 	if !ok || w.Level != domain.LevelWarning || !strings.Contains(w.Message, "'app'@'%'") || !plan.LegacyAuth {
 		t.Errorf("plan = %+v", plan)
 	}
-	if !f.sys.called("mysqld --defaults-file=") || !f.sys.called("mysqld --defaults-file="+filepath.Join(f.state, f.spec.ID, "my.cnf.check")+" --validate-config --user=db-branch") {
+	if !calledWith(f, "mysqld --defaults-file=", "--validate-config --user=db-branch") {
 		t.Errorf("config was not validated: %q", f.sys.calls)
 	}
 }
@@ -331,7 +334,7 @@ func TestCheckUpgrade_5系で該当がなければ何も言わず_設定の確�
 	if len(plan.Findings) != 0 {
 		t.Errorf("findings = %+v", plan.Findings)
 	}
-	if !f.sys.called("mysqld --defaults-file=" + filepath.Join(f.state, f.spec.ID, "my.cnf.check") + " --validate-config") {
+	if !calledWith(f, "mysqld --defaults-file=", "--validate-config") {
 		t.Errorf("config was not validated: %q", f.sys.calls)
 	}
 }
@@ -349,11 +352,10 @@ func TestCheckUpgrade_8_0より前の新しいバージョンには_validate_con
 	if _, err := f.srv.CheckUpgrade(ctx, f.spec, mysqlRT("5.7.44"), domain.Login{User: "branch-x"}); err != nil {
 		t.Fatal(err)
 	}
-	check := filepath.Join(f.state, f.spec.ID, "my.cnf.check")
-	if !f.sys.called("mysqld --defaults-file=" + check + " --user=db-branch --help --verbose") {
+	if !calledWith(f, "mysqld --defaults-file=", "--user=db-branch --help --verbose") {
 		t.Errorf("5.7 should check its options with --help --verbose: %q", f.sys.calls)
 	}
-	if f.sys.called("mysqld --defaults-file=" + check + " --validate-config") {
+	if f.sys.called("--validate-config") {
 		t.Errorf("5.7 does not know --validate-config (it would start the server): %q", f.sys.calls)
 	}
 	// 8.0.16 and later keep the exact check.
@@ -361,7 +363,7 @@ func TestCheckUpgrade_8_0より前の新しいバージョンには_validate_con
 	if _, err := g.srv.CheckUpgrade(ctx, g.spec, mysqlRT("8.0.46"), domain.Login{User: "branch-x"}); err != nil {
 		t.Fatal(err)
 	}
-	if !g.sys.called("mysqld --defaults-file=" + filepath.Join(g.state, g.spec.ID, "my.cnf.check") + " --validate-config --user=db-branch") {
+	if !calledWith(g, "mysqld --defaults-file=", "--validate-config --user=db-branch") {
 		t.Errorf("8.0: %q", g.sys.calls)
 	}
 }
@@ -405,5 +407,127 @@ func TestStartUpgraded_mysql_upgradeが失敗したらエラーにする(t *test
 	f.sys.failOn = "mysql_upgrade --socket"
 	if _, err := f.srv.StartUpgraded(ctx, f.spec, domain.Login{User: "branch-x"}); err == nil || !strings.Contains(err.Error(), "mysql_upgrade") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+type captureCheckConfigRunner struct {
+	inner      *fakeSystem
+	checkPath  string
+	checkCnf   string
+}
+
+func (r *captureCheckConfigRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--defaults-file=") {
+			r.checkPath = strings.TrimPrefix(a, "--defaults-file=")
+			b, _ := os.ReadFile(r.checkPath)
+			r.checkCnf = string(b)
+		}
+	}
+	return r.inner.Run(ctx, name, args...)
+}
+
+func (r *captureCheckConfigRunner) RunInput(ctx context.Context, in io.Reader, name string, args ...string) ([]byte, error) {
+	return r.inner.RunInput(ctx, in, name, args...)
+}
+
+func (r *captureCheckConfigRunner) RunInputEnv(ctx context.Context, env []string, in io.Reader, name string, args ...string) ([]byte, error) {
+	return r.inner.RunInputEnv(ctx, env, in, name, args...)
+}
+
+func TestCheckUpgrade_設定検査は一時ディレクトリを使いインスタンスディレクトリに書かない_MariaDBのsecure_file_privも書き換える(t *testing.T) {
+	f := mariaFixture(t, "10.11.20")
+	cap := &captureCheckConfigRunner{inner: f.sys}
+	f.srv.Run = cap
+
+	plan, err := f.srv.CheckUpgrade(ctx, f.spec, domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, domain.Login{})
+	if err != nil {
+		t.Fatalf("CheckUpgrade: %v", err)
+	}
+	if domain.HasErrors(plan.Findings) {
+		t.Fatalf("unexpected error findings: %+v", plan.Findings)
+	}
+	if cap.checkPath == "" {
+		t.Fatal("expected --defaults-file to be passed")
+	}
+	if strings.HasPrefix(cap.checkPath, f.state) {
+		t.Errorf("check file %q must be in a temp dir, not instance dir %q", cap.checkPath, f.state)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, f.spec.ID, "my.cnf.check")); !os.IsNotExist(err) {
+		t.Errorf("my.cnf.check should not exist in instance dir, stat err = %v", err)
+	}
+	if _, err := os.Stat(cap.checkPath); !os.IsNotExist(err) {
+		t.Errorf("temp check file %q was not cleaned up", cap.checkPath)
+	}
+	wantSecure := "secure_file_priv=" + filepath.Dir(cap.checkPath)
+	if !strings.Contains(cap.checkCnf, wantSecure+"\n") {
+		t.Errorf("MariaDB check config missing %q:\n%s", wantSecure, cap.checkCnf)
+	}
+	if strings.Contains(cap.checkCnf, "log-error=") {
+		t.Errorf("check config should strip log-error:\n%s", cap.checkCnf)
+	}
+}
+
+func TestCheckUpgrade_validateExactOptionsで未知キーや省略形と廃止オプションを拒否する(t *testing.T) {
+	helpOut := strings.Join([]string{
+		"mysqld  Ver 8.4.13 for Linux on x86_64",
+		"  --max-connections=# The number of simultaneous clients allowed",
+		"  --binlog-expire-logs-seconds=# Expire seconds",
+	}, "\n")
+
+	// Abbreviated option in BaseConfig must be rejected by validateExactOptions.
+	fAbbr := newFixture(t)
+	fAbbr.srv.Run = &helpRunner{fakeSystem: fAbbr.sys, helpOut: helpOut}
+	fAbbr.spec.BaseConfig = "max-connect=200\n"
+	planAbbr, err := fAbbr.srv.CheckUpgrade(ctx, fAbbr.spec, mysqlRT("8.4.13"), domain.Login{})
+	if err != nil {
+		t.Fatalf("CheckUpgrade: %v", err)
+	}
+	if e, ok := finding(planAbbr.Findings, domain.CodeConfigInvalid); !ok || e.Level != domain.LevelError || !strings.Contains(e.Message, "max-connect") {
+		t.Errorf("expected abbreviated option to be rejected, got %+v", planAbbr.Findings)
+	}
+
+	// Removed option in BaseConfig dropped by adaptConfigEntries is also rejected against target 8.4 knownOptions.
+	fDropped := newFixture(t)
+	fDropped.srv.Run = &helpRunner{fakeSystem: fDropped.sys, helpOut: helpOut}
+	fDropped.spec.BaseConfig = "default_authentication_plugin=mysql_native_password\n"
+	planDropped, err := fDropped.srv.CheckUpgrade(ctx, fDropped.spec, mysqlRT("8.4.13"), domain.Login{})
+	if err != nil {
+		t.Fatalf("CheckUpgrade: %v", err)
+	}
+	if e, ok := finding(planDropped.Findings, domain.CodeConfigInvalid); !ok || e.Level != domain.LevelError || !strings.Contains(e.Message, "default_authentication_plugin") {
+		t.Errorf("expected dropped removed option to be rejected, got %+v", planDropped.Findings)
+	}
+
+	// Adapted option whose target option exists in 8.4 passes.
+	fAdapted := newFixture(t)
+	fAdapted.srv.Run = &helpRunner{fakeSystem: fAdapted.sys, helpOut: helpOut}
+	fAdapted.spec.BaseConfig = "expire_logs_days=7\n"
+	planAdapted, err := fAdapted.srv.CheckUpgrade(ctx, fAdapted.spec, mysqlRT("8.4.13"), domain.Login{})
+	if err != nil {
+		t.Fatalf("CheckUpgrade: %v", err)
+	}
+	if domain.HasErrors(planAdapted.Findings) {
+		t.Errorf("expected adapted option to pass, got %+v", planAdapted.Findings)
+	}
+	if a, ok := finding(planAdapted.Findings, domain.CodeConfigAdapted); !ok || !strings.Contains(a.Message, "expire_logs_days") {
+		t.Errorf("expected CodeConfigAdapted finding, got %+v", planAdapted.Findings)
+	}
+}
+
+func TestCheckUpgrade_設定チェック用の一時ディレクトリを作れなければ警告にする(t *testing.T) {
+	f := newFixture(t)
+	f.spec.Extra = []string{"default_authentication_plugin=mysql_native_password"}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "nonexistent"))
+	plan, err := f.srv.CheckUpgrade(ctx, f.spec, mysqlRT("8.4.13"), domain.Login{})
+	if err != nil {
+		t.Fatalf("CheckUpgrade: %v", err)
+	}
+	w, ok := finding(plan.Findings, domain.CodeConfigInvalid)
+	if !ok || w.Level != domain.LevelWarning || !strings.Contains(w.Message, "Could not check the configuration") {
+		t.Errorf("expected warning finding, got %+v", plan.Findings)
+	}
+	if a, ok := finding(plan.Findings, domain.CodeConfigAdapted); !ok || !strings.Contains(a.Message, "default_authentication_plugin") {
+		t.Errorf("expected CodeConfigAdapted finding even on MkdirTemp failure, got %+v", plan.Findings)
 	}
 }

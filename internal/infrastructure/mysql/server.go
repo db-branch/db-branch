@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -257,13 +256,6 @@ func (m *Server) chownConfig(paths ...string) error {
 	return nil
 }
 
-// config renders the instance's my.cnf for the server's runtime. Options the
-// runtime no longer knows are dropped or renamed (notes says which).
-func (m *Server) config(s domain.Server) (cnf string, notes []string) {
-	cnf, _, notes = m.buildConfig(s)
-	return cnf, notes
-}
-
 // InspectConfig renders the layered configuration entries and warnings for s.
 func (m *Server) InspectConfig(_ context.Context, s domain.Server) domain.EffectiveConfig {
 	_, entries, warnings := m.buildConfig(s)
@@ -362,12 +354,25 @@ func rawLinesToEntries(lines []string, layer string) []domain.ConfigEntry {
 	return entries
 }
 
+type configCheckIOError struct {
+	err error
+}
+
+func (e *configCheckIOError) Error() string { return e.err.Error() }
+func (e *configCheckIOError) Unwrap() error { return e.err }
+
 // ValidateConfig checks whether s's configuration is accepted by the target
 // mysqld/mariadbd binary without starting a server.
 func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
+	_, err := m.runValidateConfig(ctx, s)
+	return err
+}
+
+func (m *Server) runValidateConfig(ctx context.Context, s domain.Server) ([]string, error) {
 	tmpDir, err := os.MkdirTemp("", "dbb-mysql-validate-*")
 	if err != nil {
-		return err
+		_, _, warnings := m.buildConfig(s)
+		return warnings, &configCheckIOError{err: err}
 	}
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o755)
@@ -380,9 +385,9 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 	if checkSpec.MemoryMB == 0 {
 		checkSpec.MemoryMB = 128
 	}
-	cnf, entries, _ := m.buildConfig(checkSpec)
+	cnf, entries, warnings := m.buildConfig(checkSpec)
 	if err := m.validateExactOptions(ctx, checkSpec); err != nil {
-		return err
+		return warnings, err
 	}
 	var kept []string
 	for _, l := range strings.Split(cnf, "\n") {
@@ -397,7 +402,7 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 	}
 	file := filepath.Join(tmpDir, "my.cnf")
 	if err := os.WriteFile(file, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
-		return err
+		return warnings, &configCheckIOError{err: err}
 	}
 	args := m.validateConfigArgs(checkSpec, file)
 	if out, err := m.Run.Run(ctx, m.bin(checkSpec, "mysqld"), args...); err != nil {
@@ -406,9 +411,9 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 			detail = err.Error()
 		}
 		baseErr := fmt.Errorf("%w: %s", domain.ErrInvalidConfigOverride, detail)
-		return domain.FormatConfigFailureError(entries, baseErr)
+		return warnings, domain.FormatConfigFailureError(entries, baseErr)
 	}
-	return nil
+	return warnings, nil
 }
 
 func (m *Server) validateConfigArgs(s domain.Server, file string) []string {
@@ -895,21 +900,9 @@ func (m *Server) ExecAs(ctx context.Context, s domain.Server, user, password, sq
 
 // Load streams a SQL dump (plain or .gz) into the mysql client.
 func (m *Server) Load(ctx context.Context, s domain.Server, dumpPath string) error {
-	f, err := os.Open(dumpPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var in io.Reader = f
-	if strings.HasSuffix(dumpPath, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return fmt.Errorf("%s: %w", dumpPath, err)
-		}
-		defer gz.Close()
-		in = gz
-	}
-	return m.runUserSQL(ctx, s, in)
+	return fsutil.WithDumpReader(dumpPath, func(in io.Reader) error {
+		return m.runUserSQL(ctx, s, in)
+	})
 }
 
 // Remove stops the unit and deletes the instance configuration and logs.

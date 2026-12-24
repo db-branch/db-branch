@@ -1,9 +1,13 @@
 package fsutil_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
@@ -70,6 +74,59 @@ func TestWriteFresh_書き込みに失敗したら一時ファイルを残さな
 	for _, p := range []string{path, path + ".new"} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Errorf("%s remains", p)
+		}
+	}
+}
+
+func TestWithDumpReader_平文とgzipの両方を読みエラー時は失敗する(t *testing.T) {
+	dir := t.TempDir()
+
+	plain := filepath.Join(dir, "dump.sql")
+	if err := os.WriteFile(plain, []byte("SELECT 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gotPlain string
+	if err := fsutil.WithDumpReader(plain, func(r io.Reader) error {
+		b, err := io.ReadAll(r)
+		gotPlain = string(b)
+		return err
+	}); err != nil || gotPlain != "SELECT 1;\n" {
+		t.Fatalf("plain = (%q, %v)", gotPlain, err)
+	}
+
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	_, _ = zw.Write([]byte("SELECT 2;\n"))
+	_ = zw.Close()
+	gzPath := filepath.Join(dir, "dump.sql.gz")
+	if err := os.WriteFile(gzPath, gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gotGz string
+	if err := fsutil.WithDumpReader(gzPath, func(r io.Reader) error {
+		b, err := io.ReadAll(r)
+		gotGz = string(b)
+		return err
+	}); err != nil || gotGz != "SELECT 2;\n" {
+		t.Fatalf("gz = (%q, %v)", gotGz, err)
+	}
+
+	if err := fsutil.WithDumpReader(filepath.Join(dir, "missing.sql"), func(io.Reader) error { return nil }); err == nil {
+		t.Error("missing file: want error")
+	}
+
+	badGz := filepath.Join(dir, "bad.sql.gz")
+	if err := os.WriteFile(badGz, []byte("not-gzip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.WithDumpReader(badGz, func(io.Reader) error { return nil }); err == nil || !strings.Contains(err.Error(), badGz) {
+		t.Errorf("bad gz = %v, want error wrapping path", err)
+	}
+
+	wantErr := errors.New("callback failed")
+	for _, p := range []string{plain, gzPath} {
+		if err := fsutil.WithDumpReader(p, func(io.Reader) error { return wantErr }); !errors.Is(err, wantErr) {
+			t.Errorf("%s callback error = %v, want %v", p, err, wantErr)
 		}
 	}
 }

@@ -534,3 +534,26 @@ func TestCheckUpgrade_9系と旧ICUカラムフォールバック(t *testing.T) 
 		t.Errorf("expected 9.6-custom extension lookup (hstore update), got %+v err=%v", planSuffix.Findings, err)
 	}
 }
+
+func TestStartMajorUpgraded_HBAのシンボリックリンクを辿らず安全な書き込みを使う(t *testing.T) {
+	f := newFixture(t)
+	setupPGMajorRuntimes(t, &f, "18.6", "19.0", nil)
+	_ = os.WriteFile(filepath.Join(f.spec.DataDir, "PG_VERSION"), []byte("18\n"), 0o644)
+	f.sys.outputs = map[string]string{
+		"pg_controldata": "Data page checksum version: 1\n",
+	}
+	victim := filepath.Join(t.TempDir(), "victim_hba")
+	_ = os.WriteFile(victim, []byte("keep\n"), 0o600)
+	f.sys.initdb = func(dir string) {
+		_ = os.Symlink(victim, filepath.Join(dir, "pg_hba.conf"))
+	}
+	f.spec.Runtime = domain.RuntimeRef{Engine: domain.Postgres, Version: "19.0"}
+	if _, err := f.srv.StartMajorUpgraded(ctx, f.spec, domain.Login{}, domain.UpgradeContext{
+		From: domain.RuntimeRef{Engine: domain.Postgres, Version: "18.6"},
+	}); err == nil {
+		t.Fatal("expected symlinked pg_hba.conf to be rejected by O_NOFOLLOW")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep\n" {
+		t.Errorf("symlink target was modified: %q", got)
+	}
+}

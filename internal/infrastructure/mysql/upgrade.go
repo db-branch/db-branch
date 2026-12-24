@@ -2,8 +2,8 @@ package mysql
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -251,31 +251,17 @@ func (m *Server) CheckUpgrade(ctx context.Context, s domain.Server, to domain.Ru
 func (m *Server) validateConfig(ctx context.Context, s domain.Server, to domain.RuntimeRef, legacy bool) []domain.Finding {
 	next := s
 	next.Runtime, next.LegacyAuth = to, legacy
-	cnf, notes := m.config(next)
+	notes, err := m.runValidateConfig(ctx, next)
 	var out []domain.Finding
 	for _, n := range notes {
 		out = append(out, domain.Finding{Level: domain.LevelInfo, Code: domain.CodeConfigAdapted, Message: "my.cnf: " + n + "."})
 	}
-	var kept []string
-	for _, l := range strings.Split(cnf, "\n") {
-		if !strings.HasPrefix(l, "log-error=") { // keep the check out of the instance's log
-			kept = append(kept, l)
+	if err != nil {
+		var ioErr *configCheckIOError
+		if errors.As(err, &ioErr) {
+			return append(out, domain.Finding{Level: domain.LevelWarning, Code: domain.CodeConfigInvalid, Message: "Could not check the configuration: " + ioErr.Error()})
 		}
-	}
-	_ = os.MkdirAll(m.dir(s), 0o750)
-	file := filepath.Join(m.dir(s), "my.cnf.check")
-	if err := os.WriteFile(file, []byte(strings.Join(kept, "\n")), 0o640); err != nil {
-		return append(out, domain.Finding{Level: domain.LevelWarning, Code: domain.CodeConfigInvalid, Message: "Could not check the configuration: " + err.Error()})
-	}
-	defer os.Remove(file)
-	// --validate-config exists from 8.0.16; an older mysqld or mariadbd uses
-	// --help --verbose, which reads the options and stops, failing on unknown ones.
-	check := []string{"--defaults-file=" + file, "--validate-config", "--user=db-branch"}
-	if isMariaDB(next) || !seriesAtLeast(domain.MySQLSeries(to.Version), "8.0") {
-		check = []string{"--defaults-file=" + file, "--user=db-branch", "--help", "--verbose"}
-	}
-	if _, err := m.Run.Run(ctx, m.bin(next, "mysqld"), check...); err != nil {
-		out = append(out, domain.Finding{Level: domain.LevelError, Code: domain.CodeConfigInvalid,
+		return append(out, domain.Finding{Level: domain.LevelError, Code: domain.CodeConfigInvalid,
 			Message: fmt.Sprintf("%s %s does not accept the configuration db-branch generates: %s", filepath.Base(m.bin(next, "mysqld")), to.Version, strings.TrimSpace(err.Error()))})
 	}
 	return out
