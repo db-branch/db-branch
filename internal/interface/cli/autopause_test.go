@@ -69,6 +69,18 @@ func TestCLI_Tunnelは一時停止中のブランチを起動中表示ととも�
 	if !strings.Contains(errBuf.String(), "Starting") {
 		t.Errorf("expected Starting notice on fallback stderr, got: %q", errBuf.String())
 	}
+
+	// MaxWakeTimeout (5m) ちょうどは許可される。
+	api3 := newFakeAPI()
+	api3.answers["GET /v1/branches/feat-5m"] = map[string]any{"name": "feat-5m", "status": "paused"}
+	api3.answers["POST /v1/branches/feat-5m/tunnels?wake=true&wake_timeout=5m0s"] = map[string]any{
+		"tunnel_id": "tun_5m", "ticket": "t", "ws_path": "/w", "engine": "mysql", "user": "u", "password": "p",
+	}
+	errBuf.Reset()
+	app.RemoteClient = func(cli.RemoteOptions) (cli.Client, error) { return api3, nil }
+	if code := app.Run(context.Background(), []string{"tunnel", "feat-5m", "--wake-timeout", "5m", "--exec", "mysql -e 1"}); code != 0 {
+		t.Fatalf("tunnel --wake-timeout 5m failed: code=%d stderr=%s", code, errBuf.String())
+	}
 }
 
 func TestCLI_ConnectDSNBaseBranchAutoPause(t *testing.T) {
@@ -97,6 +109,29 @@ func TestCLI_ConnectDSNBaseBranchAutoPause(t *testing.T) {
 	}
 	if code, _, _ := runAPI(t, api, "tunnel", "dev", "--wake-timeout", "0s"); code == 0 {
 		t.Errorf("tunnel --wake-timeout 0s should fail")
+	}
+
+	// Server MaxWakeTimeout (5m) を超える値は API を叩く前に CLI で分かるエラーを返し、5m 境界は通す。
+	for _, args := range [][]string{
+		{"connect", "dev", "--wake", "--wake-timeout", "6m"},
+		{"branch", "dsn", "dev", "--wake", "--wake-timeout", "6m"},
+		{"tunnel", "dev", "--wake-timeout", "6m"},
+	} {
+		apiOver := newFakeAPI()
+		code, _, errMsg := runAPI(t, apiOver, args...)
+		if code == 0 || !strings.Contains(errMsg, "5m0s") || len(apiOver.requests) != 0 {
+			t.Errorf("%v over MaxWakeTimeout: code=%d err=%q requests=%v", args, code, errMsg, apiOver.requests)
+		}
+	}
+	api.answers["GET /v1/branches/dev?wake=true&wake_timeout=5m0s"] = map[string]any{
+		"name": "dev", "status": "ready", "connection": map[string]any{"host": "127.0.0.1", "port": 40001, "user": "dev"},
+	}
+	api.answers["GET /v1/branches/dev/dsn?wake=true&wake_timeout=5m0s"] = map[string]any{"dsn": "mysql://dev:pw@127.0.0.1:40001/"}
+	if code, out, errMsg := runAPI(t, api, "connect", "dev", "--wake", "--wake-timeout", "5m"); code != 0 || !strings.Contains(out, "40001") {
+		t.Errorf("connect --wake-timeout 5m = (%d, %q, %q)", code, out, errMsg)
+	}
+	if code, out, errMsg := runAPI(t, api, "branch", "dsn", "dev", "--wake", "--wake-timeout", "5m"); code != 0 || !strings.Contains(out, "mysql://") {
+		t.Errorf("branch dsn --wake-timeout 5m = (%d, %q, %q)", code, out, errMsg)
 	}
 
 	api.answers["GET /v1/branches/dev-show"] = map[string]any{

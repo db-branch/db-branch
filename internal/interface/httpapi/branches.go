@@ -222,8 +222,6 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 		fail(w, err)
 		return
 	}
-	s.touchBranchAccess(n.String())
-	s.notifyBranchActivity(n)
 	if wake && b.Status != domain.BranchReady {
 		if s.forward(w, r, b.Node) {
 			return
@@ -234,6 +232,7 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 			return
 		}
 	}
+	dsn := b.DSN(s.hostOf(b.Node))
 	if r.URL.Query().Get("via") == "proxy" {
 		if !s.routable(b) {
 			writeError(w, http.StatusConflict, "not_routable", "this branch cannot be reached through the proxy here (no proxy, or the branch has no user of its own yet)")
@@ -241,10 +240,15 @@ func (s *Server) branchDSN(w http.ResponseWriter, r *http.Request, svc Branches,
 		}
 		via := b
 		via.Port = s.proxyPort(b)
-		writeJSON(w, http.StatusOK, map[string]string{"dsn": via.DSN(s.Host)})
-		return
+		dsn = via.DSN(s.Host)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"dsn": b.DSN(s.hostOf(b.Node))})
+	if b.Status == domain.BranchReady {
+		s.touchBranchAccess(n.String())
+		if !s.remote(b.Node) {
+			s.notifyBranchActivity(n)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"dsn": dsn})
 }
 
 type createBranchJSON struct {
@@ -623,26 +627,23 @@ func (s *Server) branchAction(w http.ResponseWriter, r *http.Request, svc Branch
 }
 
 func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branches, n domain.Name) {
-	s.touchBranchAccess(n.String())
 	wake, timeout, err := parseWakeQuery(r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if wake {
-		b, err := svc.GetBranch(r.Context(), n)
-		if err != nil {
+	b, err := svc.GetBranch(r.Context(), n)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if s.forward(w, r, b.Node) {
+		return
+	}
+	if wake && b.Status != domain.BranchReady {
+		if _, err := s.wakeBranch(r.Context(), r, svc, n, "reset", timeout); err != nil {
 			fail(w, err)
 			return
-		}
-		if b.Status != domain.BranchReady {
-			if s.forward(w, r, b.Node) {
-				return
-			}
-			if _, err := s.wakeBranch(r.Context(), r, svc, n, "reset", timeout); err != nil {
-				fail(w, err)
-				return
-			}
 		}
 	}
 	s.branchAction(w, r, svc, n, "branch.reset", domain.Branch.CanReset,
@@ -652,6 +653,7 @@ func (s *Server) resetBranch(w http.ResponseWriter, r *http.Request, svc Branche
 			}
 			_, err := svc.ResetBranch(ctx, n, report)
 			if err == nil {
+				s.touchBranchAccess(n.String())
 				s.notifyBranchReady(n)
 			}
 			return err

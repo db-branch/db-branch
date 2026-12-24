@@ -17,6 +17,13 @@ const ProtocolAutoPause = 41
 // automatically because it stayed idle beyond its configured idle timeout.
 const PausedReasonIdle = "idle"
 
+const (
+	// DefaultWakeTimeout bounds how long wake=true waits for a paused branch to start.
+	DefaultWakeTimeout = 120 * time.Second
+	// MaxWakeTimeout caps caller-supplied wake_timeout values.
+	MaxWakeTimeout = 5 * time.Minute
+)
+
 // ErrInvalidIdlePause is returned when an idle-pause setting is malformed or negative.
 var ErrInvalidIdlePause = errors.New("invalid idle pause")
 

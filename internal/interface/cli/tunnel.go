@@ -57,7 +57,7 @@ func (a *App) tunnelCommand() *cobra.Command {
 	}
 	cmd.Flags().IntVar(&localPort, "local-port", 0, "local 127.0.0.1 TCP port to listen on (0 picks an ephemeral port)")
 	cmd.Flags().StringVar(&execCmd, "exec", "", "run a command with DB connection env vars and close the tunnel when it exits")
-	cmd.Flags().DurationVar(&wakeTimeout, "wake-timeout", 120*time.Second, "max time to wait when waking a paused branch")
+	addWakeTimeoutFlag(cmd, &wakeTimeout)
 	return cmd
 }
 
@@ -69,8 +69,8 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 	if localPort < 0 || localPort > 65535 {
 		return fmt.Errorf("invalid --local-port %d: must be 0..65535", localPort)
 	}
-	if wakeTimeout <= 0 {
-		return fmt.Errorf("invalid --wake-timeout %s: must be positive", wakeTimeout)
+	if err := validateWakeTimeout(wakeTimeout); err != nil {
+		return err
 	}
 	if a.DialTunnel == nil {
 		return errors.New("HTTPS tunnel transport is not configured")
@@ -140,7 +140,7 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 func (a *App) createTunnelWithWake(ctx context.Context, c Client, n domain.Name, wakeTimeout time.Duration) (createTunnelResponse, error) {
 	var res createTunnelResponse
 	basePath := "/v1/branches/" + n.String() + "/tunnels"
-	wakePath := basePath + "?wake=true&wake_timeout=" + url.QueryEscape(wakeTimeout.String())
+	wakePath := appendWakeQuery(basePath, nil, true, wakeTimeout)
 
 	var br branchView
 	if err := c.Do(ctx, "GET", "/v1/branches/"+n.String(), nil, &br); err == nil && isWakingStatus(br.Status) {
