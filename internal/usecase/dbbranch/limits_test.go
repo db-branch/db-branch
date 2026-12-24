@@ -333,19 +333,8 @@ func TestCheckDiskQuotaとUsageReport_ユーザーとチームの警告やエラ
 		t.Fatalf("CheckDiskQuota missing branch: %v", err)
 	}
 	// Cluster nodes error propagation
-	e.svc.Nodes = errNodeStore{err: errors.New("nodes unavailable")}
+	e.svc.Nodes = &fakeNodes{err: errors.New("nodes unavailable")}
 	if _, err := e.svc.UsageReport(ctx); err == nil {
 		t.Fatal("UsageReport should propagate ListNodes error")
 	}
 }
-
-type errNodeStore struct{ err error }
-
-func (e errNodeStore) PutNode(context.Context, domain.Node) error { return e.err }
-func (e errNodeStore) ListNodes(context.Context) ([]domain.Node, error) {
-	return nil, e.err
-}
-func (e errNodeStore) DeleteNode(context.Context, string) error { return e.err }
-
-
-

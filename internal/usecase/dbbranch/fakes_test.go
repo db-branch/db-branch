@@ -363,3 +363,116 @@ func (f *fakeServer) FlushCheckpoint(ctx context.Context, s domain.Server) error
 	}
 	return f.fail("checkpoint-flush")
 }
+
+var errStore = errors.New("store failed")
+
+// failingStore wraps a domain.Store and injects errors or hooks on specific operations.
+type failingStore struct {
+	domain.Store
+	failOn          string
+	err             error
+	listBasesErr    error
+	listBranchesErr error
+	insertBranchErr error
+	deleteBranchErr error
+	setIdlePauseErr error
+	onGetBranch     func(domain.Name) error
+	onPutBranch     func(domain.Branch) error
+}
+
+func (f *failingStore) resultErr() error {
+	if f.err != nil {
+		return f.err
+	}
+	return errStore
+}
+
+func (f *failingStore) ListBases(ctx context.Context) ([]domain.Base, error) {
+	if f.listBasesErr != nil {
+		return nil, f.listBasesErr
+	}
+	if f.failOn == "list-bases" {
+		return nil, f.resultErr()
+	}
+	return f.Store.ListBases(ctx)
+}
+
+func (f *failingStore) ListBranches(ctx context.Context) ([]domain.Branch, error) {
+	if f.listBranchesErr != nil {
+		return nil, f.listBranchesErr
+	}
+	if f.failOn == "list-branches" {
+		return nil, f.resultErr()
+	}
+	return f.Store.ListBranches(ctx)
+}
+
+func (f *failingStore) GetBranch(ctx context.Context, n domain.Name) (domain.Branch, error) {
+	if f.onGetBranch != nil {
+		if err := f.onGetBranch(n); err != nil {
+			return domain.Branch{}, err
+		}
+	}
+	return f.Store.GetBranch(ctx, n)
+}
+
+func (f *failingStore) InsertBranch(ctx context.Context, b domain.Branch) error {
+	if f.insertBranchErr != nil {
+		return f.insertBranchErr
+	}
+	return f.Store.InsertBranch(ctx, b)
+}
+
+func (f *failingStore) PutBranch(ctx context.Context, b domain.Branch) error {
+	if f.onPutBranch != nil {
+		if err := f.onPutBranch(b); err != nil {
+			return err
+		}
+	}
+	if f.failOn == "put-branch" || (f.failOn == "put-branch-ready" && b.Status == domain.BranchReady) {
+		return f.resultErr()
+	}
+	return f.Store.PutBranch(ctx, b)
+}
+
+func (f *failingStore) DeleteBranch(ctx context.Context, n domain.Name) error {
+	if f.deleteBranchErr != nil {
+		return f.deleteBranchErr
+	}
+	return f.Store.DeleteBranch(ctx, n)
+}
+
+func (f *failingStore) SetBaseReplicaNodes(ctx context.Context, n domain.Name, nodes *[]string) error {
+	if f.failOn == "set-replicas" {
+		return f.resultErr()
+	}
+	return f.Store.SetBaseReplicaNodes(ctx, n, nodes)
+}
+
+func (f *failingStore) RemoveReplica(ctx context.Context, n domain.Name, node string) error {
+	if f.failOn == "remove-replica" {
+		return f.resultErr()
+	}
+	return f.Store.RemoveReplica(ctx, n, node)
+}
+
+func (f *failingStore) SetBaseAnonymous(ctx context.Context, n domain.Name, l domain.AnonymousLimits) error {
+	if f.failOn == "set-anonymous" {
+		return f.resultErr()
+	}
+	return f.Store.SetBaseAnonymous(ctx, n, l)
+}
+
+func (f *failingStore) SetBaseConfig(ctx context.Context, n domain.Name, cfg string) error {
+	if f.failOn == "set-config" {
+		return f.resultErr()
+	}
+	return f.Store.SetBaseConfig(ctx, n, cfg)
+}
+
+func (f *failingStore) SetBaseIdlePause(ctx context.Context, n domain.Name, d *time.Duration) error {
+	if f.setIdlePauseErr != nil {
+		return f.setIdlePauseErr
+	}
+	return f.Store.SetBaseIdlePause(ctx, n, d)
+}

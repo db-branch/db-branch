@@ -280,7 +280,7 @@ func TestAutoPause_エッジケースとエラー経路(t *testing.T) {
 	if err := e.svc.TouchBranchConnection(ctx, name("missing"), e.now); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing TouchBranchConnection = %v", err)
 	}
-	e.svc.Nodes = &failingNodes{err: errors.New("raft down")}
+	e.svc.Nodes = &fakeNodes{err: errors.New("raft down")}
 	if err := e.svc.TouchBranchConnection(ctx, name("x"), e.now.Add(time.Minute)); err == nil {
 		t.Error("expected ListNodes error from TouchBranchConnection")
 	}
@@ -360,7 +360,7 @@ func TestAutoPause_エッジケースとエラー経路(t *testing.T) {
 	_ = e.svc.IsBranchBusy(name("x"))
 
 	// Failing store coverage on ListNodes.
-	e.svc.Nodes = &failingNodes{err: errors.New("raft down")}
+	e.svc.Nodes = &fakeNodes{err: errors.New("raft down")}
 	if _, err := e.svc.SetBaseIdlePause(ctx, name("prod"), &tenM); err == nil {
 		t.Error("expected ListNodes error")
 	}
@@ -437,7 +437,7 @@ func TestAutoPause_エッジケースとエラー経路(t *testing.T) {
 	if _, err := e.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("fk-neg"), IdlePause: &neg}, nil); !errors.Is(err, domain.ErrInvalidIdlePause) {
 		t.Errorf("ForkBranch negative IdlePause = %v", err)
 	}
-	e.svc.Nodes = &failingNodes{err: domain.ErrClusterUpgrading}
+	e.svc.Nodes = &fakeNodes{err: domain.ErrClusterUpgrading}
 	if _, err := e.svc.CreateBranch(ctx, dbbranch.CreateBranchRequest{Name: name("ap-fail"), Base: name("prod"), IdlePause: &tenM}, nil); !errors.Is(err, domain.ErrClusterUpgrading) {
 		t.Errorf("CreateBranch IdlePause ErrClusterUpgrading = %v", err)
 	}
@@ -459,7 +459,7 @@ func TestAutoPause_エッジケースとエラー経路(t *testing.T) {
 	mon.CheckOnce(ctx)
 	e.svc.Store = e.store
 
-	e.svc.Store = &failingIdlePauseStore{Store: e.store, err: errors.New("idle pause boom")}
+	e.svc.Store = &failingStore{Store: e.store, setIdlePauseErr: errors.New("idle pause boom")}
 	if _, err := e.svc.SetBaseIdlePause(ctx, name("prod"), &tenM); err == nil {
 		t.Error("expected SetBaseIdlePause store error")
 	}
@@ -503,19 +503,4 @@ func TestAutoPause_エッジケースとエラー経路(t *testing.T) {
 		t.Error("expected Logf when runPause fails countConnections")
 	}
 	cs2.connErr = nil
-}
-
-type failingNodes struct{ err error }
-
-func (f *failingNodes) ListNodes(context.Context) ([]domain.Node, error) { return nil, f.err }
-func (f *failingNodes) PutNode(context.Context, domain.Node) error       { return f.err }
-func (f *failingNodes) DeleteNode(context.Context, string) error         { return f.err }
-
-type failingIdlePauseStore struct {
-	domain.Store
-	err error
-}
-
-func (f *failingIdlePauseStore) SetBaseIdlePause(context.Context, domain.Name, *time.Duration) error {
-	return f.err
 }

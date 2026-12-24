@@ -16,6 +16,26 @@ const (
 	Postgres Engine = "postgres"
 )
 
+const (
+	// LoopbackHost is the local loopback IPv4 address used by local listeners and database connections.
+	LoopbackHost = "127.0.0.1"
+	// DefaultPostgresDB is the default maintenance database for PostgreSQL connections.
+	DefaultPostgresDB = "postgres"
+)
+
+// IsMySQLLike reports whether e uses MySQL-compatible SQL syntax and wire protocol.
+func (e Engine) IsMySQLLike() bool {
+	return e == MySQL || e == MariaDB
+}
+
+// DefaultDBForEngine returns the default database name to connect to when none is specified.
+func DefaultDBForEngine(e Engine) string {
+	if e == Postgres {
+		return DefaultPostgresDB
+	}
+	return ""
+}
+
 // ErrInvalidRuntime is returned for a malformed runtime reference such as "mysql@latest".
 var ErrInvalidRuntime = errors.New("invalid runtime")
 

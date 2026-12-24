@@ -933,8 +933,7 @@ func TestBranchPolicy_期限延長にも方針を適用する(t *testing.T) {
 }
 
 type roleAuth struct {
-	mu       func() ([]string, bool)
-	changer  bool
+	mu func() ([]string, bool)
 }
 
 func (a roleAuth) Authenticate(_ context.Context, c ext.Credentials) (ext.Principal, error) {

@@ -24,11 +24,10 @@ func (peopleAuth) Authenticate(_ context.Context, c ext.Credentials) (ext.Princi
 }
 
 type fakeSeatLedger struct {
-	seatsUsed []string
-	recorded  []string
-	admitErr  error
-	usage     seats.Usage
-	usageErr  error
+	recorded []string
+	admitErr error
+	usage    seats.Usage
+	usageErr error
 }
 
 func (l *fakeSeatLedger) AdmitLogin(_ context.Context, id string) error {

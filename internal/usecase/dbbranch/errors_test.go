@@ -1,42 +1,12 @@
 package dbbranch_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/usecase/dbbranch"
 )
-
-// failingStore wraps the real store and fails the named operation.
-type failingStore struct {
-	domain.Store
-	failOn string
-}
-
-var errStore = errors.New("store failed")
-
-func (f *failingStore) ListBases(ctx context.Context) ([]domain.Base, error) {
-	if f.failOn == "list-bases" {
-		return nil, errStore
-	}
-	return f.Store.ListBases(ctx)
-}
-
-func (f *failingStore) ListBranches(ctx context.Context) ([]domain.Branch, error) {
-	if f.failOn == "list-branches" {
-		return nil, errStore
-	}
-	return f.Store.ListBranches(ctx)
-}
-
-func (f *failingStore) PutBranch(ctx context.Context, b domain.Branch) error {
-	if f.failOn == "put-branch" || (f.failOn == "put-branch-ready" && b.Status == domain.BranchReady) {
-		return errStore
-	}
-	return f.Store.PutBranch(ctx, b)
-}
 
 func TestストアやDBサーバーの失敗はそのまま返す(t *testing.T) {
 	cases := map[string]func(e *env) error{
@@ -186,32 +156,4 @@ func Test既にあるベース名やランタイム確認の失敗(t *testing.T)
 	if _, err := e.svc.CreateBase(ctx, dbbranch.CreateBaseRequest{Name: name("other"), Runtime: mysql84}, nil); !errors.Is(err, errStore) {
 		t.Errorf("error = %v", err)
 	}
-}
-
-func (f *failingStore) SetBaseReplicaNodes(ctx context.Context, n domain.Name, nodes *[]string) error {
-	if f.failOn == "set-replicas" {
-		return errStore
-	}
-	return f.Store.SetBaseReplicaNodes(ctx, n, nodes)
-}
-
-func (f *failingStore) RemoveReplica(ctx context.Context, n domain.Name, node string) error {
-	if f.failOn == "remove-replica" {
-		return errStore
-	}
-	return f.Store.RemoveReplica(ctx, n, node)
-}
-
-func (f *failingStore) SetBaseAnonymous(ctx context.Context, n domain.Name, l domain.AnonymousLimits) error {
-	if f.failOn == "set-anonymous" {
-		return errStore
-	}
-	return f.Store.SetBaseAnonymous(ctx, n, l)
-}
-
-func (f *failingStore) SetBaseConfig(ctx context.Context, n domain.Name, cfg string) error {
-	if f.failOn == "set-config" {
-		return errStore
-	}
-	return f.Store.SetBaseConfig(ctx, n, cfg)
 }

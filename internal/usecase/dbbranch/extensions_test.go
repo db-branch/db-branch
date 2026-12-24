@@ -148,35 +148,15 @@ func TestRunningInstancesNeedingPreload_設定未反映の稼働中インスタ�
 
 	// Store list failures return error in ExtensionInUse and nil in RunningInstancesNeedingPreload.
 	pgvector, _ := domain.LookupPGExtension("pgvector")
-	e.svc.Store = extListErrStore{Store: e.store, listBasesErr: errors.New("bases boom")}
+	e.svc.Store = &failingStore{Store: e.store, listBasesErr: errors.New("bases boom")}
 	if _, err := e.svc.ExtensionInUse(ctx, pg18, pgvector); err == nil {
 		t.Fatal("expected ListBases err")
 	}
 	if got := e.svc.RunningInstancesNeedingPreload(ctx, pg18, []string{"pg_cron"}); len(got) != 0 {
 		t.Fatalf("ListBases err preload = %v", got)
 	}
-	e.svc.Store = extListErrStore{Store: e.store, listBranchesErr: errors.New("branches boom")}
+	e.svc.Store = &failingStore{Store: e.store, listBranchesErr: errors.New("branches boom")}
 	if _, err := e.svc.ExtensionInUse(ctx, pg18, pgvector); err == nil {
 		t.Fatal("expected ListBranches err")
 	}
-}
-
-type extListErrStore struct {
-	domain.Store
-	listBasesErr    error
-	listBranchesErr error
-}
-
-func (s extListErrStore) ListBases(ctx context.Context) ([]domain.Base, error) {
-	if s.listBasesErr != nil {
-		return nil, s.listBasesErr
-	}
-	return s.Store.ListBases(ctx)
-}
-
-func (s extListErrStore) ListBranches(ctx context.Context) ([]domain.Branch, error) {
-	if s.listBranchesErr != nil {
-		return nil, s.listBranchesErr
-	}
-	return s.Store.ListBranches(ctx)
 }

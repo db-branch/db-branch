@@ -14,7 +14,28 @@ import (
 	"github.com/db-branch/db-branch/pkg/ext"
 )
 
+type noopCluster struct{}
+
+func (noopCluster) Status(context.Context) (ClusterStatus, error) {
+	return ClusterStatus{Mode: "cluster"}, nil
+}
+func (noopCluster) NewToken(context.Context, time.Duration) (string, time.Time, error) {
+	return "", time.Time{}, nil
+}
+func (noopCluster) Forward(string) (http.Handler, error) {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), nil
+}
+func (noopCluster) NodeHost(string) string                                 { return "" }
+func (noopCluster) BranchUsage(string, string) (domain.Usage, bool)        { return domain.Usage{}, false }
+func (noopCluster) NodeCheckpoints(string) bool                            { return false }
+func (noopCluster) AddRuntime(context.Context, domain.RuntimeRef) error    { return nil }
+func (noopCluster) RemoveRuntime(context.Context, domain.RuntimeRef) error { return nil }
+func (noopCluster) RemoveNode(context.Context, string, bool) (membership.RemoveReport, error) {
+	return membership.RemoveReport{}, nil
+}
+
 type stubCluster struct {
+	noopCluster
 	leader     string
 	forwarded  int
 	gotFwd     string
@@ -27,9 +48,6 @@ type stubCluster struct {
 
 func (c *stubCluster) Status(context.Context) (ClusterStatus, error) {
 	return ClusterStatus{Mode: "cluster", Leader: c.leader}, nil
-}
-func (c *stubCluster) NewToken(context.Context, time.Duration) (string, time.Time, error) {
-	return "", time.Time{}, nil
 }
 func (c *stubCluster) Forward(string) (http.Handler, error) {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,14 +66,6 @@ func (c *stubCluster) Forward(string) (http.Handler, error) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}), nil
-}
-func (c *stubCluster) NodeHost(string) string                                 { return "" }
-func (c *stubCluster) BranchUsage(string, string) (domain.Usage, bool)        { return domain.Usage{}, false }
-func (c *stubCluster) NodeCheckpoints(string) bool                            { return false }
-func (c *stubCluster) AddRuntime(context.Context, domain.RuntimeRef) error    { return nil }
-func (c *stubCluster) RemoveRuntime(context.Context, domain.RuntimeRef) error { return nil }
-func (c *stubCluster) RemoveNode(context.Context, string, bool) (membership.RemoveReport, error) {
-	return membership.RemoveReport{}, nil
 }
 
 type stubRenewal struct{}

@@ -89,7 +89,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Enabled:          true,
-		LocalHost:        "127.0.0.1",
+		LocalHost:        domain.LoopbackHost,
 		HandshakeTimeout: 30 * time.Second,
 		IdleTimeout:      10 * time.Minute,
 		MaxTTL:           8 * time.Hour,
@@ -471,13 +471,6 @@ func (m *Manager) HasBranchActivity(branchName string) bool {
 	return active
 }
 
-func defaultDBForEngine(engine string) string {
-	if engine == "postgres" {
-		return "postgres"
-	}
-	return ""
-}
-
 func randomTunnelID() (string, error) {
 	buf := make([]byte, 12)
 	if _, err := rand.Read(buf); err != nil {
@@ -643,7 +636,7 @@ func (m *Manager) finishCreate(
 			TargetHost:  cfg.LocalHost,
 			TargetPort:  in.Branch.Port,
 			Engine:      string(in.Branch.Runtime.Engine),
-			Database:    defaultDBForEngine(string(in.Branch.Runtime.Engine)),
+			Database:    domain.DefaultDBForEngine(in.Branch.Runtime.Engine),
 			User:        dbUser,
 			Password:    dbPass,
 			JIT:         jit,

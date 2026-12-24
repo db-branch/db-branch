@@ -773,7 +773,7 @@ func TestForkBranch_スナップショット失敗やInitSQL失敗や履歴リ�
 	t.Run("予約取り消しのDeleteBranch失敗時は子をfailedに残す", func(t *testing.T) {
 		z := newZEnv(t)
 		z.branch(t)
-		z.svc.Store = failDeleteStore{Store: z.store, err: errors.New("delete store failed")}
+		z.svc.Store = &failingStore{Store: z.store, deleteBranchErr: errors.New("delete store failed")}
 		z.sim.failOn = "zfs clone"
 		if _, err := z.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c")}, nil); err == nil {
 			t.Fatal("want error")
@@ -785,7 +785,7 @@ func TestForkBranch_スナップショット失敗やInitSQL失敗や履歴リ�
 	t.Run("完了時のPutBranch失敗は子サーバーを即停止する", func(t *testing.T) {
 		z := newZEnv(t)
 		z.branch(t)
-		z.svc.Store = failPutOnReadyStore{Store: z.store, err: errors.New("raft lost")}
+		z.svc.Store = &failingStore{Store: z.store, failOn: "put-branch-ready", err: errors.New("raft lost")}
 		if _, err := z.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c")}, nil); err == nil {
 			t.Fatal("want put error")
 		}
@@ -824,25 +824,6 @@ func TestForkBranch_スナップショット失敗やInitSQL失敗や履歴リ�
 			t.Error("expected log on parent family read error")
 		}
 	})
-}
-
-type failDeleteStore struct {
-	domain.Store
-	err error
-}
-
-func (s failDeleteStore) DeleteBranch(context.Context, domain.Name) error { return s.err }
-
-type failPutOnReadyStore struct {
-	domain.Store
-	err error
-}
-
-func (s failPutOnReadyStore) PutBranch(ctx context.Context, b domain.Branch) error {
-	if b.Status == domain.BranchReady {
-		return s.err
-	}
-	return s.Store.PutBranch(ctx, b)
 }
 
 func TestForkBranch_open親からprivateフォーク時に親とレガシーのDBユーザーを除去する(t *testing.T) {
@@ -1022,7 +1003,12 @@ func TestDeleteBranch_親のアップグレード中やリストア中に子を�
 		}
 		var logged []string
 		z.svc.Logf = func(f string, a ...any) { logged = append(logged, f) }
-		z.svc.Store = failGetParentStore{Store: z.store, parent: name("x"), err: errors.New("raft unavailable")}
+		z.svc.Store = &failingStore{Store: z.store, onGetBranch: func(n domain.Name) error {
+			if n == name("x") {
+				return errors.New("raft unavailable")
+			}
+			return nil
+		}}
 		if err := z.svc.DeleteBranch(ctx, name("c"), nil); err != nil {
 			t.Fatalf("DeleteBranch(c): %v", err)
 		}
@@ -1041,19 +1027,6 @@ func TestDeleteBranch_親のアップグレード中やリストア中に子を�
 			t.Error("cleanupParentFork should fail closed and not touch parent snapshots when GetBranch fails")
 		}
 	})
-}
-
-type failGetParentStore struct {
-	domain.Store
-	parent domain.Name
-	err    error
-}
-
-func (s failGetParentStore) GetBranch(ctx context.Context, n domain.Name) (domain.Branch, error) {
-	if n == s.parent {
-		return domain.Branch{}, s.err
-	}
-	return s.Store.GetBranch(ctx, n)
 }
 
 func TestForkBranch_clean失敗時のrestoreParentでensureRunning失敗なら親をfailedにする(t *testing.T) {
@@ -1089,7 +1062,7 @@ func TestForkBranch_clean失敗時のrestoreParentでensureRunning失敗なら�
 	// saveBranch failure in cloneCleanFork (both restoreParent and post-clone) stops parent immediately.
 	z3 := newZEnv(t)
 	z3.branch(t)
-	z3.svc.Store = failPutOnReadyStore{Store: z3.store, err: errors.New("raft lost")}
+	z3.svc.Store = &failingStore{Store: z3.store, failOn: "put-branch-ready", err: errors.New("raft lost")}
 	z3.sim.failOn = "zfs snapshot"
 	if _, err := z3.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c"), Clean: true}, nil); err == nil {
 		t.Fatal("want restoreParent saveBranch error")
@@ -1100,7 +1073,7 @@ func TestForkBranch_clean失敗時のrestoreParentでensureRunning失敗なら�
 
 	z4 := newZEnv(t)
 	z4.branch(t)
-	z4.svc.Store = failPutOnReadyStore{Store: z4.store, err: errors.New("raft lost")}
+	z4.svc.Store = &failingStore{Store: z4.store, failOn: "put-branch-ready", err: errors.New("raft lost")}
 	child4, err := z4.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c"), Clean: true}, nil)
 	if err == nil || child4.Name != name("c") {
 		t.Fatalf("post-clone saveBranch failure: child=%+v err=%v", child4, err)
@@ -1112,7 +1085,7 @@ func TestForkBranch_clean失敗時のrestoreParentでensureRunning失敗なら�
 	// InsertBranch failure during cleanStop reverts parent back to BranchReady.
 	z5 := newZEnv(t)
 	z5.branch(t)
-	z5.svc.Store = failInsertStore{Store: z5.store, err: errors.New("insert failed")}
+	z5.svc.Store = &failingStore{Store: z5.store, insertBranchErr: errors.New("insert failed")}
 	if _, err := z5.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c"), Clean: true}, nil); err == nil {
 		t.Fatal("want InsertBranch error")
 	}
@@ -1129,18 +1102,11 @@ func TestForkBranch_clean失敗時のrestoreParentでensureRunning失敗なら�
 	if _, err := z6.svc.ForkBranch(ctx, dbbranch.ForkBranchRequest{Source: name("x"), Name: name("c")}, nil); err != nil {
 		t.Fatal(err)
 	}
-	z6.svc.Store = failDeleteStore{Store: z6.store, err: errors.New("delete failed")}
+	z6.svc.Store = &failingStore{Store: z6.store, deleteBranchErr: errors.New("delete failed")}
 	if err := z6.svc.DeleteBranch(ctx, name("c"), nil); err == nil {
 		t.Fatal("want Store.DeleteBranch error")
 	}
 }
-
-type failInsertStore struct {
-	domain.Store
-	err error
-}
-
-func (s failInsertStore) InsertBranch(context.Context, domain.Branch) error { return s.err }
 
 type pluginServer struct {
 	crashServer

@@ -639,24 +639,50 @@ with tempfile.TemporaryDirectory(prefix="apt-e2e-") as td:
     assert p2.returncode == 0, f"mod publish failed: {out2}\n{err2}"
 
     apt_dir = os.path.join(td, "apt-client")
-    os.makedirs(os.path.join(apt_dir, "lists/partial"))
-    os.makedirs(os.path.join(apt_dir, "cache/archives/partial"))
-    slist = os.path.join(apt_dir, "sources.list")
+    for sub in ("state/lists/partial", "cache/archives/partial",
+                "etc/apt.conf.d", "etc/preferences.d", "etc/sources.list.d", "etc/auth.conf.d"):
+        os.makedirs(os.path.join(apt_dir, sub), exist_ok=True)
+    status_file = os.path.join(apt_dir, "state/status")
+    apt_conf = os.path.join(apt_dir, "etc/apt.conf")
+    prefs_file = os.path.join(apt_dir, "etc/preferences")
+    netrc_file = os.path.join(apt_dir, "etc/auth.conf")
+    for empty_f in (status_file, prefs_file, netrc_file):
+        with open(empty_f, "w"):
+            pass
+    with open(apt_conf, "w") as f:
+        f.write(
+            f'Dir::Etc "{apt_dir}/etc";\n'
+            f'Dir::Etc::parts "{apt_dir}/etc/apt.conf.d";\n'
+            f'Dir::Etc::preferences "{prefs_file}";\n'
+            f'Dir::Etc::preferencesparts "{apt_dir}/etc/preferences.d";\n'
+        )
+    slist = os.path.join(apt_dir, "etc/sources.list")
     key_gpg = os.path.join(store_dir, "db-branch.gpg")
-    open(slist, "w").write(f"deb [signed-by={key_gpg}] file://{store_dir} stable main\n")
+    with open(slist, "w") as f:
+        f.write(f"deb [signed-by={key_gpg}] file://{store_dir} stable main\n")
     opts = [
+        "-o", f"Dir::Etc={apt_dir}/etc",
         "-o", f"Dir::Etc::sourcelist={slist}",
-        "-o", "Dir::Etc::sourceparts=/dev/null",
-        "-o", f"Dir::State::lists={apt_dir}/lists",
+        "-o", f"Dir::Etc::sourceparts={apt_dir}/etc/sources.list.d",
+        "-o", f"Dir::Etc::main={apt_conf}",
+        "-o", f"Dir::Etc::parts={apt_dir}/etc/apt.conf.d",
+        "-o", f"Dir::Etc::preferences={prefs_file}",
+        "-o", f"Dir::Etc::preferencesparts={apt_dir}/etc/preferences.d",
+        "-o", f"Dir::Etc::netrc={netrc_file}",
+        "-o", f"Dir::Etc::netrcparts={apt_dir}/etc/auth.conf.d",
+        "-o", f"Dir::State={apt_dir}/state",
+        "-o", f"Dir::State::lists={apt_dir}/state/lists",
+        "-o", f"Dir::State::status={status_file}",
         "-o", f"Dir::Cache={apt_dir}/cache",
         "-o", "APT::Sandbox::User=",
     ]
-    subprocess.run(["apt-get", *opts, "update"], check=True, capture_output=True)
+    apt_env = dict(os.environ, APT_CONFIG=apt_conf)
+    subprocess.run(["apt-get", *opts, "update"], env=apt_env, check=True, capture_output=True)
     for pkg, want_ver in [("db-branch", "0.8.1"), ("db-branch-auth", "0.1.15")]:
-        pol = subprocess.check_output(["apt-cache", *opts, "policy", pkg], text=True)
+        pol = subprocess.check_output(["apt-cache", *opts, "policy", pkg], env=apt_env, text=True)
         assert f"Candidate: {want_ver}" in pol, f"{pkg} policy unexpected:\n{pol}"
         assert "0.8.0" in pol or "0.1.14" in pol, f"older version missing from {pkg} policy:\n{pol}"
-    subprocess.run(["apt-get", *opts, "download", "db-branch=0.8.1", "db-branch-auth=0.1.15"], cwd=apt_dir, check=True, capture_output=True)
+    subprocess.run(["apt-get", *opts, "download", "db-branch=0.8.1", "db-branch-auth=0.1.15"], env=apt_env, cwd=apt_dir, check=True, capture_output=True)
 `
 	out, err := exec.Command("python3", "-B", "-c", py).CombinedOutput()
 	if err != nil {

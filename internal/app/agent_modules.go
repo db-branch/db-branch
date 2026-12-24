@@ -85,7 +85,7 @@ func coreSettings(cfg config.Config) []ext.Setting {
 			Help: "Override quota.user_gb for specific users as user=GiB lines (or comma-separated), e.g. user:alice@example.com=100."},
 		{Key: "quota.team_limits", Label: "Per-team disk quota overrides", Type: "text", Default: "",
 			Help: "Override quota.team_gb for specific teams as team=GiB lines (or comma-separated), e.g. payments=200."},
-		{Key: "quota.warn_percent", Label: "Quota warning threshold (%)", Type: "int", Default: "80",
+		{Key: "quota.warn_percent", Label: "Quota warning threshold (%)", Type: "int", Default: strconv.Itoa(domain.DefaultQuotaWarnPercent),
 			Help: "Percentage of a disk quota at which warnings appear in the console, API headers, and audit log (1-100)."},
 		{Key: "quota.hard_limit", Label: "Enforce branch quota with ZFS refquota", Type: "bool", Default: "false",
 			Help: "Opt-in: also enforce quota.branch_gb with ZFS refquota on newly created branches. Warning: reaching refquota fails database writes and may crash or corrupt a running MySQL/PostgreSQL instance."},

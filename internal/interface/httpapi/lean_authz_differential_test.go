@@ -22,7 +22,6 @@ import (
 	"github.com/db-branch/db-branch/internal/interface/httpapi"
 	"github.com/db-branch/db-branch/internal/interface/nodeapi"
 	"github.com/db-branch/db-branch/internal/usecase/auth"
-	"github.com/db-branch/db-branch/internal/usecase/membership"
 	"github.com/db-branch/db-branch/internal/usecase/oauth"
 	"github.com/db-branch/db-branch/internal/usecase/operation"
 	"github.com/db-branch/db-branch/internal/usecase/token"
@@ -169,6 +168,7 @@ func (m leanMemTokens) RevokeByOwner(ctx context.Context, owner string) error {
 }
 
 type leanCluster struct {
+	fakeCluster
 	leader string
 }
 
@@ -180,18 +180,6 @@ func (c *leanCluster) NewToken(context.Context, time.Duration) (string, time.Tim
 }
 func (c *leanCluster) Forward(string) (http.Handler, error) {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), nil
-}
-func (c *leanCluster) NodeHost(string) string                          { return "" }
-func (c *leanCluster) BranchUsage(string, string) (domain.Usage, bool) { return domain.Usage{}, false }
-func (c *leanCluster) NodeCheckpoints(string) bool                     { return false }
-func (c *leanCluster) AddRuntime(context.Context, domain.RuntimeRef) error {
-	return nil
-}
-func (c *leanCluster) RemoveRuntime(context.Context, domain.RuntimeRef) error {
-	return nil
-}
-func (c *leanCluster) RemoveNode(context.Context, string, bool) (membership.RemoveReport, error) {
-	return membership.RemoveReport{}, nil
 }
 
 type leanRevocations struct {
@@ -206,28 +194,26 @@ func (r *leanRevocations) Revoke(id string, _, _ time.Time) error {
 func (r *leanRevocations) Revoked(id string) bool { return r.revoked[id] }
 
 type leanHarness struct {
-	f             *fixture
-	socketHandler http.Handler
-	httpHandler   http.Handler
-	nodeHandler   http.Handler
-	clock         time.Time
+	f               *fixture
+	socketHandler   http.Handler
+	httpHandler     http.Handler
+	nodeHandler     http.Handler
+	clock           time.Time
 	adminCookie     *http.Cookie
 	adminCSRF       string
 	ssoAdminCookie  *http.Cookie
 	ssoAdminCSRF    string
 	viewerCookie    *http.Cookie
-	viewerCSRF    string
-	mustCookie    *http.Cookie
-	mustCSRF      string
-	revokedCookie *http.Cookie
-	revokedCSRF   string
-	expiredCookie *http.Cookie
-	expiredCSRF   string
-	wrongGenCookie *http.Cookie
-	wrongGenCSRF   string
+	viewerCSRF      string
+	revokedCookie   *http.Cookie
+	revokedCSRF     string
+	expiredCookie   *http.Cookie
+	expiredCSRF     string
+	wrongGenCookie  *http.Cookie
+	wrongGenCSRF    string
 	localUserCookie *http.Cookie
 	localUserCSRF   string
-	opSeq         atomic.Int64
+	opSeq           atomic.Int64
 }
 
 func newLeanHarness(t *testing.T) *leanHarness {

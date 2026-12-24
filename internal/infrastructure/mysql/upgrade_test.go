@@ -2,7 +2,6 @@ package mysql_test
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -411,9 +410,9 @@ func TestStartUpgraded_mysql_upgradeが失敗したらエラーにする(t *test
 }
 
 type captureCheckConfigRunner struct {
-	inner      *fakeSystem
-	checkPath  string
-	checkCnf   string
+	*fakeSystem
+	checkPath string
+	checkCnf  string
 }
 
 func (r *captureCheckConfigRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -424,20 +423,12 @@ func (r *captureCheckConfigRunner) Run(ctx context.Context, name string, args ..
 			r.checkCnf = string(b)
 		}
 	}
-	return r.inner.Run(ctx, name, args...)
-}
-
-func (r *captureCheckConfigRunner) RunInput(ctx context.Context, in io.Reader, name string, args ...string) ([]byte, error) {
-	return r.inner.RunInput(ctx, in, name, args...)
-}
-
-func (r *captureCheckConfigRunner) RunInputEnv(ctx context.Context, env []string, in io.Reader, name string, args ...string) ([]byte, error) {
-	return r.inner.RunInputEnv(ctx, env, in, name, args...)
+	return r.fakeSystem.Run(ctx, name, args...)
 }
 
 func TestCheckUpgrade_設定検査は一時ディレクトリを使いインスタンスディレクトリに書かない_MariaDBのsecure_file_privも書き換える(t *testing.T) {
 	f := mariaFixture(t, "10.11.20")
-	cap := &captureCheckConfigRunner{inner: f.sys}
+	cap := &captureCheckConfigRunner{fakeSystem: f.sys}
 	f.srv.Run = cap
 
 	plan, err := f.srv.CheckUpgrade(ctx, f.spec, domain.RuntimeRef{Engine: domain.MariaDB, Version: "11.4.14"}, domain.Login{})

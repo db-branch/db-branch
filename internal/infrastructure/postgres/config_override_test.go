@@ -89,8 +89,8 @@ func TestPostgres_ValidateConfigはpostgres_Cで検査し失敗時は層と行�
 
 	f.spec.BaseConfig = "bad_guc = 1\n"
 	f.srv.Run = &pgValidateRunner{
-		inner:  f.sys,
-		stderr: `FATAL: unrecognized configuration parameter "bad_guc" in file "/tmp/pgdata/db-branch.override.conf" line 3`,
+		fakeSystem: f.sys,
+		stderr:     `FATAL: unrecognized configuration parameter "bad_guc" in file "/tmp/pgdata/db-branch.override.conf" line 3`,
 	}
 	err := f.srv.ValidateConfig(ctx, f.spec)
 	if !errors.Is(err, domain.ErrInvalidConfigOverride) {
@@ -128,7 +128,7 @@ func TestPostgres_ValidateConfigはpostgres_Cで検査し失敗時は層と行�
 		t.Errorf("unexpected InspectConfig entries: %+v", eff2.Entries)
 	}
 	// ValidateConfig empty-output error falls back to err.Error().
-	f.srv.Run = &pgValidateRunner{inner: f.sys, stderr: ""}
+	f.srv.Run = &pgValidateRunner{fakeSystem: f.sys, stderr: ""}
 	if err := f.srv.ValidateConfig(ctx, f.spec); !errors.Is(err, domain.ErrInvalidConfigOverride) {
 		t.Fatalf("expected ErrInvalidConfigOverride on empty stderr, got %v", err)
 	}
@@ -174,7 +174,7 @@ func TestPostgres_起動失敗時に上書き由来のエラーなら層と行�
 }
 
 type pgValidateRunner struct {
-	inner  *fakeSystem
+	*fakeSystem
 	stderr string
 }
 
@@ -187,5 +187,5 @@ func (r *pgValidateRunner) RunInput(ctx context.Context, in io.Reader, name stri
 	if strings.Contains(call, " -C ") {
 		return []byte(r.stderr), &execx.Error{Command: call, Stderr: r.stderr, Err: errors.New("exit 1")}
 	}
-	return r.inner.RunInput(ctx, in, name, args...)
+	return r.fakeSystem.RunInput(ctx, in, name, args...)
 }

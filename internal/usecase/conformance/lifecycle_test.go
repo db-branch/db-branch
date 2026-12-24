@@ -14,7 +14,6 @@ import (
 type server struct {
 	calls   []string
 	running bool
-	clean   bool
 	failOn  string
 	// crashLoses: after a killed server, Start fails (no crash consistency).
 	crashLoses bool

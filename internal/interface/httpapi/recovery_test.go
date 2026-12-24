@@ -29,7 +29,7 @@ func (brokenModule) ResolvePrincipal(context.Context, ext.Principal) (ext.Princi
 }
 
 // refusingModule answers: it refuses the built-in admin on purpose.
-type refusingModule struct{ brokenModule }
+type refusingModule struct{}
 
 func (refusingModule) Authenticate(context.Context, ext.Credentials) (ext.Principal, error) {
 	return ext.Principal{}, errors.Join(ext.ErrUnauthenticated, ext.ErrStopAuth)

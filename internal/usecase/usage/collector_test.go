@@ -109,15 +109,12 @@ func TestCollector_アクセス時刻の記録と整理と警告クールダウ�
 	}
 }
 
-func TestCollector_未設定時と収集失敗とBranchUsage取得を扱う(t *testing.T) {
+func TestCollector_未設定時と収集失敗とbranchesのみ取得を扱う(t *testing.T) {
 	c := &usage.Collector{}
 	if err := c.Collect(context.Background()); err != nil {
 		t.Fatalf("Collect empty: %v", err)
 	}
 	c.TouchAccess("", time.Now())
-	if _, ok := c.BranchUsage("missing"); ok {
-		t.Fatal("missing branch should return false")
-	}
 
 	boom := errors.New("zfs down")
 	c2 := &usage.Collector{
@@ -127,6 +124,7 @@ func TestCollector_未設定時と収集失敗とBranchUsage取得を扱う(t *t
 	if err := c2.Collect(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want boom", err)
 	}
+
 	c3 := &usage.Collector{
 		Pool: "tank",
 		Reader: &fakeReader{data: map[string]map[string]domain.Usage{
@@ -136,8 +134,8 @@ func TestCollector_未設定時と収集失敗とBranchUsage取得を扱う(t *t
 	if err := c3.Collect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if u, ok := c3.BranchUsage("b1"); !ok || u.Written != 42 {
-		t.Fatalf("BranchUsage = %+v, %v", u, ok)
+	br, _, _, _ := c3.Snapshot()
+	if u, ok := br["b1"]; !ok || u.Written != 42 {
+		t.Fatalf("Snapshot branches = %+v", br)
 	}
 }
-

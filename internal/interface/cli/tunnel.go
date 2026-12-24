@@ -94,8 +94,8 @@ func (a *App) runTunnel(ctx context.Context, branch string, localPort int, execC
 		Remote:      opts,
 		WSPath:      res.WSPath,
 		Ticket:      res.Ticket,
-		LocalListen: fmt.Sprintf("127.0.0.1:%d", localPort),
-		PostgresTLS: res.Engine == "postgres",
+		LocalListen: net.JoinHostPort(domain.LoopbackHost, strconv.Itoa(localPort)),
+		PostgresTLS: res.Engine == string(domain.Postgres),
 	})
 	if err != nil {
 		return fmt.Errorf("connect tunnel: %w", err)
@@ -205,10 +205,10 @@ func buildTunnelURL(res createTunnelResponse, host, portStr string) string {
 		Host:   addr,
 		Path:   "/",
 	}
-	if res.Engine == "postgres" {
+	if domain.Engine(res.Engine) == domain.Postgres {
 		dbName := res.Database
 		if dbName == "" {
-			dbName = "postgres"
+			dbName = domain.DefaultDBForEngine(domain.Postgres)
 		}
 		u.Path = "/" + dbName
 		u.RawQuery = "sslmode=disable"

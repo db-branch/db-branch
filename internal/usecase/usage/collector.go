@@ -91,14 +91,6 @@ func (c *Collector) Snapshot() (branches map[string]domain.Usage, bases map[stri
 	return maps.Clone(c.branches), maps.Clone(c.bases), maps.Clone(c.access), c.collectedAt
 }
 
-// BranchUsage returns the cached usage for a single branch on this node.
-func (c *Collector) BranchUsage(name string) (domain.Usage, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	u, ok := c.branches[name]
-	return u, ok
-}
-
 // TouchAccess records a branch access timestamp if it is newer than the current one.
 func (c *Collector) TouchAccess(branch string, at time.Time) {
 	if branch == "" || at.IsZero() {

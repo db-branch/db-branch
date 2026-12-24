@@ -176,16 +176,7 @@ func TestMigrateBranchOwners_移行不要時とエラー伝播を扱う(t *testi
 		t.Errorf("noname = %+v", got)
 	}
 	// Store ListBranches error is returned.
-	if err := dbbranch.MigrateBranchOwners(ctx, failingBranchStore{err: errors.New("store down")}, store, nil); err == nil {
+	if err := dbbranch.MigrateBranchOwners(ctx, &failingStore{listBranchesErr: errors.New("store down")}, store, nil); err == nil {
 		t.Error("store error: want error")
 	}
-}
-
-type failingBranchStore struct {
-	domain.Store
-	err error
-}
-
-func (f failingBranchStore) ListBranches(context.Context) ([]domain.Branch, error) {
-	return nil, f.err
 }
