@@ -468,14 +468,14 @@ func TestCheckUpgrade_設定検査は一時ディレクトリを使いインス�
 	}
 }
 
-func TestCheckUpgrade_validateExactOptionsで未知キーや省略形と廃止オプションを拒否する(t *testing.T) {
+func TestCheckUpgrade_validateExactOptionsで未知キーや省略形を拒否し_adaptConfigEntriesが扱う廃止オプションは通知のみで通す(t *testing.T) {
 	helpOut := strings.Join([]string{
 		"mysqld  Ver 8.4.13 for Linux on x86_64",
 		"  --max-connections=# The number of simultaneous clients allowed",
 		"  --binlog-expire-logs-seconds=# Expire seconds",
 	}, "\n")
 
-	// Abbreviated option in BaseConfig must be rejected by validateExactOptions.
+	// Abbreviated option in BaseConfig must still be rejected by validateExactOptions.
 	fAbbr := newFixture(t)
 	fAbbr.srv.Run = &helpRunner{fakeSystem: fAbbr.sys, helpOut: helpOut}
 	fAbbr.spec.BaseConfig = "max-connect=200\n"
@@ -487,22 +487,60 @@ func TestCheckUpgrade_validateExactOptionsで未知キーや省略形と廃止�
 		t.Errorf("expected abbreviated option to be rejected, got %+v", planAbbr.Findings)
 	}
 
-	// Removed option in BaseConfig dropped by adaptConfigEntries is also rejected against target 8.4 knownOptions.
-	fDropped := newFixture(t)
-	fDropped.srv.Run = &helpRunner{fakeSystem: fDropped.sys, helpOut: helpOut}
-	fDropped.spec.BaseConfig = "default_authentication_plugin=mysql_native_password\n"
-	planDropped, err := fDropped.srv.CheckUpgrade(ctx, fDropped.spec, mysqlRT("8.4.13"), domain.Login{})
-	if err != nil {
-		t.Fatalf("CheckUpgrade: %v", err)
-	}
-	if e, ok := finding(planDropped.Findings, domain.CodeConfigInvalid); !ok || e.Level != domain.LevelError || !strings.Contains(e.Message, "default_authentication_plugin") {
-		t.Errorf("expected dropped removed option to be rejected, got %+v", planDropped.Findings)
+	// Removed options in EngineConfig/BaseConfig handled (dropped) by adaptConfigEntries must pass CheckUpgrade with CodeConfigAdapted only.
+	for _, tc := range []struct {
+		name string
+		from string
+		to   string
+		eng  string
+		base string
+		want string
+	}{
+		{
+			name: "8.4 dropped options",
+			from: "8.0.46",
+			to:   "8.4.13",
+			eng:  "default_authentication_plugin=mysql_native_password\nmaster_info_repository=TABLE\n",
+			base: "relay_log_info_repository=TABLE\ntransaction_write_set_extraction=XXHASH64\n",
+			want: "default_authentication_plugin",
+		},
+		{
+			name: "8.4 expire_logs_days dropped when binlog_expire_logs_seconds already set",
+			from: "8.0.46",
+			to:   "8.4.13",
+			base: "expire_logs_days=2\nbinlog_expire_logs_seconds=60\n",
+			want: "expire_logs_days",
+		},
+		{
+			name: "9.6 dropped innodb_log options",
+			from: "8.4.13",
+			to:   "9.6.0",
+			base: "innodb_log_file_size=48M\ninnodb_log_files_in_group=2\n",
+			want: "innodb_log_file_size",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t).running(tc.from)
+			f.srv.Run = &helpRunner{fakeSystem: f.sys, helpOut: helpOut}
+			f.spec.EngineConfig = tc.eng
+			f.spec.BaseConfig = tc.base
+			plan, err := f.srv.CheckUpgrade(ctx, f.spec, mysqlRT(tc.to), domain.Login{})
+			if err != nil {
+				t.Fatalf("CheckUpgrade: %v", err)
+			}
+			if domain.HasErrors(plan.Findings) {
+				t.Errorf("expected adapted/dropped options to pass CheckUpgrade, got %+v", plan.Findings)
+			}
+			if a, ok := finding(plan.Findings, domain.CodeConfigAdapted); !ok || !strings.Contains(a.Message, tc.want) {
+				t.Errorf("expected CodeConfigAdapted finding mentioning %q, got %+v", tc.want, plan.Findings)
+			}
+		})
 	}
 
-	// Adapted option whose target option exists in 8.4 passes.
+	// Adapted option whose target option exists in 8.4 passes alongside valid non-adapted options.
 	fAdapted := newFixture(t)
 	fAdapted.srv.Run = &helpRunner{fakeSystem: fAdapted.sys, helpOut: helpOut}
-	fAdapted.spec.BaseConfig = "expire_logs_days=7\n"
+	fAdapted.spec.BaseConfig = "expire_logs_days=7\nmax_connections=200\n"
 	planAdapted, err := fAdapted.srv.CheckUpgrade(ctx, fAdapted.spec, mysqlRT("8.4.13"), domain.Login{})
 	if err != nil {
 		t.Fatalf("CheckUpgrade: %v", err)

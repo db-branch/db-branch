@@ -251,7 +251,7 @@ func (m *Server) CheckUpgrade(ctx context.Context, s domain.Server, to domain.Ru
 func (m *Server) validateConfig(ctx context.Context, s domain.Server, to domain.RuntimeRef, legacy bool) []domain.Finding {
 	next := s
 	next.Runtime, next.LegacyAuth = to, legacy
-	notes, err := m.runValidateConfig(ctx, next)
+	notes, err := m.runValidateConfig(ctx, next, true)
 	var out []domain.Finding
 	for _, n := range notes {
 		out = append(out, domain.Finding{Level: domain.LevelInfo, Code: domain.CodeConfigAdapted, Message: "my.cnf: " + n + "."})
