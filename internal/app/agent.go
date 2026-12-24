@@ -183,7 +183,7 @@ func wireRuntimeCallbacks(a *App) clusterRuntimeCallbacks {
 	a.Runtimes.InUse = func(ctx context.Context, ref domain.RuntimeRef) (bool, error) {
 		svc, err := a.Branches()
 		if err != nil {
-			return false, nil
+			return false, err
 		}
 		return svc.RuntimeInUse(ctx, ref)
 	}
@@ -675,7 +675,9 @@ func collectAndAuditUsage(ctx context.Context, col *usage.Collector, svc *dbbran
 			},
 		}
 		if srv.Ext.AuditSink != nil {
-			_ = srv.Ext.AuditSink.Record(ctx, ev)
+			if err := srv.Ext.AuditSink.Record(ctx, ev); err != nil && log != nil {
+				log.Error("audit sink failed", "action", ev.Action, "err", err)
+			}
 		}
 		if log != nil {
 			log.Warn("disk quota threshold reached", "scope", w.Scope, "subject", w.Subject, "status", w.Status, "percent", fmt.Sprintf("%.1f", w.UsagePercent))

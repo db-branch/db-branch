@@ -111,6 +111,8 @@ func Testユースケースのエラーを決まったコードに対応させ�
 		{domain.ErrRuntimeIncompatible, 422, "runtime_incompatible"},
 		{domain.ErrRuntimeInstalled, 409, "already_exists"},
 		{domain.ErrInvalidTTL, 400, "invalid_request"},
+		{domain.ErrInvalidQuota, 400, "invalid_request"},
+		{domain.ErrInvalidDatabase, 400, "invalid_request"},
 		{auth.ErrInvalidCredentials, 401, "invalid_credentials"},
 		{auth.ErrNoSession, 401, "unauthenticated"},
 		{errors.Join(ext.ErrUnauthenticated, ext.ErrStopAuth, ext.ErrSSORequired), 401, "sso_required"},
