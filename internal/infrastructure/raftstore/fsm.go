@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1189,31 +1192,16 @@ func (f *FSM) State() State {
 	defer f.mu.RUnlock()
 	out := newState()
 	for k, v := range f.state.Bases {
-		v.Snapshots = append([]domain.BaseSnapshot(nil), v.Snapshots...)
-		v.Replicas = copyReplicas(v.Replicas)
-		v.ReplicaNodes = copyNodes(v.ReplicaNodes)
-		v.Anonymous = v.Anonymous.Clone()
-		out.Bases[k] = v
+		out.Bases[k] = cloneBase(v)
 	}
 	for k, v := range f.state.Branches {
-		out.Branches[k] = v
+		out.Branches[k] = cloneBranch(v)
 	}
 	for k, v := range f.state.Nodes {
-		if len(v.Extensions) > 0 {
-			cp := make(map[string][]domain.InstalledExtension, len(v.Extensions))
-			for rt, exts := range v.Extensions {
-				list := make([]domain.InstalledExtension, len(exts))
-				for i, ext := range exts {
-					list[i] = cloneInstalledExtension(ext)
-				}
-				cp[rt] = list
-			}
-			v.Extensions = cp
-		}
-		out.Nodes[k] = v
+		out.Nodes[k] = cloneNode(v)
 	}
 	for k, v := range f.state.Operations {
-		out.Operations[k] = v
+		out.Operations[k] = cloneOperation(v)
 	}
 	out.JoinSecretHash = f.state.JoinSecretHash
 	out.JoinSecretExpiresAt = f.state.JoinSecretExpiresAt
@@ -1226,9 +1214,7 @@ func (f *FSM) State() State {
 		if out.Tokens == nil {
 			out.Tokens = map[string]domain.APIToken{}
 		}
-		v.OwnerRoles = append([]string(nil), v.OwnerRoles...)
-		v.Bases = append([]string(nil), v.Bases...)
-		out.Tokens[k] = v
+		out.Tokens[k] = cloneToken(v)
 	}
 	for k, v := range f.state.Users {
 		if out.Users == nil {
@@ -1240,21 +1226,13 @@ func (f *FSM) State() State {
 		if out.ModuleData == nil {
 			out.ModuleData = map[string]map[string][]byte{}
 		}
-		c := map[string][]byte{}
-		for k, x := range v {
-			c[k] = append([]byte{}, x...)
-		}
-		out.ModuleData[m] = c
+		out.ModuleData[m] = cloneBytesMap(v)
 	}
 	for scope, v := range f.state.Settings {
 		if out.Settings == nil {
 			out.Settings = map[string]map[string]string{}
 		}
-		c := map[string]string{}
-		for k, x := range v {
-			c[k] = x
-		}
-		out.Settings[scope] = c
+		out.Settings[scope] = maps.Clone(v)
 	}
 	for k, v := range f.state.Modules {
 		if out.Modules == nil {
@@ -1272,12 +1250,7 @@ func (f *FSM) State() State {
 		if out.BaseRefreshes == nil {
 			out.BaseRefreshes = map[string]domain.BaseRefresh{}
 		}
-		v.Source.Databases = append([]string(nil), v.Source.Databases...)
-		if v.LastRun != nil {
-			run := *v.LastRun
-			v.LastRun = &run
-		}
-		out.BaseRefreshes[k] = v
+		out.BaseRefreshes[k] = cloneBaseRefresh(v)
 	}
 	for k, v := range f.state.Runtimes {
 		if out.Runtimes == nil {
@@ -1327,10 +1300,7 @@ func (f *FSM) State() State {
 		r := f.state.Rollout.Clone()
 		out.Rollout = &r
 	}
-	if f.state.Admin != nil {
-		admin := *f.state.Admin
-		out.Admin = &admin
-	}
+	out.Admin = cloneCredentials(f.state.Admin)
 	for k, v := range f.state.RevokedSessions {
 		if out.RevokedSessions == nil {
 			out.RevokedSessions = map[string]int64{}
@@ -1356,6 +1326,278 @@ func (f *FSM) State() State {
 		out.OAuthGrants[k] = v.Clone()
 	}
 	return out
+}
+
+// Base returns a deep copy of the named base.
+func (f *FSM) Base(name string) (domain.Base, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.Base { return s.Bases }, name, cloneBase)
+}
+
+// Bases returns deep copies of all bases.
+func (f *FSM) Bases() []domain.Base {
+	return listClone(f, func(s *State) map[string]domain.Base { return s.Bases }, cloneBase)
+}
+
+// Branch returns a deep copy of the named branch.
+func (f *FSM) Branch(name string) (domain.Branch, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.Branch { return s.Branches }, name, cloneBranch)
+}
+
+// Branches returns deep copies of all branches.
+func (f *FSM) Branches() []domain.Branch {
+	return listClone(f, func(s *State) map[string]domain.Branch { return s.Branches }, cloneBranch)
+}
+
+// Node returns a deep copy of the named node.
+func (f *FSM) Node(name string) (domain.Node, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.Node { return s.Nodes }, name, cloneNode)
+}
+
+// Nodes returns deep copies of all nodes.
+func (f *FSM) Nodes() []domain.Node {
+	return listClone(f, func(s *State) map[string]domain.Node { return s.Nodes }, cloneNode)
+}
+
+// NodeCount returns the number of registered nodes.
+func (f *FSM) NodeCount() int {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return len(f.state.Nodes)
+}
+
+// ClusterProtocol returns the minimum protocol spoken by registered nodes, capped at own.
+func (f *FSM) ClusterProtocol(own int) int {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if len(f.state.Nodes) == 0 {
+		return own
+	}
+	lowest := 0
+	for _, n := range f.state.Nodes {
+		p := n.Protocol
+		if p == 0 {
+			p = 1
+		}
+		if lowest == 0 || p < lowest {
+			lowest = p
+		}
+	}
+	return min(lowest, own)
+}
+
+// Operation returns a deep copy of the operation with id.
+func (f *FSM) Operation(id string) (operation.Operation, bool) {
+	return lookupClone(f, func(s *State) map[string]operation.Operation { return s.Operations }, id, cloneOperation)
+}
+
+// Operations returns deep copies of all operations.
+func (f *FSM) Operations() []operation.Operation {
+	return listClone(f, func(s *State) map[string]operation.Operation { return s.Operations }, cloneOperation)
+}
+
+// Admin returns a deep copy of the cluster admin credentials, if set.
+func (f *FSM) Admin() (auth.Credentials, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state.Admin == nil {
+		return auth.Credentials{}, false
+	}
+	return *cloneCredentials(f.state.Admin), true
+}
+
+// JoinSecretHash returns the recorded join secret hash.
+func (f *FSM) JoinSecretHash() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.state.JoinSecretHash
+}
+
+// JoinSecretExpiresAt returns the join token expiry timestamp in unix seconds.
+func (f *FSM) JoinSecretExpiresAt() int64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.state.JoinSecretExpiresAt
+}
+
+// RuntimeArtifacts returns a copy of recorded artifacts for runtimeKey and platform,
+// falling back to the bare architecture key when no distro-specific entry exists.
+func (f *FSM) RuntimeArtifacts(runtimeKey, platform string) ([]domain.Artifact, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return lookupPlatformArtifacts(f.state.RuntimeArtifacts[runtimeKey], platform)
+}
+
+// RuntimeExtensions returns deep copies of desired extensions for runtimeKey.
+func (f *FSM) RuntimeExtensions(runtimeKey string) []domain.InstalledExtension {
+	return listClone(f, func(s *State) map[string]domain.InstalledExtension { return s.RuntimeExtensions[runtimeKey] }, cloneInstalledExtension)
+}
+
+// RuntimeExtensionArtifacts returns a copy of recorded artifacts for extName on
+// runtimeKey and platform, falling back to the bare architecture key.
+func (f *FSM) RuntimeExtensionArtifacts(runtimeKey, extName, platform string) ([]domain.Artifact, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return lookupPlatformArtifacts(f.state.RuntimeExtensionArtifacts[runtimeKey][extName], platform)
+}
+
+// Runtimes returns the configured runtime keys.
+func (f *FSM) Runtimes() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if len(f.state.Runtimes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(f.state.Runtimes))
+	for name := range f.state.Runtimes {
+		out = append(out, name)
+	}
+	return out
+}
+
+// RouteUsers returns all route users.
+func (f *FSM) RouteUsers() []domain.RouteUser {
+	return listClone(f, func(s *State) map[string]domain.RouteUser { return s.RouteUsers }, identity[domain.RouteUser])
+}
+
+// HasRouteUser reports whether route user name exists.
+func (f *FSM) HasRouteUser(name string) bool {
+	return hasKey(f, func(s *State) map[string]domain.RouteUser { return s.RouteUsers }, name)
+}
+
+// Modules returns deep copies of all module specs.
+func (f *FSM) Modules() []domain.ModuleSpec {
+	return listClone(f, func(s *State) map[string]domain.ModuleSpec { return s.Modules }, domain.ModuleSpec.Clone)
+}
+
+// Settings returns a copy of the settings map for scope, or nil if unset.
+func (f *FSM) Settings(scope string) map[string]string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return maps.Clone(f.state.Settings[scope])
+}
+
+// ServiceIDs returns the cluster service UID/GID (zero if unset).
+func (f *FSM) ServiceIDs() domain.ServiceIDs {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state.ServiceIDs == nil {
+		return domain.ServiceIDs{}
+	}
+	return *f.state.ServiceIDs
+}
+
+// ClusterID returns the cluster's anonymous identifier.
+func (f *FSM) ClusterID() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.state.ClusterID
+}
+
+// Tokens returns deep copies of all API tokens.
+func (f *FSM) Tokens() []domain.APIToken {
+	return listClone(f, func(s *State) map[string]domain.APIToken { return s.Tokens }, cloneToken)
+}
+
+// HasToken reports whether token id exists.
+func (f *FSM) HasToken(id string) bool {
+	return hasKey(f, func(s *State) map[string]domain.APIToken { return s.Tokens }, id)
+}
+
+// Users returns deep copies of all users.
+func (f *FSM) Users() []domain.User {
+	return listClone(f, func(s *State) map[string]domain.User { return s.Users }, domain.User.Clone)
+}
+
+// User returns a deep copy of user id.
+func (f *FSM) User(id string) (domain.User, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.User { return s.Users }, id, domain.User.Clone)
+}
+
+// ModuleData returns a deep copy of all records for module.
+func (f *FSM) ModuleData(module string) map[string][]byte {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return cloneBytesMap(f.state.ModuleData[module])
+}
+
+// BaseRefresh returns a deep copy of the refresh schedule for base.
+func (f *FSM) BaseRefresh(base string) (domain.BaseRefresh, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.BaseRefresh { return s.BaseRefreshes }, base, cloneBaseRefresh)
+}
+
+// BaseRefreshes returns deep copies of all base refresh schedules.
+func (f *FSM) BaseRefreshes() []domain.BaseRefresh {
+	return listClone(f, func(s *State) map[string]domain.BaseRefresh { return s.BaseRefreshes }, cloneBaseRefresh)
+}
+
+// HasBaseRefresh reports whether base has a refresh schedule.
+func (f *FSM) HasBaseRefresh(base string) bool {
+	return hasKey(f, func(s *State) map[string]domain.BaseRefresh { return s.BaseRefreshes }, base)
+}
+
+// UpdateCheck returns a deep copy of the last update check, if any.
+func (f *FSM) UpdateCheck() (domain.UpdateCheck, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state.Update == nil {
+		return domain.UpdateCheck{}, false
+	}
+	return cloneCheck(*f.state.Update), true
+}
+
+// Rollout returns a deep copy of the current or last rollout, if any.
+func (f *FSM) Rollout() (domain.Rollout, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.state.Rollout == nil {
+		return domain.Rollout{}, false
+	}
+	return f.state.Rollout.Clone(), true
+}
+
+// OAuthClients returns deep copies of all OAuth clients.
+func (f *FSM) OAuthClients() []domain.OAuthClient {
+	return listClone(f, func(s *State) map[string]domain.OAuthClient { return s.OAuthClients }, domain.OAuthClient.Clone)
+}
+
+// OAuthClient returns a deep copy of the OAuth client with id.
+func (f *FSM) OAuthClient(id string) (domain.OAuthClient, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.OAuthClient { return s.OAuthClients }, id, domain.OAuthClient.Clone)
+}
+
+// HasOAuthClient reports whether OAuth client id exists.
+func (f *FSM) HasOAuthClient(id string) bool {
+	return hasKey(f, func(s *State) map[string]domain.OAuthClient { return s.OAuthClients }, id)
+}
+
+// OAuthCodes returns deep copies of all OAuth authorization codes.
+func (f *FSM) OAuthCodes() []domain.OAuthCode {
+	return listClone(f, func(s *State) map[string]domain.OAuthCode { return s.OAuthCodes }, domain.OAuthCode.Clone)
+}
+
+// OAuthCode returns a deep copy of the OAuth code with id.
+func (f *FSM) OAuthCode(id string) (domain.OAuthCode, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.OAuthCode { return s.OAuthCodes }, id, domain.OAuthCode.Clone)
+}
+
+// HasOAuthCode reports whether OAuth code id exists.
+func (f *FSM) HasOAuthCode(id string) bool {
+	return hasKey(f, func(s *State) map[string]domain.OAuthCode { return s.OAuthCodes }, id)
+}
+
+// OAuthGrants returns deep copies of all OAuth grants.
+func (f *FSM) OAuthGrants() []domain.OAuthGrant {
+	return listClone(f, func(s *State) map[string]domain.OAuthGrant { return s.OAuthGrants }, domain.OAuthGrant.Clone)
+}
+
+// OAuthGrant returns a deep copy of the OAuth grant with id.
+func (f *FSM) OAuthGrant(id string) (domain.OAuthGrant, bool) {
+	return lookupClone(f, func(s *State) map[string]domain.OAuthGrant { return s.OAuthGrants }, id, domain.OAuthGrant.Clone)
+}
+
+// HasOAuthGrant reports whether OAuth grant id exists.
+func (f *FSM) HasOAuthGrant(id string) bool {
+	return hasKey(f, func(s *State) map[string]domain.OAuthGrant { return s.OAuthGrants }, id)
 }
 
 // revokedGrace keeps a revocation record this many seconds past the session's
@@ -1461,4 +1703,160 @@ func cloneCheck(c domain.UpdateCheck) domain.UpdateCheck {
 	}
 	c.Packages = pkgs
 	return c
+}
+
+func identity[T any](v T) T { return v }
+
+func lookupClone[M ~map[K]V, K comparable, V any](f *FSM, sel func(*State) M, key K, clone func(V) V) (V, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	v, ok := sel(&f.state)[key]
+	if !ok {
+		var zero V
+		return zero, false
+	}
+	return clone(v), true
+}
+
+func listClone[M ~map[K]V, K comparable, V any](f *FSM, sel func(*State) M, clone func(V) V) []V {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	m := sel(&f.state)
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]V, 0, len(m))
+	for _, v := range m {
+		out = append(out, clone(v))
+	}
+	return out
+}
+
+func hasKey[M ~map[K]V, K comparable, V any](f *FSM, sel func(*State) M, key K) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	_, ok := sel(&f.state)[key]
+	return ok
+}
+
+func cloneTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+func cloneBase(b domain.Base) domain.Base {
+	if len(b.Snapshots) == 0 {
+		b.Snapshots = nil
+	} else {
+		snaps := make([]domain.BaseSnapshot, len(b.Snapshots))
+		for i, snap := range b.Snapshots {
+			if snap.Mask != nil {
+				m := *snap.Mask
+				snap.Mask = &m
+			}
+			snaps[i] = snap
+		}
+		b.Snapshots = snaps
+	}
+	b.Replicas = copyReplicas(b.Replicas)
+	b.ReplicaNodes = copyNodes(b.ReplicaNodes)
+	b.Anonymous = b.Anonymous.Clone()
+	b.IdlePause = domain.CloneIdlePause(b.IdlePause)
+	return b
+}
+
+func cloneBranch(b domain.Branch) domain.Branch {
+	b.ExpiresAt = cloneTimePtr(b.ExpiresAt)
+	b.IdlePause = domain.CloneIdlePause(b.IdlePause)
+	b.LastConnectedAt = cloneTimePtr(b.LastConnectedAt)
+	b.ResetAt = cloneTimePtr(b.ResetAt)
+	return b
+}
+
+func cloneNode(n domain.Node) domain.Node {
+	n.Usage = maps.Clone(n.Usage)
+	n.BaseUsage = maps.Clone(n.BaseUsage)
+	n.BranchAccess = maps.Clone(n.BranchAccess)
+	n.Runtimes = slices.Clone(n.Runtimes)
+	if len(n.Extensions) > 0 {
+		cp := make(map[string][]domain.InstalledExtension, len(n.Extensions))
+		for rt, exts := range n.Extensions {
+			list := make([]domain.InstalledExtension, len(exts))
+			for i, ext := range exts {
+				list[i] = cloneInstalledExtension(ext)
+			}
+			cp[rt] = list
+		}
+		n.Extensions = cp
+	}
+	n.Modules = slices.Clone(n.Modules)
+	n.RuntimeModules = slices.Clone(n.RuntimeModules)
+	if n.Metrics != nil {
+		m := *n.Metrics
+		n.Metrics = &m
+	}
+	n.ModuleProblems = maps.Clone(n.ModuleProblems)
+	return n
+}
+
+func cloneOperation(op operation.Operation) operation.Operation {
+	op.FinishedAt = cloneTimePtr(op.FinishedAt)
+	op.Result = bytes.Clone(op.Result)
+	return op
+}
+
+func cloneCredentials(c *auth.Credentials) *auth.Credentials {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Salt = bytes.Clone(c.Salt)
+	cp.Hash = bytes.Clone(c.Hash)
+	cp.SessionKey = bytes.Clone(c.SessionKey)
+	return &cp
+}
+
+func cloneToken(t domain.APIToken) domain.APIToken {
+	t.ExpiresAt = cloneTimePtr(t.ExpiresAt)
+	t.OwnerRoles = append([]string(nil), t.OwnerRoles...)
+	t.Bases = append([]string(nil), t.Bases...)
+	return t
+}
+
+func cloneBytesMap(m map[string][]byte) map[string][]byte {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string][]byte, len(m))
+	for k, v := range m {
+		out[k] = append([]byte{}, v...)
+	}
+	return out
+}
+
+func cloneBaseRefresh(r domain.BaseRefresh) domain.BaseRefresh {
+	r.Source.Databases = append([]string(nil), r.Source.Databases...)
+	if r.LastRun != nil {
+		run := *r.LastRun
+		r.LastRun = &run
+	}
+	return r
+}
+
+func lookupPlatformArtifacts(byPlatform map[string][]domain.Artifact, platform string) ([]domain.Artifact, bool) {
+	if len(byPlatform) == 0 {
+		return nil, false
+	}
+	if arts := byPlatform[platform]; len(arts) > 0 {
+		return append([]domain.Artifact(nil), arts...), true
+	}
+	if arch, _, ok := strings.Cut(platform, "/"); ok {
+		if arts := byPlatform[arch]; len(arts) > 0 {
+			return append([]domain.Artifact(nil), arts...), true
+		}
+	}
+	return nil, false
 }

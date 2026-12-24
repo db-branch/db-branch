@@ -545,7 +545,7 @@ func wireHostAndClusterNodes(a *App, cl *clusterRuntime, arc *arcNode, problems 
 	}
 	cl.problems = problems.all
 	cl.arc = arc.report
-	return func() int { return len(cl.store.State().Nodes) }
+	return func() int { return cl.store.NodeCount() }
 }
 
 func wireNodeSettingsAndUpdates(runCtx context.Context, a *App, cfg config.Config, cl *clusterRuntime, node string, srv *httpapi.Server, reg *moduleRegistry, problems *moduleProblems, bus *operation.Bus, mods []*plugin.Loaded, moduleSettings map[string][]ext.Setting, loadedNames []string, loadedRuntimes map[string]string, nodes func() int, arc *arcNode, runtimeWarnings []string, log *slog.Logger) {

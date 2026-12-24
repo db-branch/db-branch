@@ -612,13 +612,19 @@ func TestFlushPendingRevocations_更新中エラーは警告せず他エラー�
 }
 
 func TestMemberAddress_存在しないノードや住所のないノードはErrNodeNotFound(t *testing.T) {
-	nodes := map[string]domain.Node{"n1": {Address: "10.0.0.1:7080"}, "n2": {}}
-	if a, err := memberAddress(nodes, "n1"); err != nil || a != "10.0.0.1:7080" {
+	if a, err := formatMemberAddress("10.0.0.1:7080", true, "n1"); err != nil || a != "10.0.0.1:7080" {
 		t.Errorf("member: %q %v", a, err)
 	}
-	for _, n := range []string{"nosuch", "n2"} {
-		if _, err := memberAddress(nodes, n); !errors.Is(err, domain.ErrNodeNotFound) {
-			t.Errorf("%s: %v", n, err)
+	for _, tc := range []struct {
+		name string
+		addr string
+		ok   bool
+	}{
+		{name: "nosuch", ok: false},
+		{name: "n2", addr: "", ok: true},
+	} {
+		if _, err := formatMemberAddress(tc.addr, tc.ok, tc.name); !errors.Is(err, domain.ErrNodeNotFound) {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }

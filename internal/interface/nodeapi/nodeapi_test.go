@@ -978,11 +978,13 @@ func (*fakeApplyStore) Leader() (string, string)                           { ret
 func (*fakeApplyStore) AddNonvoter(string, string) error                   { return nil }
 func (*fakeApplyStore) Servers(context.Context) ([]membership.Server, error) { return nil, nil }
 func (*fakeApplyStore) JoinSecretHash() string                             { return "" }
+func (*fakeApplyStore) JoinSecretExpiresAt() int64                         { return 0 }
 func (*fakeApplyStore) SetJoinSecretHash(context.Context, string) error    { return nil }
 func (*fakeApplyStore) ConsumeJoinSecret(context.Context, string, time.Time) error {
 	return nil
 }
-func (*fakeApplyStore) State() raftstore.State { return raftstore.State{} }
+func (*fakeApplyStore) GetNode(string) (domain.Node, bool)               { return domain.Node{}, false }
+func (*fakeApplyStore) ListNodes(context.Context) ([]domain.Node, error) { return nil, nil }
 func (*fakeApplyStore) ModuleDataOp(context.Context, raftstore.ModuleDataOpRequest) (raftstore.ModuleDataOpResponse, error) {
 	return raftstore.ModuleDataOpResponse{}, nil
 }
