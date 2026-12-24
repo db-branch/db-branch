@@ -1,10 +1,7 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -144,13 +141,8 @@ func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branche
 	b, err := svc.GetBranch(r.Context(), n)
 	if err == nil && b.Status != domain.BranchReady {
 		if in.Wake {
-			if s.remote(b.Node) {
-				body, _ := json.Marshal(in)
-				r.Header.Del("Content-Length")
-				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-				if s.forward(w, r, b.Node) {
-					return
-				}
+			if s.forwardJSON(w, r, b.Node, in) {
+				return
 			}
 			b, err = s.wakeBranch(r.Context(), r, svc, n, "query", timeout)
 		} else {

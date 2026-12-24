@@ -29,7 +29,7 @@ const MaxDescription = 1000
 func cleanDescription(d string) (string, error) {
 	d = strings.TrimSpace(d)
 	if len(d) > MaxDescription {
-		return "", fmt.Errorf("the description is %d bytes; at most %d", len(d), MaxDescription)
+		return "", fmt.Errorf("%w: the description is %d bytes; at most %d", domain.ErrInvalidDescription, len(d), MaxDescription)
 	}
 	return d, nil
 }

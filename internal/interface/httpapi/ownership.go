@@ -559,7 +559,14 @@ func (s *Server) publicBases(w http.ResponseWriter, r *http.Request, svc Branche
 
 // checkBranchPolicy asks the modules' branch policy (e.g. team limits,
 // masked snapshots only) about a branch anyone is creating.
-type policyReservation struct{ owner, base string }
+type policyReservation struct{ owner, ownerTeam, base string }
+
+func effectivePolicyTeam(team, owner string, tokenTeams map[string]string) string {
+	if team != "" {
+		return team
+	}
+	return tokenTeams[owner]
+}
 
 // clampBranchTTL returns ttl clamped to any module BranchTTLCap when ttl was omitted.
 func (s *Server) clampBranchTTL(ctx context.Context, p ext.Principal, base string, ttl time.Duration) time.Duration {
@@ -607,13 +614,19 @@ func (s *Server) reserveBranchPolicy(ctx context.Context, svc Branches, p ext.Pr
 	listed := map[string]bool{}
 	for _, b := range list {
 		listed[b.Name.String()] = true
-		req.Existing = append(req.Existing, ext.BranchInfo{Name: b.Name.String(), Owner: b.Owner, Base: b.Base.String(), OwnerTeam: tokenTeams[b.Owner]})
+		req.Existing = append(req.Existing, ext.BranchInfo{
+			Name: b.Name.String(), Owner: b.Owner, Base: b.Base.String(),
+			OwnerTeam: effectivePolicyTeam(b.OwnerTeam, b.Owner, tokenTeams),
+		})
 	}
 	for name, res := range s.policyPending {
 		if listed[name] {
 			continue
 		}
-		req.Existing = append(req.Existing, ext.BranchInfo{Name: name, Owner: res.owner, Base: res.base, OwnerTeam: tokenTeams[res.owner]})
+		req.Existing = append(req.Existing, ext.BranchInfo{
+			Name: name, Owner: res.owner, Base: res.base,
+			OwnerTeam: effectivePolicyTeam(res.ownerTeam, res.owner, tokenTeams),
+		})
 	}
 	if err := pol.CheckBranch(ctx, p, req); err != nil {
 		return func() {}, err
@@ -624,7 +637,7 @@ func (s *Server) reserveBranchPolicy(ctx context.Context, svc Branches, p ext.Pr
 	if s.policyPending == nil {
 		s.policyPending = map[string]*policyReservation{}
 	}
-	res := &policyReservation{owner: in.Owner, base: in.Base}
+	res := &policyReservation{owner: in.Owner, ownerTeam: in.OwnerTeam, base: in.Base}
 	s.policyPending[in.Name] = res
 	return func() {
 		s.policyMu.Lock()

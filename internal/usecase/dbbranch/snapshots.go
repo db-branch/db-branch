@@ -161,7 +161,14 @@ func (s *Service) ExecBase(ctx context.Context, name domain.Name, sql string) er
 	if err != nil {
 		return err
 	}
-	return srv.Exec(ctx, spec, sql)
+	if err := srv.Exec(ctx, spec, sql); err != nil {
+		if errors.Is(err, domain.ErrFeatureNotSupported) || errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", domain.ErrQueryFailed, err)
+	}
+	return nil
 }
 
 // runningBase returns the base's server, started if it was stopped.

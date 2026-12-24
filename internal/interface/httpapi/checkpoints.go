@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,8 +103,7 @@ func (s *Server) createCheckpoint(w http.ResponseWriter, r *http.Request, svc Br
 		return
 	}
 	// Forwarding re-reads the body: hand it back.
-	body, _ := json.Marshal(in)
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	setJSONBody(r, in)
 	b, ok := s.checkpointBranch(w, r, svc, n)
 	if !ok {
 		return

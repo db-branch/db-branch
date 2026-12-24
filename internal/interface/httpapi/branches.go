@@ -1,11 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -280,6 +278,124 @@ func parseTTL(s string) (time.Duration, error) {
 	return d, nil
 }
 
+func (s *Server) resolveBranchTTL(ctx context.Context, p ext.Principal, base, rawTTL string) (time.Duration, error) {
+	ttl, err := parseTTL(rawTTL)
+	if err != nil {
+		return 0, err
+	}
+	if rawTTL == "" && s.DefaultTTL != nil {
+		ttl = s.clampBranchTTL(ctx, p, base, s.DefaultTTL())
+	}
+	return ttl, nil
+}
+
+func (s *Server) checkClusterMinProtocol(ctx context.Context, need int, msg string) error {
+	if s.Cluster == nil {
+		return nil
+	}
+	st, err := s.Cluster.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Protocol > 0 && st.Protocol < need {
+		return fmt.Errorf("%w: %s", domain.ErrClusterUpgrading, msg)
+	}
+	return nil
+}
+
+func (s *Server) prepareCreateBranch(r *http.Request, svc Branches, in *createBranchJSON) (dbbranch.CreateBranchRequest, func(), error) {
+	p := principalOf(r)
+	base, err := domain.ParseName(in.Base)
+	if err != nil {
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	ttl, err := s.resolveBranchTTL(r.Context(), p, base.String(), in.TTL)
+	if err != nil {
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	unreserveOwner, err := s.branchOwner(r.Context(), svc, p, in, &ttl)
+	if err != nil {
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	if err := s.userBranchName(p, r, in); err != nil {
+		unreserveOwner()
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	auditAs(r, in.Name)
+	n, err := domain.ParseName(in.Name)
+	if err != nil {
+		unreserveOwner()
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	in.OwnerTeam = s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam)
+	unreservePol, err := s.reserveBranchPolicy(r.Context(), svc, p, *in, ttl)
+	if err != nil {
+		unreserveOwner()
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	unreserve := func() {
+		unreservePol()
+		unreserveOwner()
+	}
+	if err := s.validateCreateOptions(r, svc, p, *in); err != nil {
+		unreserve()
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	idlePause, err := parseIdlePausePtr(in.IdlePause)
+	if err != nil {
+		unreserve()
+		return dbbranch.CreateBranchRequest{}, func() {}, err
+	}
+	if idlePause != nil {
+		if err := s.checkClusterMinProtocol(r.Context(), domain.ProtocolAutoPause, "auto-pause is available once every node runs the new version"); err != nil {
+			unreserve()
+			return dbbranch.CreateBranchRequest{}, func() {}, err
+		}
+	}
+	req := dbbranch.CreateBranchRequest{
+		Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node,
+		Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: in.OwnerTeam,
+		Access: in.Access, Record: in.Record, IdlePause: idlePause,
+	}
+	if in.Snapshot != nil {
+		req.Snapshot = *in.Snapshot
+	}
+	return req, unreserve, nil
+}
+
+func (s *Server) validateCreateOptions(r *http.Request, svc Branches, p ext.Principal, in createBranchJSON) error {
+	if in.Record {
+		return s.checkRecord(r.Context(), svc, p, in)
+	}
+	return nil
+}
+
+func (s *Server) startCreateBranchOp(w http.ResponseWriter, r *http.Request, svc Branches, req dbbranch.CreateBranchRequest, target domain.RuntimeRef, unreserve func()) {
+	if target != (domain.RuntimeRef{}) {
+		s.acceptedResult(w, r, "branch.create", operation.Target{Resource: "branch", Name: req.Name.String()},
+			func(ctx context.Context, report func(string)) (any, error) {
+				defer unreserve()
+				b, res, err := svc.CreateBranchUpgraded(ctx, req, report)
+				if err == nil {
+					s.notifyBranchReady(b.Name)
+				}
+				s.publishBranch(ctx, svc, b.Name)
+				return res, err
+			})
+		return
+	}
+	s.accepted(w, r, "branch.create", operation.Target{Resource: "branch", Name: req.Name.String()},
+		func(ctx context.Context, report func(string)) error {
+			defer unreserve()
+			b, err := svc.CreateBranch(ctx, req, report)
+			if err == nil {
+				s.notifyBranchReady(b.Name)
+			}
+			s.publishBranch(ctx, svc, b.Name)
+			return err
+		})
+}
+
 func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branches) {
 	var in createBranchJSON
 	if !decode(w, r, &in) {
@@ -305,74 +421,15 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 			unreserve() // refused, or running on another node: nothing of ours is pending
 		}
 	}()
-	req, err := func() (dbbranch.CreateBranchRequest, error) {
-		base, err := domain.ParseName(in.Base)
-		if err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		ttl, err := parseTTL(in.TTL)
-		if in.TTL == "" && s.DefaultTTL != nil {
-			ttl = s.clampBranchTTL(r.Context(), principalOf(r), base.String(), s.DefaultTTL())
-		}
-		if err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		if unreserve, err = s.branchOwner(r.Context(), svc, principalOf(r), &in, &ttl); err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		if err := s.userBranchName(principalOf(r), r, &in); err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		auditAs(r, in.Name)
-		n, err := domain.ParseName(in.Name)
-		if err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		unreservePol, err := s.reserveBranchPolicy(r.Context(), svc, principalOf(r), in, ttl)
-		if err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		prev := unreserve
-		unreserve = func() {
-			unreservePol()
-			prev()
-		}
-		if in.Record {
-			if err := s.checkRecord(r.Context(), svc, principalOf(r), in); err != nil {
-				return dbbranch.CreateBranchRequest{}, err
-			}
-		}
-		idlePause, err := parseIdlePausePtr(in.IdlePause)
-		if err != nil {
-			return dbbranch.CreateBranchRequest{}, err
-		}
-		if idlePause != nil && s.Cluster != nil {
-			st, err := s.Cluster.Status(r.Context())
-			if err != nil {
-				return dbbranch.CreateBranchRequest{}, err
-			}
-			if st.Protocol > 0 && st.Protocol < domain.ProtocolAutoPause {
-				return dbbranch.CreateBranchRequest{}, fmt.Errorf("%w: auto-pause is available once every node runs the new version", domain.ErrClusterUpgrading)
-			}
-		}
-		req := dbbranch.CreateBranchRequest{
-			Name: n, Base: base, InitSQL: in.InitSQL, TTL: ttl, Node: in.Node,
-			Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam),
-			Access: in.Access, Record: in.Record, IdlePause: idlePause,
-		}
-		if in.Snapshot != nil {
-			req.Snapshot = *in.Snapshot
-		}
-		return req, nil
-	}()
+	req, preparedUnreserve, err := s.prepareCreateBranch(r, svc, &in)
 	if err != nil {
 		refund()
 		fail(w, err)
 		return
 	}
+	unreserve = preparedUnreserve
 	var target, baseRuntime domain.RuntimeRef
 	if in.Runtime != "" {
-		var err error
 		if target, baseRuntime, err = s.createRuntime(r, svc, in, req.Base); err != nil {
 			refund()
 			fail(w, err)
@@ -393,13 +450,10 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 		fail(w, err)
 		return
 	}
-	in.OwnerTeam = req.OwnerTeam
 	if s.remote(node) {
 		in.Node = node
-		body, _ := json.Marshal(in)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		forwarded = true
-		if _, status := s.forwardStatus(w, r, node); status != http.StatusAccepted {
+		if _, status := s.forwardJSONStatus(w, r, node, in); status != http.StatusAccepted {
 			refund() // the other node refused: the allowance is not used
 		} else {
 			// The branch shows in the list once the other node has made it;
@@ -420,28 +474,8 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request, svc Branch
 			fail(w, err)
 			return
 		}
-		s.acceptedResult(w, r, "branch.create", operation.Target{Resource: "branch", Name: req.Name.String()},
-			func(ctx context.Context, report func(string)) (any, error) {
-				defer unreserve()
-				b, res, err := svc.CreateBranchUpgraded(ctx, req, report)
-				if err == nil {
-					s.notifyBranchReady(b.Name)
-				}
-				s.publishBranch(ctx, svc, b.Name)
-				return res, err
-			})
-		return
 	}
-	s.accepted(w, r, "branch.create", operation.Target{Resource: "branch", Name: req.Name.String()},
-		func(ctx context.Context, report func(string)) error {
-			defer unreserve()
-			b, err := svc.CreateBranch(ctx, req, report)
-			if err == nil {
-				s.notifyBranchReady(b.Name)
-			}
-			s.publishBranch(ctx, svc, b.Name)
-			return err
-		})
+	s.startCreateBranchOp(w, r, svc, req, target, unreserve)
 }
 
 // PublishBranch sends the branch's current state to event subscribers.
@@ -701,76 +735,63 @@ type forkBranchJSON struct {
 	DryRun     bool   `json:"dry_run,omitempty"`
 }
 
-func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches, source domain.Name) {
-	var in forkBranchJSON
-	if !decode(w, r, &in) {
-		return
-	}
+func (s *Server) validateForkSource(ctx context.Context, svc Branches, source domain.Name, in forkBranchJSON) (domain.Branch, bool, error) {
 	isForkAt, err := validateForkAtInput(in)
 	if err != nil {
-		fail(w, err)
-		return
+		return domain.Branch{}, false, err
 	}
-	parent, err := svc.GetBranch(r.Context(), source)
+	parent, err := svc.GetBranch(ctx, source)
 	if err != nil {
-		fail(w, err)
-		return
+		return domain.Branch{}, false, err
 	}
-	if err := s.requireFeature(r.Context(), parent.Runtime.Engine, "checkpoints"); err != nil {
-		fail(w, err)
-		return
+	if err := s.requireFeature(ctx, parent.Runtime.Engine, "checkpoints"); err != nil {
+		return domain.Branch{}, false, err
 	}
 	if err := parent.CanFork(); err != nil {
-		fail(w, err)
-		return
+		return domain.Branch{}, false, err
 	}
 	parentNode := s.nodeOf(parent.Node)
 	if in.Node != "" && in.Node != parentNode {
-		fail(w, fmt.Errorf("%w: forked branch must be created on parent's node %s, not %s", domain.ErrConflict, parentNode, in.Node))
-		return
+		return domain.Branch{}, false, fmt.Errorf("%w: forked branch must be created on parent's node %s, not %s", domain.ErrConflict, parentNode, in.Node)
 	}
-	p := principalOf(r)
-	if isForkAt {
-		if err := s.checkForkAtParent(r.Context(), p, parent); err != nil {
-			fail(w, err)
-			return
-		}
-		if in.DryRun {
-			if s.remote(parent.Node) {
-				body, _ := json.Marshal(in)
-				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-				s.forwardStatus(w, r, parent.Node)
-				return
-			}
-			s.serveForkAtDryRun(w, r.Context(), p, source.String(), in)
-			return
-		}
+	return parent, isForkAt, nil
+}
+
+func (s *Server) checkForkProtocols(ctx context.Context, idlePause *time.Duration) error {
+	if s.Cluster == nil {
+		return nil
 	}
-	ttl, err := parseTTL(in.TTL)
-	if in.TTL == "" && s.DefaultTTL != nil {
-		ttl = s.clampBranchTTL(r.Context(), p, parent.Base.String(), s.DefaultTTL())
-	}
+	st, err := s.Cluster.Status(ctx)
 	if err != nil {
-		fail(w, err)
-		return
+		return err
+	}
+	if st.Protocol > 0 && st.Protocol < domain.ProtocolBranchFork {
+		return fmt.Errorf("%w: a branch can only be forked once every node runs the new version", domain.ErrClusterUpgrading)
+	}
+	if idlePause != nil && st.Protocol > 0 && st.Protocol < domain.ProtocolAutoPause {
+		return fmt.Errorf("%w: auto-pause is available once every node runs the new version", domain.ErrClusterUpgrading)
+	}
+	return nil
+}
+
+func (s *Server) validateForkInputs(r *http.Request, svc Branches, p ext.Principal, parent domain.Branch, isForkAt bool, in *forkBranchJSON) (domain.Name, time.Duration, error) {
+	ttl, err := s.resolveBranchTTL(r.Context(), p, parent.Base.String(), in.TTL)
+	if err != nil {
+		return domain.Name{}, 0, err
 	}
 	if err := resolveNamedOwner(p, &in.Owner, &in.OwnerName, in.Access); err != nil {
-		fail(w, err)
-		return
+		return domain.Name{}, 0, err
 	}
 	if err := s.prefixUserBranchName(p, r, &in.Name); err != nil {
-		fail(w, err)
-		return
+		return domain.Name{}, 0, err
 	}
 	childName, err := domain.ParseName(in.Name)
 	if err != nil {
-		fail(w, err)
-		return
+		return domain.Name{}, 0, err
 	}
 	if in.Checkpoint != "" && in.Checkpoint != domain.ResetPoint {
 		if _, err := domain.ParseCheckpointName(in.Checkpoint); err != nil {
-			fail(w, err)
-			return
+			return domain.Name{}, 0, err
 		}
 	}
 	if in.Record && (!isForkAt || s.remote(parent.Node)) {
@@ -779,96 +800,86 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 			exact = false
 		}
 		if err := s.checkForkRecord(r.Context(), p, in.Name, in.Owner, rt, exact); err != nil {
-			fail(w, err)
-			return
+			return domain.Name{}, 0, err
 		}
 	}
-	snap := parent.Snapshot
-	unreserve, forwarded := func() {}, false
-	w, sw := track(w)
-	defer func() {
-		if sw.status != http.StatusAccepted || forwarded {
-			unreserve()
+	return childName, ttl, nil
+}
+
+func (s *Server) applyForkAtPlan(w http.ResponseWriter, r *http.Request, svc Branches, p ext.Principal, parent domain.Branch, in forkBranchJSON, req *dbbranch.ForkBranchRequest) bool {
+	_, pl, ok := s.callHistoryForkPlan(w, r.Context(), p, req.Source.String(), in)
+	if !ok {
+		return false
+	}
+	req.Checkpoint = pl.Base
+	req.Clean = false
+	req.CleanupOnFail = true
+	if pl.Replay > 0 {
+		req.ReplayNote = encodeForkReplayNote(req.Source.String(), pl)
+	}
+	if in.Record {
+		rt, exact := s.forkRecordRuntime(r.Context(), svc, parent, pl.Base)
+		if err := s.checkForkRecord(r.Context(), p, in.Name, in.Owner, rt, exact); err != nil {
+			fail(w, err)
+			return false
 		}
-	}()
-	var polErr error
-	unreserve, polErr = s.reserveBranchPolicy(r.Context(), svc, p, createBranchJSON{
-		Name: in.Name, Base: parent.Base.String(), Snapshot: &snap, Owner: in.Owner, OwnerName: in.OwnerName, Access: in.Access,
+	}
+	return true
+}
+
+func (s *Server) handleForkDryRun(w http.ResponseWriter, r *http.Request, p ext.Principal, source domain.Name, parent domain.Branch, isForkAt bool, in forkBranchJSON) (bool, error) {
+	if !isForkAt {
+		return false, nil
+	}
+	if err := s.checkForkAtParent(r.Context(), p, parent); err != nil {
+		return false, err
+	}
+	if !in.DryRun {
+		return false, nil
+	}
+	if s.forwardJSON(w, r, parent.Node, in) {
+		return true, nil
+	}
+	s.serveForkAtDryRun(w, r.Context(), p, source.String(), in)
+	return true, nil
+}
+
+func (s *Server) prepareForkBranch(r *http.Request, svc Branches, p ext.Principal, source domain.Name, parent domain.Branch, isForkAt bool, in *forkBranchJSON) (dbbranch.ForkBranchRequest, func(), error) {
+	childName, ttl, err := s.validateForkInputs(r, svc, p, parent, isForkAt, in)
+	if err != nil {
+		return dbbranch.ForkBranchRequest{}, func() {}, err
+	}
+	in.OwnerTeam = s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam)
+	snap := parent.Snapshot
+	unreserve, err := s.reserveBranchPolicy(r.Context(), svc, p, createBranchJSON{
+		Name: in.Name, Base: parent.Base.String(), Snapshot: &snap,
+		Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: in.OwnerTeam, Access: in.Access,
 	}, ttl)
-	if polErr != nil {
-		fail(w, polErr)
-		return
+	if err != nil {
+		return dbbranch.ForkBranchRequest{}, func() {}, err
 	}
 	if _, err := svc.GetBranch(r.Context(), childName); err == nil {
-		fail(w, fmt.Errorf("branch %s: %w; names are unique across the cluster, so pick another name or delete the existing branch first", childName, domain.ErrAlreadyExists))
-		return
+		unreserve()
+		return dbbranch.ForkBranchRequest{}, func() {}, fmt.Errorf("branch %s: %w; names are unique across the cluster, so pick another name or delete the existing branch first", childName, domain.ErrAlreadyExists)
 	}
 	idlePause, err := parseIdlePausePtr(in.IdlePause)
 	if err != nil {
-		fail(w, err)
-		return
+		unreserve()
+		return dbbranch.ForkBranchRequest{}, func() {}, err
 	}
-	if s.Cluster != nil {
-		st, err := s.Cluster.Status(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		if st.Protocol > 0 && st.Protocol < domain.ProtocolBranchFork {
-			fail(w, fmt.Errorf("%w: a branch can only be forked once every node runs the new version", domain.ErrClusterUpgrading))
-			return
-		}
-		if idlePause != nil && st.Protocol > 0 && st.Protocol < domain.ProtocolAutoPause {
-			fail(w, fmt.Errorf("%w: auto-pause is available once every node runs the new version", domain.ErrClusterUpgrading))
-			return
-		}
-	}
-	ownerTeam := s.effectiveRequestTeam(r, in.Owner, in.OwnerTeam)
-	in.OwnerTeam = ownerTeam
-	if s.remote(parent.Node) {
-		if in.TTL == "" && ttl > 0 {
-			in.TTL = ttl.String()
-		}
-		body, _ := json.Marshal(in)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		forwarded = true
-		if _, status := s.forwardStatus(w, r, parent.Node); status == http.StatusAccepted {
-			time.AfterFunc(anonForwardHold, unreserve)
-			forwarded = false
-		}
-		return
-	}
-	if _, ok := s.checkAndWarnQuota(r.Context(), w, r, svc, in.Owner, ownerTeam, source.String()); !ok {
-		return
+	if err := s.checkForkProtocols(r.Context(), idlePause); err != nil {
+		unreserve()
+		return dbbranch.ForkBranchRequest{}, func() {}, err
 	}
 	req := dbbranch.ForkBranchRequest{
 		Source: source, Name: childName, Checkpoint: in.Checkpoint, Clean: in.Clean,
-		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: ownerTeam,
+		InitSQL: in.InitSQL, TTL: ttl, Node: in.Node, Owner: in.Owner, OwnerName: in.OwnerName, OwnerTeam: in.OwnerTeam,
 		Access: in.Access, Record: in.Record, IdlePause: idlePause,
 	}
-	if isForkAt {
-		_, pl, ok := s.callHistoryForkPlan(w, r.Context(), p, source.String(), in)
-		if !ok {
-			return
-		}
-		req.Checkpoint = pl.Base
-		req.Clean = false
-		req.CleanupOnFail = true
-		if pl.Replay > 0 {
-			req.ReplayNote = encodeForkReplayNote(source.String(), pl)
-		}
-		if in.Record {
-			rt, exact := s.forkRecordRuntime(r.Context(), svc, parent, pl.Base)
-			if err := s.checkForkRecord(r.Context(), p, in.Name, in.Owner, rt, exact); err != nil {
-				fail(w, err)
-				return
-			}
-		}
-	}
-	if err := svc.ValidateFork(r.Context(), req); err != nil {
-		fail(w, err)
-		return
-	}
+	return req, unreserve, nil
+}
+
+func (s *Server) startForkBranchOp(w http.ResponseWriter, r *http.Request, svc Branches, source domain.Name, req dbbranch.ForkBranchRequest, unreserve func()) {
 	s.accepted(w, r, "branch.fork", operation.Target{Resource: "branch", Name: req.Name.String()},
 		func(ctx context.Context, report func(string)) error {
 			defer unreserve()
@@ -884,6 +895,62 @@ func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches
 			s.publishBranch(ctx, svc, source)
 			return err
 		})
+}
+
+func (s *Server) forkBranch(w http.ResponseWriter, r *http.Request, svc Branches, source domain.Name) {
+	var in forkBranchJSON
+	if !decode(w, r, &in) {
+		return
+	}
+	parent, isForkAt, err := s.validateForkSource(r.Context(), svc, source, in)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	p := principalOf(r)
+	handled, err := s.handleForkDryRun(w, r, p, source, parent, isForkAt, in)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if handled {
+		return
+	}
+	unreserve, forwarded := func() {}, false
+	w, sw := track(w)
+	defer func() {
+		if sw.status != http.StatusAccepted || forwarded {
+			unreserve()
+		}
+	}()
+	req, preparedUnreserve, err := s.prepareForkBranch(r, svc, p, source, parent, isForkAt, &in)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	unreserve = preparedUnreserve
+	if s.remote(parent.Node) {
+		if in.TTL == "" && req.TTL > 0 {
+			in.TTL = req.TTL.String()
+		}
+		forwarded = true
+		if _, status := s.forwardJSONStatus(w, r, parent.Node, in); status == http.StatusAccepted {
+			time.AfterFunc(anonForwardHold, unreserve)
+			forwarded = false
+		}
+		return
+	}
+	if _, ok := s.checkAndWarnQuota(r.Context(), w, r, svc, in.Owner, in.OwnerTeam, source.String()); !ok {
+		return
+	}
+	if isForkAt && !s.applyForkAtPlan(w, r, svc, p, parent, in, &req) {
+		return
+	}
+	if err := svc.ValidateFork(r.Context(), req); err != nil {
+		fail(w, err)
+		return
+	}
+	s.startForkBranchOp(w, r, svc, source, req, unreserve)
 }
 
 // forkRecordRuntime resolves the runtime the forked child will actually run so

@@ -324,13 +324,13 @@ func (s *Server) guard(action string, h http.HandlerFunc) http.HandlerFunc {
 		} else if changes(r, action) && !forwardedIn && p.ID != LocalPrincipal.ID && s.auditFailClosed(r.Context()) {
 			if s.auditModuleUnavailable() {
 				s.requests.add(action, ext.OutcomeFailed)
-				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
+				fail(w, errAuditUnavailable)
 				return
 			}
 			// Fail closed: the intent is on record before the change runs.
 			if err := s.record(r, p, action, res, ext.OutcomeAttempt, 0); err != nil {
 				s.requests.add(action, ext.OutcomeFailed)
-				writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
+				fail(w, errAuditUnavailable)
 				return
 			}
 		}
@@ -475,7 +475,7 @@ func peekName(r *http.Request) string {
 	if r.Body == nil {
 		return ""
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody))
 	// Keep what was not read: a large body continues after the peeked part.
 	r.Body = readCloser{io.MultiReader(bytes.NewReader(b), r.Body), r.Body}
 	if err != nil {

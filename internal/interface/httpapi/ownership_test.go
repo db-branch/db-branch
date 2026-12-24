@@ -223,10 +223,11 @@ func TestBases_スナップショットの公開と削除とSQL(t *testing.T) {
 	if strings.Join(f.branches.calls, "|") != strings.Join(want, "|") {
 		t.Errorf("calls = %v", f.branches.calls)
 	}
-	f.branches.fail = errors.New("syntax error")
+	f.branches.fail = fmt.Errorf("%w: syntax error", domain.ErrQueryFailed)
 	if resp, body := f.do(t, "POST", "/v1/bases/prod/sql", map[string]any{"sql": "x"}); resp.StatusCode != 422 || errCode(body) != "query_failed" {
 		t.Errorf("failing sql: %d %v", resp.StatusCode, body)
 	}
+	f.branches.fail = errors.New("syntax error")
 	if resp, _ := f.do(t, "DELETE", "/v1/bases/prod/snapshots/s1", nil); resp.StatusCode != 500 {
 		t.Errorf("failing delete: %d", resp.StatusCode)
 	}
@@ -239,6 +240,30 @@ func TestBases_スナップショットの公開と削除とSQL(t *testing.T) {
 	}
 	if resp, _ := f.do(t, "POST", "/v1/bases/nope/sql", map[string]any{"sql": "x"}); resp.StatusCode != 404 {
 		t.Errorf("missing base: %d", resp.StatusCode)
+	}
+}
+
+func TestBaseSQLとPatchBaseは内部エラーを500にし入力誤りを維持する(t *testing.T) {
+	f := newFixture(t)
+	f.branches.bases["prod"] = domain.Base{Name: name("prod"), Runtime: mysql84, Status: domain.BaseReady}
+
+	// Internal errors (e.g. Raft store or DB startup failure) must answer 500 without leaking details.
+	f.branches.fail = errors.New("raft store failure: /var/lib/db-branch")
+	if resp, body := f.do(t, "POST", "/v1/bases/prod/sql", map[string]any{"sql": "SELECT 1"}); resp.StatusCode != 500 || errCode(body) != "internal" {
+		t.Errorf("baseSQL internal error = %d %v, want 500 internal", resp.StatusCode, body)
+	}
+	if resp, body := f.do(t, "PATCH", "/v1/bases/prod", map[string]any{"description": "ok"}); resp.StatusCode != 500 || errCode(body) != "internal" {
+		t.Errorf("patchBase internal error = %d %v, want 500 internal", resp.StatusCode, body)
+	}
+
+	// User input errors keep their 422/400/409/404 statuses and codes.
+	f.branches.fail = fmt.Errorf("%w: syntax error", domain.ErrQueryFailed)
+	if resp, body := f.do(t, "POST", "/v1/bases/prod/sql", map[string]any{"sql": "SELECT"}); resp.StatusCode != 422 || errCode(body) != "query_failed" {
+		t.Errorf("baseSQL ErrQueryFailed = %d %v, want 422 query_failed", resp.StatusCode, body)
+	}
+	f.branches.fail = fmt.Errorf("%w: too long", domain.ErrInvalidDescription)
+	if resp, body := f.do(t, "PATCH", "/v1/bases/prod", map[string]any{"description": "ok"}); resp.StatusCode != 400 || errCode(body) != "invalid_request" {
+		t.Errorf("patchBase ErrInvalidDescription = %d %v, want 400 invalid_request", resp.StatusCode, body)
 	}
 }
 
@@ -280,9 +305,13 @@ func TestBases_説明を付けて変えられる(t *testing.T) {
 	if resp, _ := f.do(t, "PATCH", "/v1/bases/nope", map[string]any{"description": "x"}); resp.StatusCode != 404 {
 		t.Errorf("missing: %d", resp.StatusCode)
 	}
-	f.branches.fail = errors.New("too long")
+	f.branches.fail = fmt.Errorf("%w: too long", domain.ErrInvalidDescription)
 	if resp, _ := f.do(t, "PATCH", "/v1/bases/demo", map[string]any{"description": "x"}); resp.StatusCode != 400 {
 		t.Errorf("rejected: %d", resp.StatusCode)
+	}
+	f.branches.fail = nil
+	if resp, _ := f.do(t, "PATCH", "/v1/bases/demo", map[string]any{"description": strings.Repeat("x", 1001)}); resp.StatusCode != 400 {
+		t.Errorf("over max bytes: %d", resp.StatusCode)
 	}
 }
 
@@ -1295,4 +1324,75 @@ func (*shareForTeamPolicy) CheckBranch(context.Context, ext.Principal, ext.Branc
 
 func (s *shareForTeamPolicy) SharesBranches(_ context.Context, p ext.Principal, owner string) bool {
 	return ext.TokenTeam(p) == s.team && (owner == s.userID || owner == ext.TeamRolePrefix+s.team)
+}
+
+type teamOwnerCapPolicy struct {
+	team string
+	max  int
+}
+
+func (p *teamOwnerCapPolicy) CheckBranch(_ context.Context, who ext.Principal, r ext.BranchRequest) error {
+	if slices.Contains(who.Roles, "admin") || slices.Contains(who.Roles, "scope:full") {
+		return nil
+	}
+	count := 0
+	for _, ex := range r.Existing {
+		if ex.OwnerTeam == p.team {
+			count++
+		}
+	}
+	if count >= p.max {
+		return fmt.Errorf("%w: team %s already has %d branch(es)", domain.ErrConflict, p.team, count)
+	}
+	return nil
+}
+
+func (*teamOwnerCapPolicy) SharesBranches(context.Context, ext.Principal, string) bool { return false }
+
+func TestBranchPolicy_OwnerTeam解決前の予約でチーム枠を超えない(t *testing.T) {
+	f := ownedFixture(t)
+	f.branches.bases["prod"] = domain.Base{Name: name("prod"), Runtime: mysql84, Status: domain.BaseReady, Snapshots: []domain.BaseSnapshot{{Name: "s1"}}}
+	f.srv.Ext = ext.Module{BranchPolicy: &teamOwnerCapPolicy{team: "payments", max: 1}}
+	adminH := f.srv.Handler(true)
+	h := f.srv.Handler(false)
+
+	// Hold admin's create in flight so it sits in policyPending with owner_team="payments".
+	gate := make(chan struct{})
+	f.branches.createGate = gate
+	done := make(chan int, 1)
+	go func() {
+		r, _ := send(t, adminH, "POST", "/v1/branches", map[string]any{
+			"name":       "team-b1",
+			"base":       "prod",
+			"owner":      "user:alice@example.com",
+			"owner_team": "payments",
+		}, nil)
+		done <- r.StatusCode
+	}()
+	waitFor(t, func() bool {
+		f.branches.mu.Lock()
+		defer f.branches.mu.Unlock()
+		return f.branches.lastCreate.Name.String() == "team-b1"
+	})
+
+	// While team-b1 is pending, a second branch for team payments must be refused.
+	if resp, body := send(t, h, "POST", "/v1/branches", map[string]any{"name": "team-b2", "base": "prod"}, as("t-bob")); resp.StatusCode != 409 {
+		t.Errorf("concurrent create while team-b1 pending = %d %v, want 409", resp.StatusCode, body)
+	}
+	close(gate)
+	if st := <-done; st != 202 {
+		t.Fatalf("admin create status = %d, want 202", st)
+	}
+	waitFor(t, func() bool { _, ok := f.branches.get("team-b1"); return ok })
+
+	// Once team-b1 exists with OwnerTeam="payments", fork must also see its OwnerTeam in Existing.
+	f.branches.mu.Lock()
+	b1 := f.branches.branches["team-b1"]
+	b1.OwnerTeam = "payments"
+	f.branches.branches["team-b1"] = b1
+	f.branches.branches["bob-src"] = domain.Branch{Name: name("bob-src"), Base: name("prod"), Runtime: mysql84, Status: domain.BranchReady, Owner: "token:b", CreatedAt: t0}
+	f.branches.mu.Unlock()
+	if resp, body := send(t, h, "POST", "/v1/branches/bob-src/fork", map[string]any{"name": "team-fk"}, as("t-bob")); resp.StatusCode != 409 {
+		t.Errorf("fork with existing team-b1 = %d %v, want 409", resp.StatusCode, body)
+	}
 }

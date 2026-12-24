@@ -91,6 +91,15 @@ func Test壊れたJSONは400(t *testing.T) {
 	if resp, _ := f.do(t, "DELETE", "/v1/runtimes/oracle/1.0", nil); resp.StatusCode != 400 {
 		t.Errorf("bad runtime path: %d", resp.StatusCode)
 	}
+	if resp, _ := f.do(t, "POST", "/v1/bases/sample", map[string]any{"unknown_field": 1}); resp.StatusCode != 400 {
+		t.Errorf("sample base unknown field: %d", resp.StatusCode)
+	}
+	resp, _ := send(t, f.srv.Handler(true), "POST", "/v1/bases/sample", nil, func(r *http.Request) {
+		r.Body = io.NopCloser(strings.NewReader("{"))
+	})
+	if resp.StatusCode != 400 {
+		t.Errorf("sample base bad json: %d", resp.StatusCode)
+	}
 }
 
 func Testユースケースのエラーを決まったコードに対応させる(t *testing.T) {

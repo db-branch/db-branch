@@ -1,9 +1,7 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/db-branch/db-branch/internal/domain"
@@ -226,13 +224,8 @@ func (s *Server) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		MustChange *bool `json:"must_change_password"`
 	}
-	if r.Body != nil && r.Body != http.NoBody {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
-			return
-		}
+	if !decodeOptional(w, r, &in) {
+		return
 	}
 	mustChange := true
 	if in.MustChange != nil {

@@ -22,6 +22,10 @@ var (
 	ErrInvalidQuota = errors.New("invalid quota")
 	// ErrInvalidTTL is returned for a non-positive TTL extension.
 	ErrInvalidTTL = errors.New("invalid ttl")
+	// ErrInvalidDescription is returned when a base description exceeds the limit.
+	ErrInvalidDescription = errors.New("invalid description")
+	// ErrQueryFailed is returned when executing user-supplied SQL on a base fails.
+	ErrQueryFailed = errors.New("query failed")
 	// ErrInUse is returned when deleting something others still depend on.
 	ErrInUse = errors.New("in use")
 	// ErrUnsupportedEngine is returned when no DBServer is available for an engine.

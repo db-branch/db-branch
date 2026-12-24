@@ -171,9 +171,15 @@ func TestExecBase_止まっていれば起動してSQLを流す(t *testing.T) {
 	}
 	e.server.failOn = "start"
 	e.server.running["base-prod"] = false
-	if err := e.svc.ExecBase(ctx, name("prod"), "x"); err == nil {
-		t.Error("start failure")
+	if err := e.svc.ExecBase(ctx, name("prod"), "x"); err == nil || errors.Is(err, domain.ErrQueryFailed) {
+		t.Errorf("start failure = %v, want non-ErrQueryFailed error", err)
 	}
+	e.server.failOn = "exec"
+	e.server.running["base-prod"] = true
+	if err := e.svc.ExecBase(ctx, name("prod"), "BAD SQL"); !errors.Is(err, domain.ErrQueryFailed) {
+		t.Errorf("exec failure = %v, want ErrQueryFailed", err)
+	}
+	e.server.failOn = ""
 	b, _ := e.store.GetBase(ctx, name("prod"))
 	b.Status = domain.BaseMaintenance
 	_ = e.store.PutBase(ctx, b)
@@ -246,8 +252,8 @@ func TestDescribeBase_説明を付けて変えられる(t *testing.T) {
 	if got, _ := e.store.GetBase(ctx, name("prod")); got.Description != "for demos" {
 		t.Errorf("stored %q", got.Description)
 	}
-	if _, err := e.svc.DescribeBase(ctx, name("prod"), strings.Repeat("x", 1001)); err == nil {
-		t.Error("too long")
+	if _, err := e.svc.DescribeBase(ctx, name("prod"), strings.Repeat("x", 1001)); !errors.Is(err, domain.ErrInvalidDescription) {
+		t.Errorf("too long = %v, want ErrInvalidDescription", err)
 	}
 	if _, err := e.svc.DescribeBase(ctx, name("nope"), "x"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing: %v", err)
