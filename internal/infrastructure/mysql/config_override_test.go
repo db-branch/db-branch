@@ -135,6 +135,15 @@ func TestMySQL_ValidateConfigはヘルプ出力の完全一致で未知キーや
 		t.Fatalf("expected cross-layer LineNum collision to be rejected, got %v", err)
 	}
 
+	// ValidateConfig (registering config on 8.4) still rejects removed options that adaptConfigEntries drops.
+	fr := newFixture(t)
+	fr.spec.Runtime = domain.RuntimeRef{Engine: domain.MySQL, Version: "8.4.13"}
+	fr.srv.Run = &helpRunner{fakeSystem: fr.sys, helpOut: helpOut}
+	fr.spec.BaseConfig = "default_authentication_plugin=mysql_native_password\n"
+	if err := fr.srv.ValidateConfig(ctx, fr.spec); !errors.Is(err, domain.ErrInvalidConfigOverride) {
+		t.Fatalf("expected ValidateConfig to reject dropped removed option on 8.4, got %v", err)
+	}
+
 	// Fail-closed when --help --verbose produces zero parsed options.
 	fe := newFixture(t)
 	fe.srv.Run = &helpRunner{fakeSystem: fe.sys, helpOut: ""}

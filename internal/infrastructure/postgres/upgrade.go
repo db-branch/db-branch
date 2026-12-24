@@ -191,16 +191,6 @@ func (p *Server) checkMajorUpgrade(ctx context.Context, s domain.Server, to doma
 // extensionVersionsSQL lists the extensions of the current database.
 const extensionVersionsSQL = "SELECT extname, extversion FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql' ORDER BY extname"
 
-func (p *Server) psqlQuery(ctx context.Context, s domain.Server, db, sql string) (string, error) {
-	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", db,
-		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql)
-	out, err := p.Run.Run(ctx, name, args...)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 func (p *Server) readChecksums(ctx context.Context, s domain.Server) (bool, error) {
 	name, args := p.tool(s, "pg_controldata", s.DataDir)
 	out, err := p.Run.Run(ctx, name, args...)
@@ -733,7 +723,7 @@ func pgUpgradeArgs(to domain.RuntimeRef, oldBin, newBin, oldDir, newDir, sockDir
 }
 
 func (p *Server) promoteUpgradedCluster(dataDir, oldDir, newDir, sockDir string) error {
-	if err := ensureHBARemote(filepath.Join(newDir, "pg_hba.conf")); err != nil {
+	if err := p.ensureHBARemote(filepath.Join(newDir, "pg_hba.conf")); err != nil {
 		return fmt.Errorf("update pg_hba.conf: %w", err)
 	}
 	_ = os.RemoveAll(filepath.Join(newDir, "pg_upgrade_output.d"))
@@ -795,20 +785,13 @@ func moveClusterOut(srcDir, dataDir string) error {
 	return nil
 }
 
-func ensureHBARemote(hbaPath string) error {
-	raw, err := os.ReadFile(hbaPath)
-	if err != nil {
-		return err
-	}
-	if strings.Contains(string(raw), "0.0.0.0/0 scram-sha-256") {
-		return nil
-	}
-	f, err := os.OpenFile(hbaPath, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteString(hbaRemote)
+func (p *Server) ensureHBARemote(hbaPath string) error {
+	_, err := p.updateHBAFile(hbaPath, func(content string) (string, error) {
+		if strings.Contains(content, "0.0.0.0/0 scram-sha-256") {
+			return content, nil
+		}
+		return content + hbaRemote, nil
+	})
 	return err
 }
 

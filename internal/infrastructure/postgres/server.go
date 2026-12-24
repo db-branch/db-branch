@@ -2,7 +2,6 @@
 package postgres
 
 import (
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -258,10 +257,9 @@ func (p *Server) writeHBAFile(hbaPath, updated string) error {
 	return nil
 }
 
-// EnsureTunnelHBA idempotently installs the tunnel group pg_hba.conf rules at the top
-// of the file so local trust and remote hosts are rejected for JIT tunnel users.
-func (p *Server) EnsureTunnelHBA(s domain.Server) (bool, error) {
-	hbaPath := filepath.Join(s.DataDir, "pg_hba.conf")
+// updateHBAFile safely reads, transforms, and atomically replaces hbaPath.
+// It returns (true, nil) when the file content changed.
+func (p *Server) updateHBAFile(hbaPath string, transform func(content string) (string, error)) (bool, error) {
 	unlock := lockHBAPath(hbaPath)
 	defer unlock()
 
@@ -269,13 +267,10 @@ func (p *Server) EnsureTunnelHBA(s domain.Server) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	stripped, err := stripTunnelHBABlock(string(raw))
+	updated, err := transform(string(raw))
 	if err != nil {
 		return false, err
 	}
-	block := p.tunnelHBABlock()
-	rest := strings.TrimLeft(stripped, "\n")
-	updated := block + rest
 	if updated == string(raw) {
 		return false, nil
 	}
@@ -283,6 +278,19 @@ func (p *Server) EnsureTunnelHBA(s domain.Server) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// EnsureTunnelHBA idempotently installs the tunnel group pg_hba.conf rules at the top
+// of the file so local trust and remote hosts are rejected for JIT tunnel users.
+func (p *Server) EnsureTunnelHBA(s domain.Server) (bool, error) {
+	hbaPath := filepath.Join(s.DataDir, "pg_hba.conf")
+	return p.updateHBAFile(hbaPath, func(content string) (string, error) {
+		stripped, err := stripTunnelHBABlock(content)
+		if err != nil {
+			return "", err
+		}
+		return p.tunnelHBABlock() + strings.TrimLeft(stripped, "\n"), nil
+	})
 }
 
 func (p *Server) ensureTunnelHBAIfPresent(s domain.Server) error {
@@ -412,20 +420,47 @@ func (p *Server) Stop(ctx context.Context, s domain.Server, mode domain.StopMode
 	})
 }
 
-func (p *Server) psqlArgs(s domain.Server) []string {
-	return []string{"-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
-		"-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"}
+func (p *Server) psqlBaseArgs(s domain.Server, db string) []string {
+	if db == "" {
+		db = "postgres"
+	}
+	return []string{"-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", db, "-X"}
+}
+
+func (p *Server) psqlStdinArgs(s domain.Server, db string) []string {
+	return append(p.psqlBaseArgs(s, db), "-q", "-v", "ON_ERROR_STOP=1", "-f", "-")
+}
+
+func (p *Server) psqlQueryArgs(s domain.Server, db, sql string) []string {
+	return append(p.psqlBaseArgs(s, db), "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql)
 }
 
 func (p *Server) psql(s domain.Server) (string, []string) {
-	return p.tool(s, "psql", p.psqlArgs(s)...)
+	return p.tool(s, "psql", p.psqlStdinArgs(s, "postgres")...)
 }
 
 // basePsql runs psql for user-supplied SQL or dumps on a base without overriding
 // search_path to pg_catalog,pg_temp, so unqualified object creation targets the
 // database's default schema (such as public).
 func (p *Server) basePsql(s domain.Server) (string, []string) {
-	return p.envTool(s, "", "psql", p.psqlArgs(s)...)
+	return p.envTool(s, "", "psql", p.psqlStdinArgs(s, "postgres")...)
+}
+
+func (p *Server) psqlQuery(ctx context.Context, s domain.Server, db, sql string) (string, error) {
+	name, args := p.tool(s, "psql", p.psqlQueryArgs(s, db, sql)...)
+	out, err := p.Run.Run(ctx, name, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (p *Server) psqlExecDB(ctx context.Context, s domain.Server, db, sql string) error {
+	name, args := p.tool(s, "psql", p.psqlStdinArgs(s, db)...)
+	if _, err := p.Run.RunInput(ctx, strings.NewReader(sql), name, args...); err != nil {
+		return fmt.Errorf("database %s: %w", db, err)
+	}
+	return nil
 }
 
 func (p *Server) runPsql(ctx context.Context, s domain.Server, name string, args []string, in io.Reader) error {
@@ -608,13 +643,10 @@ func (p *Server) TerminateUser(ctx context.Context, s domain.Server, user string
 // replication workers, and internal background processes.
 func (p *Server) ActiveClientConnections(ctx context.Context, s domain.Server) (int, error) {
 	q := "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend' AND COALESCE(usename, '') <> 'postgres'"
-	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
-		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q)
-	out, err := p.Run.Run(ctx, name, args...)
+	raw, err := p.psqlQuery(ctx, s, "postgres", q)
 	if err != nil {
 		return 0, err
 	}
-	raw := strings.TrimSpace(string(out))
 	if raw == "" {
 		return 0, nil
 	}
@@ -633,14 +665,12 @@ func (p *Server) DropUsersByPrefix(ctx context.Context, s domain.Server, prefix 
 	}
 	q := fmt.Sprintf("SELECT encode(convert_to(rolname, 'UTF8'), 'hex') FROM pg_catalog.pg_roles WHERE left(rolname, %d) = %s",
 		len([]rune(prefix)), quotePGLiteral(prefix))
-	name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", "postgres",
-		"-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", q)
-	out, err := p.Run.Run(ctx, name, args...)
+	out, err := p.psqlQuery(ctx, s, "postgres", q)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		h := strings.TrimSpace(line)
 		if h == "" {
 			continue
@@ -691,10 +721,8 @@ func (p *Server) DropUser(ctx context.Context, s domain.Server, user string) err
 END`, uLit, uIdent, oLit, oIdent)
 	dbSQL := fmt.Sprintf("DO %[1]s\n%[2]s\n%[1]s;", dollarTag(dbBody), dbBody)
 	for _, db := range dbs {
-		name, args := p.tool(s, "psql", "-h", p.sockDir(s), "-p", fmt.Sprint(s.Port), "-U", Superuser, "-d", db,
-			"-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-")
-		if _, err := p.Run.RunInput(ctx, strings.NewReader(dbSQL), name, args...); err != nil {
-			return fmt.Errorf("database %s: %w", db, err)
+		if err := p.psqlExecDB(ctx, s, db, dbSQL); err != nil {
+			return err
 		}
 	}
 	dropBody := fmt.Sprintf(`BEGIN
@@ -713,22 +741,10 @@ END`, uLit, uIdent, oLit, oIdent, tLit, tIdent)
 
 // Load streams a SQL dump (plain or .gz) into psql.
 func (p *Server) Load(ctx context.Context, s domain.Server, dumpPath string) error {
-	f, err := os.Open(dumpPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var in io.Reader = f
-	if strings.HasSuffix(dumpPath, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return fmt.Errorf("%s: %w", dumpPath, err)
-		}
-		defer gz.Close()
-		in = gz
-	}
-	name, args := p.basePsql(s)
-	return p.runUserPsql(ctx, s, name, args, in)
+	return fsutil.WithDumpReader(dumpPath, func(in io.Reader) error {
+		name, args := p.basePsql(s)
+		return p.runUserPsql(ctx, s, name, args, in)
+	})
 }
 
 // Remove stops the unit and deletes the instance configuration.

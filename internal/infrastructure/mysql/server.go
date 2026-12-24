@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -257,13 +256,6 @@ func (m *Server) chownConfig(paths ...string) error {
 	return nil
 }
 
-// config renders the instance's my.cnf for the server's runtime. Options the
-// runtime no longer knows are dropped or renamed (notes says which).
-func (m *Server) config(s domain.Server) (cnf string, notes []string) {
-	cnf, _, notes = m.buildConfig(s)
-	return cnf, notes
-}
-
 // InspectConfig renders the layered configuration entries and warnings for s.
 func (m *Server) InspectConfig(_ context.Context, s domain.Server) domain.EffectiveConfig {
 	_, entries, warnings := m.buildConfig(s)
@@ -362,12 +354,25 @@ func rawLinesToEntries(lines []string, layer string) []domain.ConfigEntry {
 	return entries
 }
 
+type configCheckIOError struct {
+	err error
+}
+
+func (e *configCheckIOError) Error() string { return e.err.Error() }
+func (e *configCheckIOError) Unwrap() error { return e.err }
+
 // ValidateConfig checks whether s's configuration is accepted by the target
 // mysqld/mariadbd binary without starting a server.
 func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
+	_, err := m.runValidateConfig(ctx, s, false)
+	return err
+}
+
+func (m *Server) runValidateConfig(ctx context.Context, s domain.Server, adaptedOnly bool) ([]string, error) {
 	tmpDir, err := os.MkdirTemp("", "dbb-mysql-validate-*")
 	if err != nil {
-		return err
+		_, _, warnings := m.buildConfig(s)
+		return warnings, &configCheckIOError{err: err}
 	}
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o755)
@@ -380,9 +385,9 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 	if checkSpec.MemoryMB == 0 {
 		checkSpec.MemoryMB = 128
 	}
-	cnf, entries, _ := m.buildConfig(checkSpec)
-	if err := m.validateExactOptions(ctx, checkSpec); err != nil {
-		return err
+	cnf, entries, warnings := m.buildConfig(checkSpec)
+	if err := m.validateExactOptions(ctx, checkSpec, adaptedOnly); err != nil {
+		return warnings, err
 	}
 	var kept []string
 	for _, l := range strings.Split(cnf, "\n") {
@@ -397,7 +402,7 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 	}
 	file := filepath.Join(tmpDir, "my.cnf")
 	if err := os.WriteFile(file, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
-		return err
+		return warnings, &configCheckIOError{err: err}
 	}
 	args := m.validateConfigArgs(checkSpec, file)
 	if out, err := m.Run.Run(ctx, m.bin(checkSpec, "mysqld"), args...); err != nil {
@@ -406,9 +411,9 @@ func (m *Server) ValidateConfig(ctx context.Context, s domain.Server) error {
 			detail = err.Error()
 		}
 		baseErr := fmt.Errorf("%w: %s", domain.ErrInvalidConfigOverride, detail)
-		return domain.FormatConfigFailureError(entries, baseErr)
+		return warnings, domain.FormatConfigFailureError(entries, baseErr)
 	}
-	return nil
+	return warnings, nil
 }
 
 func (m *Server) validateConfigArgs(s domain.Server, file string) []string {
@@ -423,29 +428,38 @@ var (
 	mysqlHelpVarRE    = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9_-]+)(?:\s{2,}|\t)`)
 )
 
-func (m *Server) validateExactOptions(ctx context.Context, s domain.Server) error {
+func (m *Server) validateExactOptions(ctx context.Context, s domain.Server, adaptedOnly bool) error {
 	pre := domain.LayerConfigOverrides(s.Runtime.Engine, s.EngineConfig, s.BaseConfig, nil).Entries
 	if len(pre) == 0 || m.Run == nil {
+		return nil
+	}
+	adapted := pre
+	if !isMariaDB(s) {
+		adapted, _ = adaptConfigEntries(domain.MySQLSeries(s.Runtime.Version), pre)
+	}
+	checkEntries := pre
+	type layerLine struct {
+		layer string
+		line  int
+	}
+	var adaptedByPos map[layerLine][]string
+	if adaptedOnly {
+		checkEntries = adapted
+	} else {
+		adaptedByPos = make(map[layerLine][]string, len(adapted))
+		for _, ae := range adapted {
+			k := layerLine{layer: ae.Layer, line: ae.LineNum}
+			adaptedByPos[k] = append(adaptedByPos[k], ae.Key)
+		}
+	}
+	if len(checkEntries) == 0 {
 		return nil
 	}
 	known, err := m.knownOptions(ctx, s)
 	if err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrInvalidConfigOverride, err)
 	}
-	adapted := pre
-	if !isMariaDB(s) {
-		adapted, _ = adaptConfigEntries(domain.MySQLSeries(s.Runtime.Version), pre)
-	}
-	type layerLine struct {
-		layer string
-		line  int
-	}
-	adaptedByPos := make(map[layerLine][]string, len(adapted))
-	for _, ae := range adapted {
-		k := layerLine{layer: ae.Layer, line: ae.LineNum}
-		adaptedByPos[k] = append(adaptedByPos[k], ae.Key)
-	}
-	for _, e := range pre {
+	for _, e := range checkEntries {
 		candidates := []string{e.Key, stripMySQLTogglePrefixLocal(e.Key)}
 		for _, ak := range adaptedByPos[layerLine{layer: e.Layer, line: e.LineNum}] {
 			candidates = append(candidates, ak, stripMySQLTogglePrefixLocal(ak))
@@ -895,21 +909,9 @@ func (m *Server) ExecAs(ctx context.Context, s domain.Server, user, password, sq
 
 // Load streams a SQL dump (plain or .gz) into the mysql client.
 func (m *Server) Load(ctx context.Context, s domain.Server, dumpPath string) error {
-	f, err := os.Open(dumpPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var in io.Reader = f
-	if strings.HasSuffix(dumpPath, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return fmt.Errorf("%s: %w", dumpPath, err)
-		}
-		defer gz.Close()
-		in = gz
-	}
-	return m.runUserSQL(ctx, s, in)
+	return fsutil.WithDumpReader(dumpPath, func(in io.Reader) error {
+		return m.runUserSQL(ctx, s, in)
+	})
 }
 
 // Remove stops the unit and deletes the instance configuration and logs.

@@ -3,9 +3,13 @@
 package fsutil
 
 import (
+	"compress/gzip"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"strings"
 )
 
 // write is replaced in tests: a full disk cannot be had on demand.
@@ -30,4 +34,24 @@ func WriteFresh(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// WithDumpReader opens path (plain or .gz) and passes a streaming reader to fn,
+// closing any gzip reader and underlying file before returning.
+func WithDumpReader(path string, fn func(io.Reader) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var in io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		defer gz.Close()
+		in = gz
+	}
+	return fn(in)
 }
