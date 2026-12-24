@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-24
+
+Bug fix release (No Raft Protocol change, staying at `41`, so clusters on `0.8.0` or later can upgrade directly).
+
 ### Fixed
 
 - **Concurrent APT repository publish race (`scripts/publish-apt.py`, `.github/workflows/release.yml`)**: read live `Packages` indexes directly from R2 origin immediately before signing and uploading, merge new packages with deduplication, and verify origin consistency after upload with jittered retries so simultaneous core and module releases no longer overwrite each other.
