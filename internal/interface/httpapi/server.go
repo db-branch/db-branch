@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -770,103 +771,196 @@ func writeErrorDetails(w http.ResponseWriter, status int, code, message string, 
 	writeJSON(w, status, map[string]any{"error": errObj})
 }
 
-// fail maps a use case error onto the error envelope.
-func fail(w http.ResponseWriter, err error) {
+const maxJSONBody = 2 << 20
+
+type httpError struct {
+	status     int
+	code       string
+	message    string
+	retryAfter string
+	details    any
+	internal   bool
+}
+
+type simpleErrorRule struct {
+	target  error
+	status  int
+	code    string
+	message string
+}
+
+var simpleErrorRules = []simpleErrorRule{
+	{domain.ErrClusterUpgrading, http.StatusServiceUnavailable, "cluster_upgrading", ""},
+	{ext.ErrClusterUpgrading, http.StatusServiceUnavailable, "cluster_upgrading", ""},
+	{domain.ErrNotFound, http.StatusNotFound, "not_found", ""},
+	{domain.ErrExtensionNotInstalled, http.StatusNotFound, "not_found", ""},
+	{operation.ErrNotFound, http.StatusNotFound, "not_found", ""},
+	{ext.ErrNotFound, http.StatusNotFound, "not_found", ""},
+	{tunnel.ErrSessionNotFound, http.StatusNotFound, "not_found", ""},
+	{domain.ErrAlreadyExists, http.StatusConflict, "already_exists", ""},
+	{ext.ErrAlreadyExists, http.StatusConflict, "already_exists", ""},
+	{domain.ErrRuntimeInstalled, http.StatusConflict, "already_exists", ""},
+	{domain.ErrExtensionInstalled, http.StatusConflict, "already_exists", ""},
+	{domain.ErrAlreadyInstalled, http.StatusConflict, "conflict", ""},
+	{domain.ErrDowngradeRefused, http.StatusConflict, "conflict", ""},
+	{domain.ErrKeyExists, http.StatusConflict, "conflict", ""},
+	{domain.ErrKeyMismatch, http.StatusConflict, "conflict", ""},
+	{domain.ErrKeyUntrusted, http.StatusConflict, "conflict", ""},
+	{domain.ErrInUse, http.StatusConflict, "in_use", ""},
+	{domain.ErrUncleanShutdown, http.StatusConflict, "unclean_shutdown", ""},
+	{domain.ErrFeatureNotSupported, http.StatusConflict, "feature_not_supported", ""},
+	{domain.ErrUnsupportedEngine, http.StatusConflict, "feature_not_supported", ""},
+	{tunnel.ErrDisabled, http.StatusConflict, "feature_not_supported", ""},
+	{dbbranch.ErrOtherNode, http.StatusConflict, "other_node", ""},
+	{domain.ErrSeatLimit, http.StatusForbidden, "seat_limit", ""},
+	{domain.ErrNoCapacity, http.StatusServiceUnavailable, "no_capacity", ""},
+	{ErrWakeTimeout, http.StatusGatewayTimeout, "wake_timeout", ""},
+	{errAuditUnavailable, http.StatusServiceUnavailable, "audit_unavailable", errAuditUnavailable.Error()},
+	{domain.ErrNoSpace, http.StatusInsufficientStorage, "no_space", ""},
+	{domain.ErrQuotaExceeded, http.StatusTooManyRequests, "quota_exceeded", ""},
+	{tunnel.ErrLimitExceeded, http.StatusTooManyRequests, "quota_exceeded", ""},
+	{domain.ErrDiskQuotaExceeded, http.StatusConflict, "quota_exceeded", ""},
+	{domain.ErrRolloutRunning, http.StatusConflict, "rollout_running", ""},
+	{domain.ErrCheckpointsUnavailable, http.StatusConflict, "checkpoints_unavailable", ""},
+	{domain.ErrUpgradeRefused, http.StatusUnprocessableEntity, "upgrade_not_allowed", ""},
+	{domain.ErrQueryFailed, http.StatusUnprocessableEntity, "query_failed", ""},
+	{domain.ErrConflict, http.StatusConflict, "conflict", ""},
+	{ext.ErrConflict, http.StatusConflict, "conflict", ""},
+	{tunnel.ErrBranchNotRunning, http.StatusConflict, "conflict", ""},
+	{domain.ErrModuleDiscontinued, http.StatusGone, "module_discontinued", ""},
+	{domain.ErrRuntimeNotInstalled, http.StatusNotFound, "runtime_not_installed", ""},
+	{domain.ErrSignatureInvalid, http.StatusBadGateway, "signature_invalid", ""},
+	{domain.ErrUpstreamUnreachable, http.StatusBadGateway, "upstream_unreachable", ""},
+	{domain.ErrDownloadFailed, http.StatusBadGateway, "download_failed", ""},
+	{domain.ErrRuntimeNotFound, http.StatusUnprocessableEntity, "runtime_unavailable", ""},
+	{domain.ErrExtensionNotFound, http.StatusUnprocessableEntity, "runtime_unavailable", ""},
+	{domain.ErrUnsupportedArch, http.StatusUnprocessableEntity, "runtime_unavailable", ""},
+	{domain.ErrUnsupportedDistro, http.StatusUnprocessableEntity, "runtime_unavailable", ""},
+	{domain.ErrRuntimeIncompatible, http.StatusUnprocessableEntity, "runtime_incompatible", ""},
+	{ext.ErrForbidden, http.StatusForbidden, "forbidden", ""},
+	{domain.ErrNodeNotFound, http.StatusNotFound, "node_not_found", ""},
+	{ext.ErrSSORequired, http.StatusUnauthorized, "sso_required", ext.ErrSSORequired.Error()},
+	{auth.ErrNoSession, http.StatusUnauthorized, "unauthenticated", ""},
+	{tunnel.ErrHandshakeExpired, http.StatusUnauthorized, "unauthenticated", ""},
+	{tunnel.ErrInvalidTicket, http.StatusUnauthorized, "unauthenticated", ""},
+	{tunnel.ErrTicketUsed, http.StatusUnauthorized, "unauthenticated", ""},
+	{auth.ErrWeakPassword, http.StatusBadRequest, "weak_password", ""},
+	{ext.ErrWeakPassword, http.StatusBadRequest, "weak_password", ""},
+}
+
+var invalidRequestErrors = []error{
+	domain.ErrInvalidName,
+	domain.ErrInvalidRuntime,
+	domain.ErrInvalidExtension,
+	domain.ErrInvalidTTL,
+	domain.ErrInvalidDescription,
+	domain.ErrInvalidRouteUser,
+	domain.ErrInvalidModule,
+	domain.ErrInvalidRef,
+	domain.ErrInvalidRefresh,
+	domain.ErrInvalidReplicas,
+	domain.ErrInvalidAnonymous,
+	domain.ErrInvalidUpdate,
+	domain.ErrInvalidMergeSource,
+	domain.ErrInvalidConfigOverride,
+	domain.ErrInvalidIdlePause,
+	domain.ErrInvalidQuota,
+	domain.ErrInvalidDatabase,
+	settings.ErrInvalid,
+	token.ErrInvalid,
+	ext.ErrInvalid,
+}
+
+func classifyRateLimit(err error) (httpError, bool) {
 	var rl *auth.RateLimitedError
 	var erl *ext.RateLimitedError
 	var tm *tooManyCreations
-	var incompat *domain.RuntimeIncompatibleError
+	var d time.Duration
 	switch {
 	case errors.As(err, &tm):
-		w.Header().Set("Retry-After", strconv.Itoa(int(tm.retryAfter.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
+		d = tm.retryAfter
 	case errors.As(err, &rl):
-		w.Header().Set("Retry-After", strconv.Itoa(int(rl.RetryAfter.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
+		d = rl.RetryAfter
 	case errors.As(err, &erl):
-		w.Header().Set("Retry-After", strconv.Itoa(int(erl.RetryAfter.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
-	case errors.Is(err, domain.ErrClusterUpgrading), errors.Is(err, ext.ErrClusterUpgrading):
-		writeError(w, http.StatusServiceUnavailable, "cluster_upgrading", err.Error())
-	case errors.Is(err, domain.ErrNoLeader):
-		w.Header().Set("Retry-After", "2")
-		writeError(w, http.StatusServiceUnavailable, "no_leader", err.Error())
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrExtensionNotInstalled), errors.Is(err, operation.ErrNotFound), errors.Is(err, ext.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, domain.ErrAlreadyExists), errors.Is(err, ext.ErrAlreadyExists):
-		writeError(w, http.StatusConflict, "already_exists", err.Error())
-	case errors.Is(err, domain.ErrAlreadyInstalled), errors.Is(err, domain.ErrDowngradeRefused), errors.Is(err, domain.ErrKeyExists), errors.Is(err, domain.ErrKeyMismatch), errors.Is(err, domain.ErrKeyUntrusted):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, domain.ErrInUse):
-		writeError(w, http.StatusConflict, "in_use", err.Error())
-	case errors.Is(err, domain.ErrUncleanShutdown):
-		writeError(w, http.StatusConflict, "unclean_shutdown", err.Error())
-	case errors.Is(err, domain.ErrFeatureNotSupported), errors.Is(err, domain.ErrUnsupportedEngine):
-		writeError(w, http.StatusConflict, "feature_not_supported", err.Error())
-	case errors.Is(err, dbbranch.ErrOtherNode):
-		writeError(w, http.StatusConflict, "other_node", err.Error())
-	case errors.Is(err, domain.ErrSeatLimit):
-		writeError(w, http.StatusForbidden, "seat_limit", err.Error())
-	case errors.Is(err, domain.ErrNoCapacity):
-		writeError(w, http.StatusServiceUnavailable, "no_capacity", err.Error())
-	case errors.Is(err, ErrWakeTimeout):
-		writeError(w, http.StatusGatewayTimeout, "wake_timeout", err.Error())
-	case errors.Is(err, errAuditUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", errAuditUnavailable.Error())
-	case errors.Is(err, domain.ErrNoSpace):
-		writeError(w, http.StatusInsufficientStorage, "no_space", err.Error())
-	case errors.Is(err, domain.ErrQuotaExceeded):
-		writeError(w, http.StatusTooManyRequests, "quota_exceeded", err.Error())
-	case errors.Is(err, domain.ErrDiskQuotaExceeded):
-		writeError(w, http.StatusConflict, "quota_exceeded", err.Error())
-	case errors.Is(err, domain.ErrRolloutRunning):
-		writeError(w, http.StatusConflict, "rollout_running", err.Error())
-	case errors.Is(err, domain.ErrCheckpointsUnavailable):
-		writeError(w, http.StatusConflict, "checkpoints_unavailable", err.Error())
-	case errors.Is(err, domain.ErrUpgradeRefused):
-		writeError(w, http.StatusUnprocessableEntity, "upgrade_not_allowed", err.Error())
-	case errors.Is(err, domain.ErrConflict), errors.Is(err, ext.ErrConflict):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, domain.ErrModuleDiscontinued):
-		writeError(w, http.StatusGone, "module_discontinued", err.Error())
-	case errors.Is(err, domain.ErrRuntimeNotInstalled):
-		writeError(w, http.StatusNotFound, "runtime_not_installed", err.Error())
-	case errors.Is(err, domain.ErrSignatureInvalid):
-		writeError(w, http.StatusBadGateway, "signature_invalid", err.Error())
-	case errors.Is(err, domain.ErrUpstreamUnreachable):
-		writeError(w, http.StatusBadGateway, "upstream_unreachable", err.Error())
-	case errors.Is(err, domain.ErrDownloadFailed):
-		writeError(w, http.StatusBadGateway, "download_failed", err.Error())
-	case errors.Is(err, domain.ErrRuntimeNotFound), errors.Is(err, domain.ErrExtensionNotFound), errors.Is(err, domain.ErrUnsupportedArch), errors.Is(err, domain.ErrUnsupportedDistro):
-		writeError(w, http.StatusUnprocessableEntity, "runtime_unavailable", err.Error())
-	case errors.As(err, &incompat):
-		writeErrorDetails(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error(), incompat)
-	case errors.Is(err, domain.ErrRuntimeIncompatible):
-		writeError(w, http.StatusUnprocessableEntity, "runtime_incompatible", err.Error())
-	case errors.Is(err, domain.ErrRuntimeInstalled), errors.Is(err, domain.ErrExtensionInstalled):
-		writeError(w, http.StatusConflict, "already_exists", err.Error())
-	case errors.Is(err, domain.ErrInvalidName), errors.Is(err, domain.ErrInvalidRuntime), errors.Is(err, domain.ErrInvalidExtension), errors.Is(err, domain.ErrInvalidTTL), errors.Is(err, domain.ErrInvalidRouteUser),
-		errors.Is(err, domain.ErrInvalidModule), errors.Is(err, domain.ErrInvalidRef), errors.Is(err, domain.ErrInvalidRefresh), errors.Is(err, domain.ErrInvalidReplicas), errors.Is(err, domain.ErrInvalidAnonymous), errors.Is(err, domain.ErrInvalidUpdate), errors.Is(err, domain.ErrInvalidMergeSource), errors.Is(err, domain.ErrInvalidConfigOverride), errors.Is(err, domain.ErrInvalidIdlePause), errors.Is(err, domain.ErrInvalidQuota), errors.Is(err, domain.ErrInvalidDatabase), errors.Is(err, settings.ErrInvalid), errors.Is(err, token.ErrInvalid), errors.Is(err, ext.ErrInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, ext.ErrForbidden):
-		writeError(w, http.StatusForbidden, "forbidden", err.Error())
-	case errors.Is(err, domain.ErrNodeNotFound):
-		writeError(w, http.StatusNotFound, "node_not_found", err.Error())
-	case errors.Is(err, ext.ErrSSORequired):
-		writeError(w, http.StatusUnauthorized, "sso_required", ext.ErrSSORequired.Error())
-	case errors.Is(err, auth.ErrInvalidCredentials), errors.Is(err, ext.ErrUnauthenticated):
+		d = erl.RetryAfter
+	default:
+		return httpError{}, false
+	}
+	return httpError{
+		status:     http.StatusTooManyRequests,
+		code:       "rate_limited",
+		message:    err.Error(),
+		retryAfter: strconv.Itoa(int(d.Seconds()) + 1),
+	}, true
+}
+
+func classifySpecialError(err error) (httpError, bool) {
+	if he, ok := classifyRateLimit(err); ok {
+		return he, true
+	}
+	if errors.Is(err, domain.ErrNoLeader) {
+		return httpError{
+			status:     http.StatusServiceUnavailable,
+			code:       "no_leader",
+			message:    err.Error(),
+			retryAfter: "2",
+		}, true
+	}
+	var incompat *domain.RuntimeIncompatibleError
+	if errors.As(err, &incompat) {
+		return httpError{
+			status:  http.StatusUnprocessableEntity,
+			code:    "runtime_incompatible",
+			message: err.Error(),
+			details: incompat,
+		}, true
+	}
+	return httpError{}, false
+}
+
+func classifyError(err error) httpError {
+	if he, ok := classifySpecialError(err); ok {
+		return he
+	}
+	for _, r := range simpleErrorRules {
+		if errors.Is(err, r.target) {
+			msg := r.message
+			if msg == "" {
+				msg = err.Error()
+			}
+			return httpError{status: r.status, code: r.code, message: msg}
+		}
+	}
+	for _, target := range invalidRequestErrors {
+		if errors.Is(err, target) {
+			return httpError{status: http.StatusBadRequest, code: "invalid_request", message: err.Error()}
+		}
+	}
+	if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, ext.ErrUnauthenticated) {
 		msg := err.Error()
 		if errors.Is(err, ext.ErrStopAuth) {
 			msg = "invalid credentials"
 		}
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", msg)
-	case errors.Is(err, auth.ErrNoSession):
-		writeError(w, http.StatusUnauthorized, "unauthenticated", err.Error())
-	case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, ext.ErrWeakPassword):
-		writeError(w, http.StatusBadRequest, "weak_password", err.Error())
-	default:
-		internalError(w, err)
+		return httpError{status: http.StatusUnauthorized, code: "invalid_credentials", message: msg}
 	}
+	return httpError{status: http.StatusInternalServerError, internal: true}
+}
+
+func errorStatus(err error) int {
+	return classifyError(err).status
+}
+
+// fail maps a use case error onto the error envelope.
+func fail(w http.ResponseWriter, err error) {
+	he := classifyError(err)
+	if he.internal {
+		internalError(w, err)
+		return
+	}
+	if he.retryAfter != "" {
+		w.Header().Set("Retry-After", he.retryAfter)
+	}
+	writeErrorDetails(w, he.status, he.code, he.message, he.details)
 }
 
 // internalError answers 500 without the error's text, which can hold file
@@ -877,9 +971,22 @@ func internalError(w http.ResponseWriter, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
 		return false
 	}

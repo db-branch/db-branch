@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Base SQL/description internal error status & team policy reservation**: returned `500 internal` instead of `422`/`400` on internal store/startup failures in `POST /v1/bases/{name}/sql` and `PATCH /v1/bases/{name}`, and resolved `owner_team` before reserving branch policy slots during branch create/fork so concurrent requests enforce per-team limits.
+
 ## [0.8.2] - 2026-12-24
 
 Bug fix release (No Raft Protocol change, staying at `41`, so clusters on `0.8.0` or later can upgrade directly).

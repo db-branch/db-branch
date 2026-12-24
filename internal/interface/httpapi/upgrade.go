@@ -1,11 +1,8 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 
@@ -62,8 +59,7 @@ func (s *Server) upgradeBranch(w http.ResponseWriter, r *http.Request, svc Branc
 		return
 	}
 	// Forwarding re-reads the body: hand it back.
-	body, _ := json.Marshal(in)
-	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	setJSONBody(r, in)
 	if _, ok := s.featureBranch(w, r, svc, n, "upgrade"); !ok {
 		return
 	}

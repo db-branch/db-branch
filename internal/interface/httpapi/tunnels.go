@@ -126,7 +126,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 	if wake && b.Status != domain.BranchReady {
 		b, err = s.wakeBranch(r.Context(), r, svc, n, "tunnel", timeout)
 		if err != nil {
-			s.auditTunnelDenied(r, p, n.String(), "", err.Error(), tunnelErrorStatus(err))
+			s.auditTunnelDenied(r, p, n.String(), "", err.Error(), errorStatus(err))
 			fail(w, err)
 			return
 		}
@@ -138,8 +138,8 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		ClientIP:  s.ClientIP(r),
 	})
 	if err != nil {
-		s.auditTunnelDenied(r, p, n.String(), "", err.Error(), tunnelErrorStatus(err))
-		writeTunnelError(w, err)
+		s.auditTunnelDenied(r, p, n.String(), "", err.Error(), errorStatus(err))
+		fail(w, err)
 		return
 	}
 	jitUser := ""
@@ -148,7 +148,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 	}
 	if !s.recordTunnelLifecycle(r, p, "tunnel.open", n.String(), http.StatusCreated, tunnelEventMeta(sess.ID, jitUser, b.Node, n.String())) {
 		_, _ = s.Tunnels.Revoke(sess.ID, "audit_unavailable")
-		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
+		fail(w, errAuditUnavailable)
 		return
 	}
 	s.touchBranchAccess(n.String())
@@ -207,8 +207,8 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, svc Branc
 		Principal:  p,
 	})
 	if err != nil {
-		s.auditTunnelDenied(r, p, n.String(), id, err.Error(), tunnelErrorStatus(err))
-		writeTunnelError(w, err)
+		s.auditTunnelDenied(r, p, n.String(), id, err.Error(), errorStatus(err))
+		fail(w, err)
 		return
 	}
 	defer release()
@@ -219,7 +219,7 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, svc Branc
 	}
 	if !s.recordTunnelLifecycle(r, p, "tunnel.connect", n.String(), http.StatusSwitchingProtocols, tunnelEventMeta(sess.ID, jitUser, sess.Node, n.String())) {
 		s.Tunnels.Release(sess.ID, "audit_unavailable")
-		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "the change cannot be recorded in the audit log, so it was not made")
+		fail(w, errAuditUnavailable)
 		return
 	}
 	s.notifyBranchActivity(n)
@@ -356,7 +356,7 @@ func (s *Server) revokeTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if info, ok := s.Tunnels.Get(id); ok {
 		if err := s.checkTunnelRevokeAuth(r.Context(), p, info); err != nil {
-			s.auditTunnelDenied(r, p, info.Branch, id, err.Error(), tunnelErrorStatus(err))
+			s.auditTunnelDenied(r, p, info.Branch, id, err.Error(), errorStatus(err))
 			fail(w, err)
 			return
 		}
@@ -366,7 +366,7 @@ func (s *Server) revokeTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		revoked, err := s.Tunnels.Revoke(id, reason)
 		if err != nil {
-			writeTunnelError(w, err)
+			fail(w, err)
 			return
 		}
 		if !forwardedFromNode(r) {
@@ -382,7 +382,7 @@ func (s *Server) revokeTunnel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeTunnelError(w, tunnel.ErrSessionNotFound)
+	fail(w, tunnel.ErrSessionNotFound)
 }
 
 func (s *Server) forwardRevokeTunnel(w http.ResponseWriter, r *http.Request, p ext.Principal, id string) bool {
@@ -467,40 +467,4 @@ func (s *Server) forwardTunnelUpgrade(w http.ResponseWriter, r *http.Request, no
 		out.Header.Set(clientIPHeader, cip)
 	}
 	h.ServeHTTP(w, out)
-}
-
-func tunnelErrorStatus(err error) int {
-	switch {
-	case errors.Is(err, tunnel.ErrDisabled), errors.Is(err, tunnel.ErrBranchNotRunning):
-		return http.StatusConflict
-	case errors.Is(err, tunnel.ErrLimitExceeded):
-		return http.StatusTooManyRequests
-	case errors.Is(err, tunnel.ErrSessionNotFound):
-		return http.StatusNotFound
-	case errors.Is(err, tunnel.ErrHandshakeExpired), errors.Is(err, tunnel.ErrInvalidTicket), errors.Is(err, tunnel.ErrTicketUsed):
-		return http.StatusUnauthorized
-	case errors.Is(err, ext.ErrForbidden):
-		return http.StatusForbidden
-	default:
-		return http.StatusInternalServerError
-	}
-}
-
-func writeTunnelError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, tunnel.ErrDisabled):
-		writeError(w, http.StatusConflict, "feature_not_supported", err.Error())
-	case errors.Is(err, tunnel.ErrBranchNotRunning):
-		writeError(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, tunnel.ErrLimitExceeded):
-		writeError(w, http.StatusTooManyRequests, "quota_exceeded", err.Error())
-	case errors.Is(err, tunnel.ErrSessionNotFound):
-		writeError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, tunnel.ErrHandshakeExpired), errors.Is(err, tunnel.ErrInvalidTicket), errors.Is(err, tunnel.ErrTicketUsed):
-		writeError(w, http.StatusUnauthorized, "unauthenticated", err.Error())
-	case errors.Is(err, ext.ErrForbidden):
-		writeError(w, http.StatusForbidden, "forbidden", err.Error())
-	default:
-		fail(w, err)
-	}
 }

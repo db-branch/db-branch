@@ -116,6 +116,30 @@ func (s *Server) forwardStatus(w http.ResponseWriter, r *http.Request, node stri
 	return handled, status
 }
 
+// setJSONBody replaces r.Body with the JSON encoding of v so a peer node can
+// re-read a decoded or adjusted request body cleanly.
+func setJSONBody(r *http.Request, v any) {
+	body, _ := json.Marshal(v)
+	r.Header.Del("Content-Length")
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+}
+
+func (s *Server) forwardJSON(w http.ResponseWriter, r *http.Request, node string, v any) bool {
+	if !s.remote(node) {
+		return false
+	}
+	setJSONBody(r, v)
+	return s.forward(w, r, node)
+}
+
+func (s *Server) forwardJSONStatus(w http.ResponseWriter, r *http.Request, node string, v any) (bool, int) {
+	if !s.remote(node) {
+		return false, 0
+	}
+	setJSONBody(r, v)
+	return s.forwardStatus(w, r, node)
+}
+
 func (s *Server) forwardCapture(w http.ResponseWriter, r *http.Request, node string, stripKeys ...string) (handled bool, status int, captured map[string]string) {
 	if !s.remote(node) {
 		return false, 0, nil

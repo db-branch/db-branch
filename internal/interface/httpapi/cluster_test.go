@@ -1603,4 +1603,15 @@ func Testベース作成_混在クラスターでMariaDBは503を返し転送し
 	if resp.StatusCode != http.StatusInternalServerError || len(fc.forwarded) != 0 {
 		t.Fatalf("status error on MariaDB base create = %d forwarded=%v", resp.StatusCode, fc.forwarded)
 	}
+
+	// Sample base creation targeting another node forwards the JSON body.
+	fc.err = nil
+	fc.status.Protocol = domain.ProtocolMariaDB
+	fc.forwarded = nil
+	resp, body = f.do(t, "POST", "/v1/bases/sample", map[string]any{"name": "shop-n2", "engine": "postgres", "node": "n2"})
+	if resp.StatusCode != http.StatusAccepted || len(fc.forwarded) != 1 ||
+		!strings.HasPrefix(fc.forwarded[0], "n2 POST /v1/bases/sample via=node1 ") ||
+		!strings.Contains(fc.forwarded[0], `"name":"shop-n2"`) {
+		t.Fatalf("sample base forward = %d %v forwarded=%v", resp.StatusCode, body, fc.forwarded)
+	}
 }

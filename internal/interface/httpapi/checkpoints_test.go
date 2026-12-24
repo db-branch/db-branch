@@ -193,6 +193,14 @@ func Test他のノードのブランチのチェックポイント操作は担�
 	if len(f.branches.calls) != 0 {
 		t.Errorf("ran here: %v", f.branches.calls)
 	}
+	// Forwarding with a JSON body re-emits the decoded payload and clears stale Content-Length header.
+	c.forwarded = nil
+	resp, _ := send(t, f.srv.Handler(true), "POST", "/v1/branches/there/checkpoints", map[string]any{"name": "c-fwd"}, func(r *http.Request) {
+		r.Header.Set("Content-Length", "999")
+	})
+	if resp.StatusCode != http.StatusAccepted || len(c.forwarded) != 1 || !strings.Contains(c.forwarded[0], `"name":"c-fwd"`) {
+		t.Errorf("forwarded body = %d %v", resp.StatusCode, c.forwarded)
+	}
 }
 
 func TestCheckpoint_所有者と管理者だけが操作できる(t *testing.T) {

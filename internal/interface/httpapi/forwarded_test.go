@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,6 +21,8 @@ type stubCluster struct {
 	gotConn    string
 	gotPrincip string
 	gotKeys    []string
+	gotBody    string
+	gotCL      int64
 }
 
 func (c *stubCluster) Status(context.Context) (ClusterStatus, error) {
@@ -34,6 +37,11 @@ func (c *stubCluster) Forward(string) (http.Handler, error) {
 		c.gotFwd = r.Header.Get(forwardedHeader)
 		c.gotConn = r.Header.Get("Connection")
 		c.gotPrincip = r.Header.Get(principalHeader)
+		c.gotCL = r.ContentLength
+		if r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			c.gotBody = string(b)
+		}
 		c.gotKeys = nil
 		for k := range r.Header {
 			c.gotKeys = append(c.gotKeys, k)
@@ -210,5 +218,39 @@ func TestExt_ノード転送されたSSOコールバック失敗も入口ノー�
 	}
 	if len(sink.events) != 1 || sink.events[0].Action != "auth.login" || sink.events[0].Outcome != ext.OutcomeFailed || sink.events[0].Principal.ID != "user:alice@example.com" {
 		t.Fatalf("unexpected audit events: %+v", sink.events)
+	}
+}
+
+func TestForwardJSON_再シリアライズしてContentLengthを更新する(t *testing.T) {
+	c := &stubCluster{leader: "n2"}
+	s := &Server{Node: "node1", Cluster: c}
+
+	localReq := httptest.NewRequest(http.MethodPost, "/v1/branches", nil)
+	if s.forwardJSON(httptest.NewRecorder(), localReq, "node1", map[string]string{"a": "b"}) {
+		t.Fatal("forwardJSON must return false for local node")
+	}
+	if ok, status := s.forwardJSONStatus(httptest.NewRecorder(), localReq, "", map[string]string{"a": "b"}); ok || status != 0 {
+		t.Fatalf("forwardJSONStatus local = (%v, %d), want (false, 0)", ok, status)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/branches", nil)
+	req.Header.Set("Content-Length", "999")
+	rec := httptest.NewRecorder()
+	if !s.forwardJSON(rec, req, "n2", map[string]string{"name": "b1"}) || rec.Code != http.StatusOK {
+		t.Fatalf("forwardJSON remote = status %d", rec.Code)
+	}
+	if c.gotBody != `{"name":"b1"}` || c.gotCL != int64(len(`{"name":"b1"}`)) {
+		t.Errorf("forwarded body=%q ContentLength=%d", c.gotBody, c.gotCL)
+	}
+	for _, k := range c.gotKeys {
+		if k == "Content-Length" {
+			t.Errorf("stale Content-Length header survived: %v", c.gotKeys)
+		}
+	}
+
+	rec2 := httptest.NewRecorder()
+	ok, status := s.forwardJSONStatus(rec2, req, "n2", map[string]string{"name": "b2"})
+	if !ok || status != http.StatusOK || c.gotBody != `{"name":"b2"}` {
+		t.Fatalf("forwardJSONStatus = (%v, %d, %q)", ok, status, c.gotBody)
 	}
 }

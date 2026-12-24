@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -280,10 +279,7 @@ func (s *Server) createBase(w http.ResponseWriter, r *http.Request, svc Branches
 	if ref, err := domain.ParseRuntimeRef(in.Runtime); err == nil && ref.Engine == domain.MariaDB && !s.requireClusterProtocol(w, r, domain.ProtocolMariaDB, "MariaDB bases") {
 		return
 	}
-	if s.remote(in.Node) {
-		body, _ := json.Marshal(in)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		s.forward(w, r, in.Node)
+	if s.forwardJSON(w, r, in.Node, in) {
 		return
 	}
 	n, err := domain.ParseName(in.Name)
@@ -323,13 +319,8 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 		Node         string    `json:"node,omitempty"`
 		ReplicaNodes *[]string `json:"replica_nodes,omitempty"`
 	}
-	if r.Body != nil {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
-			return
-		}
+	if !decodeOptional(w, r, &in) {
+		return
 	}
 	isMariaDB := domain.Engine(in.Engine) == domain.MariaDB
 	if !isMariaDB && in.Runtime != "" {
@@ -340,10 +331,7 @@ func (s *Server) createSampleBase(w http.ResponseWriter, r *http.Request, svc Br
 	if isMariaDB && !s.requireClusterProtocol(w, r, domain.ProtocolMariaDB, "MariaDB bases") {
 		return
 	}
-	if s.remote(in.Node) {
-		body, _ := json.Marshal(in)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		s.forward(w, r, in.Node)
+	if s.forwardJSON(w, r, in.Node, in) {
 		return
 	}
 	var explicit *domain.RuntimeRef
@@ -556,11 +544,7 @@ func (s *Server) baseSQL(w http.ResponseWriter, r *http.Request, svc Branches, n
 		return
 	}
 	if err := svc.ExecBase(r.Context(), n, in.SQL); err != nil {
-		if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) {
-			fail(w, err)
-			return
-		}
-		writeError(w, http.StatusUnprocessableEntity, "query_failed", err.Error())
+		fail(w, err)
 		return
 	}
 	s.publishBase(r.Context(), svc, n)
@@ -602,12 +586,8 @@ func (s *Server) patchBase(w http.ResponseWriter, r *http.Request, svc Branches,
 	if in.Description != nil {
 		var err error
 		b, err = svc.DescribeBase(r.Context(), n, *in.Description)
-		switch {
-		case errors.Is(err, domain.ErrNotFound):
+		if err != nil {
 			fail(w, err)
-			return
-		case err != nil:
-			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 	}

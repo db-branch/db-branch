@@ -151,7 +151,7 @@ func (s *Server) installRuntime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clusterStatus = st
-		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+		rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBody))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
 			return

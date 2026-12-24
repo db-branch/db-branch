@@ -83,21 +83,30 @@ func (e *errAuditSink) snapshot() []ext.Event {
 
 func TestTunnelHelpers_ErrorMappingAndEdgePaths(t *testing.T) {
 	for _, tc := range []struct {
-		err  error
-		code int
+		err      error
+		status   int
+		wantCode string
 	}{
-		{tunnel.ErrDisabled, http.StatusConflict},
-		{tunnel.ErrBranchNotRunning, http.StatusConflict},
-		{tunnel.ErrLimitExceeded, http.StatusTooManyRequests},
-		{tunnel.ErrSessionNotFound, http.StatusNotFound},
-		{tunnel.ErrHandshakeExpired, http.StatusUnauthorized},
-		{ext.ErrForbidden, http.StatusForbidden},
-		{errors.New("boom"), http.StatusInternalServerError},
+		{tunnel.ErrDisabled, http.StatusConflict, "feature_not_supported"},
+		{tunnel.ErrBranchNotRunning, http.StatusConflict, "conflict"},
+		{tunnel.ErrLimitExceeded, http.StatusTooManyRequests, "quota_exceeded"},
+		{tunnel.ErrSessionNotFound, http.StatusNotFound, "not_found"},
+		{tunnel.ErrHandshakeExpired, http.StatusUnauthorized, "unauthenticated"},
+		{tunnel.ErrInvalidTicket, http.StatusUnauthorized, "unauthenticated"},
+		{tunnel.ErrTicketUsed, http.StatusUnauthorized, "unauthenticated"},
+		{ext.ErrForbidden, http.StatusForbidden, "forbidden"},
+		{errors.New("boom"), http.StatusInternalServerError, "internal"},
 	} {
 		rec := httptest.NewRecorder()
-		writeTunnelError(rec, tc.err)
-		if got := tunnelErrorStatus(tc.err); got != tc.code || rec.Code != tc.code {
-			t.Fatalf("err=%v: status=%d rec=%d, want %d", tc.err, got, rec.Code, tc.code)
+		fail(rec, tc.err)
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &payload)
+		if got := errorStatus(tc.err); got != tc.status || rec.Code != tc.status || payload.Error.Code != tc.wantCode {
+			t.Fatalf("err=%v: status=%d rec=%d code=%q, want %d %q", tc.err, got, rec.Code, payload.Error.Code, tc.status, tc.wantCode)
 		}
 	}
 
