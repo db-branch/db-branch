@@ -61,21 +61,10 @@ func (m *Server) prepareStart(_ context.Context, s domain.Server) (domain.Launch
 }
 
 func (m *Server) health(ctx context.Context, s domain.Server) (domain.HealthState, error) {
-	out, err := m.Run.Run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit(s))
-	if err != nil {
-		return domain.HealthStopped, err
-	}
-	switch strings.TrimSpace(string(out)) {
-	case "active":
-		if _, err := m.Run.Run(ctx, m.bin(s, "mysqladmin"), "--socket="+m.socket(s), "-uroot", "ping"); err != nil {
-			return domain.HealthStarting, nil
-		}
-		return domain.HealthReady, nil
-	case "activating", "reloading":
-		return domain.HealthStarting, nil
-	default:
-		return domain.HealthStopped, nil
-	}
+	return m.sysUnit(s).Health(ctx, func(rctx context.Context) bool {
+		_, err := m.Run.Run(rctx, m.bin(s, "mysqladmin"), "--socket="+m.socket(s), "-uroot", "ping")
+		return err == nil
+	})
 }
 
 // quiesce makes InnoDB finish purge and change-buffer merges before a clean

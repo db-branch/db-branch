@@ -74,21 +74,9 @@ func (p *Server) prepareStart(_ context.Context, s domain.Server) (domain.Launch
 }
 
 func (p *Server) health(ctx context.Context, s domain.Server) (domain.HealthState, error) {
-	out, err := p.Run.Run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit(s))
-	if err != nil {
-		return domain.HealthStopped, err
-	}
-	switch strings.TrimSpace(string(out)) {
-	case "active":
-		if !p.ready(ctx, s) {
-			return domain.HealthStarting, nil
-		}
-		return domain.HealthReady, nil
-	case "activating", "reloading":
-		return domain.HealthStarting, nil
-	default:
-		return domain.HealthStopped, nil
-	}
+	return p.sysUnit(s).Health(ctx, func(rctx context.Context) bool {
+		return p.ready(rctx, s)
+	})
 }
 
 // verifyShutdown reads the control file: only "shut down" means the last stop
@@ -119,9 +107,5 @@ func controlState(control string) string {
 }
 
 func (p *Server) tailLines(ctx context.Context, s domain.Server, n int) (string, error) {
-	if n <= 0 {
-		return "", nil
-	}
-	out, _ := p.Run.Run(ctx, "journalctl", "-u", unit(s), "-n", fmt.Sprint(n), "--no-pager", "-o", "cat")
-	return strings.TrimSpace(string(out)), nil
+	return p.sysUnit(s).Journal(ctx, n), nil
 }

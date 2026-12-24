@@ -387,9 +387,11 @@ func TestStart_時間内に応答しなければエラーログを添えて失�
 func TestStart_サービスが失敗したら即座に失敗する(t *testing.T) {
 	f := newFixture(t)
 	f.sys.failOn = "systemctl start"
+	f.sys.outputs = map[string]string{"journalctl": "Failed to start db-branch-mysqld@branch-feature-x.service: Unit not found.\n"}
 
-	if err := f.srv.Start(ctx, f.spec); err == nil {
-		t.Fatal("want error, got nil")
+	err := f.srv.Start(ctx, f.spec)
+	if err == nil || !strings.Contains(err.Error(), "Unit not found") {
+		t.Fatalf("err = %v, want error containing journal output", err)
 	}
 }
 

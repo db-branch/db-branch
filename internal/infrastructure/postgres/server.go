@@ -20,7 +20,7 @@ import (
 
 	"github.com/db-branch/db-branch/internal/domain"
 	"github.com/db-branch/db-branch/internal/infrastructure/fsutil"
-	"github.com/db-branch/db-branch/internal/infrastructure/retry"
+	"github.com/db-branch/db-branch/internal/infrastructure/systemd"
 )
 
 // Runner runs external commands, optionally feeding stdin.
@@ -82,7 +82,11 @@ const Superuser = "postgres"
 // so pg_hba.conf can block local trust sockets and remote hosts for all tunnel users.
 const TunnelGroupRole = "db_branch_tunnel_users"
 
-func unit(s domain.Server) string                { return "db-branch-postgres@" + s.ID + ".service" }
+func unit(s domain.Server) string { return "db-branch-postgres@" + s.ID + ".service" }
+
+func (p *Server) sysUnit(s domain.Server) systemd.Unit {
+	return systemd.Unit{Run: p.Run, Name: unit(s), ID: s.ID}
+}
 func (p *Server) dir(s domain.Server) string     { return filepath.Join(p.StateRoot, s.ID) }
 func (p *Server) sockDir(s domain.Server) string { return filepath.Join(p.RunRoot, s.ID) }
 func (p *Server) lib(s domain.Server) string     { return filepath.Join(p.RuntimeDir(s.Runtime), "lib") }
@@ -367,147 +371,45 @@ func (p *Server) Start(ctx context.Context, s domain.Server) error {
 	if err := p.writeConfig(s); err != nil {
 		return err
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, p.StartTimeout)
-	defer cancel()
-	if _, err := p.Run.Run(waitCtx, "systemctl", "start", unit(s)); err != nil {
-		if ctx.Err() != nil || waitCtx.Err() != nil {
-			return p.abortStart(ctx, s)
-		}
-		return fmt.Errorf("start %s: %w: %s", s.ID, err, p.journal(ctx, s))
-	}
-	for !p.ready(waitCtx, s) {
-		if ctx.Err() != nil || waitCtx.Err() != nil {
-			return p.abortStart(ctx, s)
-		}
-		if p.exited(waitCtx, s) {
-			err := domain.StartFailure(s.ID, p.journalFresh(ctx, s))
+	_, err := p.sysUnit(s).StartAndWait(ctx, systemd.StartOptions{
+		Timeout:      p.StartTimeout,
+		PollInterval: p.PollInterval,
+		Ready: func(rctx context.Context) bool {
+			return p.ready(rctx, s)
+		},
+		WrapExited: func(err error) error {
 			if s.EngineConfig != "" || s.BaseConfig != "" {
 				_, entries, _ := buildOverrideConf(s)
-				err = domain.FormatConfigFailureError(entries, err)
+				return domain.FormatConfigFailureError(entries, err)
 			}
 			return err
-		}
-		if err := retry.Sleep(waitCtx, p.PollInterval); err != nil {
-			return p.abortStart(ctx, s)
-		}
-	}
-	return nil
-}
-
-func (p *Server) abortStart(ctx context.Context, s domain.Server) error {
-	if err := ctx.Err(); err != nil {
-		p.stopAborted(ctx, s)
-		return fmt.Errorf("start %s: %w", s.ID, err)
-	}
-	j := p.journalFresh(ctx, s)
-	p.stopAborted(ctx, s)
-	return fmt.Errorf("%s did not become ready within %s: %s", s.ID, p.StartTimeout, j)
-}
-
-func (p *Server) journalFresh(ctx context.Context, s domain.Server) string {
-	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return p.journal(logCtx, s)
-}
-
-func (p *Server) runTimeout(base context.Context, d time.Duration, name string, args ...string) error {
-	c, cancel := context.WithTimeout(base, d)
-	defer cancel()
-	_, err := p.Run.Run(c, name, args...)
+		},
+	})
 	return err
 }
 
-// stopAborted stops a unit whose start was cancelled or timed out, using a
-// fresh context per command so one slow stop cannot starve SIGKILL/reset-failed.
-func (p *Server) stopAborted(ctx context.Context, s domain.Server) {
-	base := context.WithoutCancel(ctx)
-	if err := p.runTimeout(base, 30*time.Second, "systemctl", "stop", unit(s)); err != nil {
-		_ = p.runTimeout(base, 10*time.Second, "systemctl", "kill", "--signal=SIGKILL", unit(s))
-		_ = p.runTimeout(base, 10*time.Second, "systemctl", "stop", unit(s))
-	}
-	_ = p.runTimeout(base, 10*time.Second, "systemctl", "reset-failed", unit(s))
-}
-
-func (p *Server) activeState(ctx context.Context, s domain.Server) (string, error) {
-	out, err := p.Run.Run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit(s))
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// exited reports whether the unit has stopped for good, so there is nothing
-// left to wait for.
-func (p *Server) exited(ctx context.Context, s domain.Server) bool {
-	// is-active exits non-zero for a stopped unit, and the runner then
-	// returns no output; show prints the state whatever it is.
-	st, err := p.activeState(ctx, s)
-	return err == nil && (st == "failed" || st == "inactive")
-}
-
-func (p *Server) journal(ctx context.Context, s domain.Server) string {
-	out, _ := p.Run.Run(ctx, "journalctl", "-u", unit(s), "-n", "20", "--no-pager", "-o", "cat")
-	return strings.TrimSpace(string(out))
+func (p *Server) journalFresh(ctx context.Context, s domain.Server) string {
+	return p.sysUnit(s).JournalFresh(ctx, 20)
 }
 
 // Running reports whether the unit is active.
 func (p *Server) Running(ctx context.Context, s domain.Server) (bool, error) {
-	out, _ := p.Run.Run(ctx, "systemctl", "is-active", unit(s))
-	return strings.TrimSpace(string(out)) == "active", nil
+	return p.sysUnit(s).Running(ctx)
 }
 
 // Stop stops the server. StopClean is PostgreSQL's fast shutdown (the unit's
 // KillSignal), confirmed by the control file saying "shut down", so a
 // snapshot afterwards starts without recovery.
 func (p *Server) Stop(ctx context.Context, s domain.Server, mode domain.StopMode) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	state, err := p.activeState(ctx, s)
-	if err != nil {
-		return fmt.Errorf("check %s: %w", s.ID, err)
-	}
-	if state == "inactive" || state == "failed" {
-		if mode == domain.StopImmediate {
+	return p.sysUnit(s).Stop(ctx, mode, systemd.StopOptions{
+		Quiesce: func(qctx context.Context) error {
+			p.RecordExtensions(qctx, s)
 			return nil
-		}
-		return p.verifyStopped(ctx, s)
-	}
-	if mode == domain.StopImmediate {
-		_, _ = p.Run.Run(ctx, "systemctl", "kill", "--signal=SIGKILL", unit(s))
-		_, _ = p.Run.Run(ctx, "systemctl", "stop", unit(s))
-		_, _ = p.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
-		return nil
-	}
-	p.RecordExtensions(ctx, s)
-	if _, err := p.Run.Run(ctx, "systemctl", "stop", unit(s)); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("stop %s: %w", s.ID, ctx.Err())
-		}
-		return fmt.Errorf("stop %s: %w", s.ID, err)
-	}
-	return p.verifyStopped(ctx, s)
-}
-
-// verifyStopped confirms a stopped unit finished a clean shutdown.
-func (p *Server) verifyStopped(ctx context.Context, s domain.Server) error {
-	result, err := p.Run.Run(ctx, "systemctl", "show", "--property=Result", "--value", unit(s))
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("check %s shutdown result: %w", s.ID, err)
-	}
-	if err := p.verifyShutdown(ctx, s); err != nil {
-		return err
-	}
-	if res := strings.TrimSpace(string(result)); res != "success" {
-		return fmt.Errorf("%w: %s (result=%s)", domain.ErrUncleanShutdown, s.ID, res)
-	}
-	return nil
+		},
+		VerifyShutdown: func(vctx context.Context, _ bool) error {
+			return p.verifyShutdown(vctx, s)
+		},
+	})
 }
 
 func (p *Server) psqlArgs(s domain.Server) []string {
@@ -831,8 +733,7 @@ func (p *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 
 // Remove stops the unit and deletes the instance configuration.
 func (p *Server) Remove(ctx context.Context, s domain.Server) error {
-	_, _ = p.Run.Run(ctx, "systemctl", "stop", unit(s))
-	_, _ = p.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
+	p.sysUnit(s).Remove(ctx)
 	return os.RemoveAll(p.dir(s))
 }
 

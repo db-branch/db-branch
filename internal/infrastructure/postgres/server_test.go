@@ -638,6 +638,18 @@ func TestStopClean_既に異常停止済みのサーバーに対してverifyShut
 		}
 	}
 
+	// When systemd Result is already non-success, fail fast with result=... without running pg_controldata.
+	fFast := newFixture(t)
+	fFast.sys.stopResult = "signal"
+	fFast.sys.state = "in production"
+	err := fFast.srv.Stop(ctx, fFast.spec, domain.StopClean)
+	if !errors.Is(err, domain.ErrUncleanShutdown) || !strings.Contains(err.Error(), "result=signal") {
+		t.Errorf("unit failed + in production = %v, want ErrUncleanShutdown with result=signal", err)
+	}
+	if fFast.sys.called("pg_controldata") {
+		t.Errorf("pg_controldata should be skipped when Result!=success: %q", fFast.sys.calls)
+	}
+
 	// Cleanly stopped previously: succeeds without calling systemctl stop.
 	clean := newFixture(t)
 	if err := clean.srv.Stop(ctx, clean.spec, domain.StopClean); err != nil {

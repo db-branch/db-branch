@@ -587,7 +587,7 @@ func (p *Server) InstanceExtensions(ctx context.Context, s domain.Server) ([]str
 			out = append(out, name)
 		}
 	}
-	state, err := p.activeState(ctx, s)
+	state, err := p.sysUnit(s).ActiveState(ctx)
 	if err != nil {
 		return nil, err
 	}

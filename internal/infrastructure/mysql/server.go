@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
-	"github.com/db-branch/db-branch/internal/infrastructure/retry"
+	"github.com/db-branch/db-branch/internal/infrastructure/systemd"
 )
 
 // Runner runs external commands, optionally feeding stdin and extra environment.
@@ -177,6 +177,10 @@ func (m *Server) bin(s domain.Server, name string) string {
 	return filepath.Join(m.RuntimeDir(s.Runtime), "bin", name)
 }
 func unit(s domain.Server) string { return "db-branch-mysqld@" + s.ID + ".service" }
+
+func (m *Server) sysUnit(s domain.Server) systemd.Unit {
+	return systemd.Unit{Run: m.Run, Name: unit(s), ID: s.ID}
+}
 
 func (m *Server) writeConfig(s domain.Server) error {
 	if err := checkDataDirEngine(s); err != nil {
@@ -618,162 +622,59 @@ func (m *Server) start(ctx context.Context, s domain.Server, timeout time.Durati
 		return err
 	}
 	offset := m.logSize(s)
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if _, err := m.Run.Run(waitCtx, "systemctl", "start", unit(s)); err != nil {
-		if ctx.Err() != nil || waitCtx.Err() != nil {
-			return m.abortStart(ctx, s, offset, timeout)
-		}
-		return fmt.Errorf("start %s: %w", s.ID, err)
-	}
-	for {
-		if _, err := m.Run.Run(waitCtx, m.bin(s, "mysqladmin"), "--socket="+m.socket(s), "-uroot", "ping"); err == nil {
-			return nil
-		}
-		if ctx.Err() != nil || waitCtx.Err() != nil {
-			return m.abortStart(ctx, s, offset, timeout)
-		}
-		if m.exited(waitCtx, s) {
-			logCtx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			out := m.startOutput(logCtx, s, offset, 2048)
-			lcancel()
-			err := domain.StartFailure(s.ID, out)
+	_, err := m.sysUnit(s).StartAndWait(ctx, systemd.StartOptions{
+		Timeout:      timeout,
+		PollInterval: m.PollInterval,
+		Ready: func(rctx context.Context) bool {
+			_, err := m.Run.Run(rctx, m.bin(s, "mysqladmin"), "--socket="+m.socket(s), "-uroot", "ping")
+			return err == nil
+		},
+		FailureOutput: func(lctx context.Context) string {
+			return m.startOutput(lctx, s, offset, 2048)
+		},
+		WrapExited: func(err error) error {
 			if s.EngineConfig != "" || s.BaseConfig != "" {
 				_, entries, _ := m.buildConfig(s)
-				err = domain.FormatConfigFailureError(entries, err)
+				return domain.FormatConfigFailureError(entries, err)
 			}
 			return err
-		}
-		if err := retry.Sleep(waitCtx, m.PollInterval); err != nil {
-			return m.abortStart(ctx, s, offset, timeout)
-		}
-	}
-}
-
-func (m *Server) abortStart(ctx context.Context, s domain.Server, offset int64, timeout time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		m.stopAborted(ctx, s)
-		return fmt.Errorf("start %s: %w", s.ID, err)
-	}
-	logCtx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	out := m.startOutput(logCtx, s, offset, 2048)
-	lcancel()
-	m.stopAborted(ctx, s)
-	return fmt.Errorf("%s did not become ready within %s: %s", s.ID, timeout, out)
-}
-
-func (m *Server) runTimeout(base context.Context, d time.Duration, name string, args ...string) error {
-	c, cancel := context.WithTimeout(base, d)
-	defer cancel()
-	_, err := m.Run.Run(c, name, args...)
+		},
+	})
 	return err
-}
-
-// stopAborted stops a unit whose start was cancelled or timed out, using a
-// fresh context per command so one slow stop cannot starve SIGKILL/reset-failed.
-func (m *Server) stopAborted(ctx context.Context, s domain.Server) {
-	base := context.WithoutCancel(ctx)
-	if err := m.runTimeout(base, 30*time.Second, "systemctl", "stop", unit(s)); err != nil {
-		_ = m.runTimeout(base, 10*time.Second, "systemctl", "kill", "--signal=SIGKILL", unit(s))
-		_ = m.runTimeout(base, 10*time.Second, "systemctl", "stop", unit(s))
-	}
-	_ = m.runTimeout(base, 10*time.Second, "systemctl", "reset-failed", unit(s))
-}
-
-func (m *Server) activeState(ctx context.Context, s domain.Server) (string, error) {
-	out, err := m.Run.Run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit(s))
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// exited reports whether the unit has stopped for good (mysqld gave up), so
-// there is nothing left to wait for.
-func (m *Server) exited(ctx context.Context, s domain.Server) bool {
-	// is-active exits non-zero for a stopped unit, and the runner then
-	// returns no output; show prints the state whatever it is.
-	st, err := m.activeState(ctx, s)
-	return err == nil && (st == "failed" || st == "inactive")
 }
 
 // Running reports whether the unit is active.
 func (m *Server) Running(ctx context.Context, s domain.Server) (bool, error) {
-	out, _ := m.Run.Run(ctx, "systemctl", "is-active", unit(s))
-	return strings.TrimSpace(string(out)) == "active", nil
+	return m.sysUnit(s).Running(ctx)
 }
 
 // Stop stops the server. StopClean makes InnoDB finish purge and change-buffer
 // merges first and then checks the shutdown really completed, so a snapshot
 // taken afterwards needs no crash recovery when a branch starts from it.
 func (m *Server) Stop(ctx context.Context, s domain.Server, mode domain.StopMode) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	state, err := m.activeState(ctx, s)
-	if err != nil {
-		return fmt.Errorf("check %s: %w", s.ID, err)
-	}
-	if state == "inactive" || state == "failed" {
-		if mode == domain.StopImmediate {
+	var offset int64
+	return m.sysUnit(s).Stop(ctx, mode, systemd.StopOptions{
+		Quiesce: func(qctx context.Context) error {
+			if err := m.Exec(qctx, s, "SET GLOBAL innodb_fast_shutdown = 0"); err != nil {
+				return err
+			}
+			offset = m.logSize(s)
 			return nil
-		}
-		return m.verifyStopped(ctx, s)
-	}
-	if mode == domain.StopImmediate {
-		_, _ = m.Run.Run(ctx, "systemctl", "kill", "--signal=SIGKILL", unit(s))
-		_, _ = m.Run.Run(ctx, "systemctl", "stop", unit(s))
-		_, _ = m.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
-		return nil
-	}
-	if err := m.Exec(ctx, s, "SET GLOBAL innodb_fast_shutdown = 0"); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	offset := m.logSize(s)
-	if _, err := m.Run.Run(ctx, "systemctl", "stop", unit(s)); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("stop %s: %w", s.ID, ctx.Err())
-		}
-		return fmt.Errorf("stop %s: %w", s.ID, err)
-	}
-	res, err := m.unitResult(ctx, s)
-	if err != nil {
-		return err
-	}
-	logged := m.tailLog(s, offset)
-	if res != "success" || !strings.Contains(logged, "Shutdown complete") {
-		return fmt.Errorf("%w: %s (result=%s): %s", domain.ErrUncleanShutdown, s.ID, res, logged)
-	}
-	return nil
-}
-
-func (m *Server) unitResult(ctx context.Context, s domain.Server) (string, error) {
-	result, err := m.Run.Run(ctx, "systemctl", "show", "--property=Result", "--value", unit(s))
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", fmt.Errorf("check %s shutdown result: %w", s.ID, err)
-	}
-	return strings.TrimSpace(string(result)), nil
-}
-
-// verifyStopped confirms an already-stopped unit finished a clean shutdown.
-func (m *Server) verifyStopped(ctx context.Context, s domain.Server) error {
-	res, err := m.unitResult(ctx, s)
-	if err != nil {
-		return err
-	}
-	if res != "success" {
-		return fmt.Errorf("%w: %s (result=%s): %s", domain.ErrUncleanShutdown, s.ID, res, m.tailLog(s, 0))
-	}
-	return m.verifyShutdown(ctx, s)
+		},
+		VerifyShutdown: func(vctx context.Context, alreadyStopped bool) error {
+			if alreadyStopped {
+				return m.verifyShutdown(vctx, s)
+			}
+			logged := m.tailLog(s, offset)
+			if !strings.Contains(logged, "Shutdown complete") {
+				return fmt.Errorf("%w: %s (result=success): %s", domain.ErrUncleanShutdown, s.ID, logged)
+			}
+			return nil
+		},
+		UncleanDetail: func(context.Context) string {
+			return m.tailLog(s, offset)
+		},
+	})
 }
 
 // localHost is how this node reaches a server listening on bind.
@@ -1013,8 +914,7 @@ func (m *Server) Load(ctx context.Context, s domain.Server, dumpPath string) err
 
 // Remove stops the unit and deletes the instance configuration and logs.
 func (m *Server) Remove(ctx context.Context, s domain.Server) error {
-	_, _ = m.Run.Run(ctx, "systemctl", "stop", unit(s))
-	_, _ = m.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
+	m.sysUnit(s).Remove(ctx)
 	return os.RemoveAll(m.dir(s))
 }
 
@@ -1025,8 +925,7 @@ func (m *Server) startOutput(ctx context.Context, s domain.Server, offset int64,
 	if logged := m.tailLogN(s, offset, max); logged != "" {
 		return logged
 	}
-	out, _ := m.Run.Run(ctx, "journalctl", "-u", unit(s), "-n", "10", "--no-pager", "-o", "cat")
-	return strings.TrimSpace(string(out))
+	return m.sysUnit(s).Journal(ctx, 10)
 }
 
 // tailLog returns the error log written after offset (last 2 KiB at most).
