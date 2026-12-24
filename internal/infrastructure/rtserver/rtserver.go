@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/db-branch/db-branch/internal/domain"
-	"github.com/db-branch/db-branch/internal/infrastructure/retry"
 	"github.com/db-branch/db-branch/internal/infrastructure/rtunit"
+	"github.com/db-branch/db-branch/internal/infrastructure/systemd"
 )
 
 // Runner runs a command on the node.
@@ -64,6 +64,10 @@ var (
 )
 
 func unit(s domain.Server) string { return rtunit.UnitName(s.ID) }
+
+func (v *Server) sysUnit(s domain.Server) systemd.Unit {
+	return systemd.Unit{Run: v.Run, Name: unit(s), ID: s.ID}
+}
 
 func (v *Server) engine() string { return string(v.Engine.Engine) }
 
@@ -188,6 +192,9 @@ func (v *Server) StartUpgraded(ctx context.Context, s domain.Server, login domai
 }
 
 func (v *Server) launch(ctx context.Context, s domain.Server, inst domain.InstanceSpec, plan domain.LaunchPlan) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("start %s: %w", s.ID, err)
+	}
 	if _, err := v.Units.Write(rtunit.Unit{
 		ID: s.ID, Engine: v.engine(), User: v.User, Plan: plan, DataDir: s.DataDir,
 		StateDir: inst.StateDir, RunDir: inst.RunDir, Limits: inst.Limits,
@@ -195,72 +202,43 @@ func (v *Server) launch(ctx context.Context, s domain.Server, inst domain.Instan
 	}); err != nil {
 		return "", fmt.Errorf("unit of %s: %w", s.ID, err)
 	}
-	if _, err := v.Run.Run(ctx, "systemctl", "daemon-reload"); err != nil {
-		return "", fmt.Errorf("daemon-reload: %w", err)
+	if err := systemd.DaemonReload(ctx, v.Run); err != nil {
+		return "", err
 	}
-	if _, err := v.Run.Run(ctx, "systemctl", "start", unit(s)); err != nil {
-		j := v.journal(ctx, s)
-		return j, fmt.Errorf("start %s: %w: %s", s.ID, err, j)
-	}
-	deadline := time.Now().Add(v.StartTimeout)
-	for {
-		if h, err := v.Provider.Health(ctx, inst); err == nil && h == domain.HealthReady {
-			return "", nil
-		}
-		if v.exited(ctx, s) {
-			j := v.journal(ctx, s)
-			return j, domain.StartFailure(s.ID, j)
-		}
-		if time.Now().After(deadline) {
-			j := v.journal(ctx, s)
-			return j, fmt.Errorf("%s did not become ready within %s: %s", s.ID, v.StartTimeout, j)
-		}
-		if err := retry.Sleep(ctx, v.PollInterval); err != nil {
-			return "", err
-		}
-	}
-}
-
-func (v *Server) exited(ctx context.Context, s domain.Server) bool {
-	out, err := v.Run.Run(ctx, "systemctl", "show", "--property=ActiveState", "--value", unit(s))
-	st := strings.TrimSpace(string(out))
-	return err == nil && (st == "failed" || st == "inactive")
-}
-
-func (v *Server) journal(ctx context.Context, s domain.Server) string {
-	out, _ := v.Run.Run(ctx, "journalctl", "-u", unit(s), "-n", "20", "--no-pager", "-o", "cat")
-	return strings.TrimSpace(string(out))
+	return v.sysUnit(s).StartAndWait(ctx, systemd.StartOptions{
+		Timeout:      v.StartTimeout,
+		PollInterval: v.PollInterval,
+		Ready: func(rctx context.Context) bool {
+			h, err := v.Provider.Health(rctx, inst)
+			return err == nil && h == domain.HealthReady
+		},
+	})
 }
 
 func (v *Server) Running(ctx context.Context, s domain.Server) (bool, error) {
-	out, _ := v.Run.Run(ctx, "systemctl", "is-active", unit(s))
-	return strings.TrimSpace(string(out)) == "active", nil
+	return v.sysUnit(s).Running(ctx)
 }
 
 // Stop stops the unit. StopClean has the module ready the server first
-// (flush), then confirms with the module that the shutdown was clean.
+// (flush), then checks the unit result and confirms with the module that the
+// shutdown was clean.
 func (v *Server) Stop(ctx context.Context, s domain.Server, mode domain.StopMode) error {
-	if ok, _ := v.Running(ctx, s); !ok {
-		return nil
-	}
-	if mode == domain.StopImmediate {
-		v.kill(ctx, s)
-		return nil
-	}
 	inst := v.instance(s)
-	if err := v.Provider.Quiesce(ctx, inst, mode); err != nil {
-		return fmt.Errorf("quiesce %s: %w", s.ID, err)
-	}
-	if _, err := v.Run.Run(ctx, "systemctl", "stop", unit(s)); err != nil {
-		return fmt.Errorf("stop %s: %w", s.ID, err)
-	}
-	return v.Provider.VerifyCleanShutdown(ctx, inst)
-}
-
-func (v *Server) kill(ctx context.Context, s domain.Server) {
-	_, _ = v.Run.Run(ctx, "systemctl", "kill", "--signal=SIGKILL", unit(s))
-	_, _ = v.Run.Run(ctx, "systemctl", "stop", unit(s))
-	_, _ = v.Run.Run(ctx, "systemctl", "reset-failed", unit(s))
+	u := v.sysUnit(s)
+	return u.Stop(ctx, mode, systemd.StopOptions{
+		Quiesce: func(qctx context.Context) error {
+			if err := v.Provider.Quiesce(qctx, inst, mode); err != nil {
+				return fmt.Errorf("quiesce %s: %w", s.ID, err)
+			}
+			return nil
+		},
+		VerifyShutdown: func(vctx context.Context, _ bool) error {
+			return v.Provider.VerifyCleanShutdown(vctx, inst)
+		},
+		UncleanDetail: func(dctx context.Context) string {
+			return u.JournalFresh(dctx, 20)
+		},
+	})
 }
 
 // Exec: the core's own SQL as an admin has no counterpart in the module
@@ -391,11 +369,11 @@ func (c ctxReader) Read(p []byte) (int, error) {
 
 // Remove stops and forgets the unit, then has the module delete its configuration.
 func (v *Server) Remove(ctx context.Context, s domain.Server) error {
-	v.kill(ctx, s)
+	v.sysUnit(s).Kill(ctx)
 	if err := v.Units.Remove(s.ID); err != nil {
 		return err
 	}
-	_, _ = v.Run.Run(ctx, "systemctl", "daemon-reload")
+	_ = systemd.DaemonReload(ctx, v.Run)
 	return v.Provider.RemoveInstance(ctx, v.instance(s))
 }
 

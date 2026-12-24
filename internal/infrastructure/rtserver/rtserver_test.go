@@ -115,16 +115,32 @@ type runner struct {
 	mu     sync.Mutex
 	cmds   []string
 	state  string // answer of "systemctl show --property=ActiveState"
+	result string // answer of "systemctl show --property=Result"
 	active string // answer of "systemctl is-active"
 	fail   map[string]error
 	log    string
+	onCall func(cmd string)
 }
 
-func (r *runner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+func (r *runner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	line := name + " " + strings.Join(args, " ")
 	r.cmds = append(r.cmds, line)
+	onCall := r.onCall
+	r.mu.Unlock()
+
+	if onCall != nil {
+		onCall(line)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for prefix, err := range r.fail {
 		if strings.HasPrefix(line, prefix) {
 			return nil, err
@@ -133,6 +149,8 @@ func (r *runner) Run(_ context.Context, name string, args ...string) ([]byte, er
 	switch {
 	case strings.HasPrefix(line, "systemctl show --property=ActiveState"):
 		return []byte(r.state + "\n"), nil
+	case strings.HasPrefix(line, "systemctl show --property=Result"):
+		return []byte(r.result + "\n"), nil
 	case strings.HasPrefix(line, "systemctl is-active"):
 		return []byte(r.active + "\n"), nil
 	case strings.HasPrefix(line, "journalctl"):
@@ -173,7 +191,7 @@ const runtimeRoot = "/var/lib/db-branch/runtimes"
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{prov: &provider{plan: domain.LaunchPlan{Command: "/usr/lib/db-branch/runtimes/fakeengine/db-branch-rt-fakeengine", Args: []string{"--serve"}, ServiceType: "simple"}}, run: &runner{state: "active", active: "active"}, unitDir: t.TempDir()}
+	e := &env{prov: &provider{plan: domain.LaunchPlan{Command: "/usr/lib/db-branch/runtimes/fakeengine/db-branch-rt-fakeengine", Args: []string{"--serve"}, ServiceType: "simple"}}, run: &runner{state: "active", result: "success", active: "active"}, unitDir: t.TempDir()}
 	e.srv = &rtserver.Server{
 		Engine:    domain.EngineSpec{Engine: "fakeengine", Protocols: []domain.ProtocolPort{{Name: "sql", Primary: true}, {Name: "admin"}}},
 		Provider:  e.prov,
@@ -295,6 +313,74 @@ func TestStart_時間内にReadyにならなければ失敗する(t *testing.T) 
 	if err == nil || !strings.Contains(err.Error(), "did not become ready") {
 		t.Fatalf("err = %v", err)
 	}
+	if !e.run.has("systemctl stop db-branch-rt@branch-x.service") {
+		t.Fatalf("timed-out unit was not stopped: %v", e.run.cmds)
+	}
+}
+
+func TestStart_ctxキャンセル時に即座に待機中断し起動途中ユニットを停止する(t *testing.T) {
+	// Cancelled while waiting: stops polling immediately and stops the unit.
+	e := newEnv(t)
+	e.srv.StartTimeout = time.Minute
+	e.srv.PollInterval = 5 * time.Second
+	e.prov.health = []domain.HealthState{domain.HealthStarting}
+	cctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(20*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	begin := time.Now()
+	err := e.srv.Start(cctx, server)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(begin); elapsed > time.Second {
+		t.Errorf("Start waited %s after cancellation", elapsed)
+	}
+	if !e.run.has("systemctl stop db-branch-rt@branch-x.service") {
+		t.Errorf("aborted unit not stopped: %v", e.run.cmds)
+	}
+
+	// If stop fails while aborting, falls back to SIGKILL.
+	ek := newEnv(t)
+	ek.srv.StartTimeout = time.Minute
+	ek.srv.PollInterval = 5 * time.Second
+	ek.prov.health = []domain.HealthState{domain.HealthStarting}
+	ek.run.fail = map[string]error{"systemctl stop": errors.New("busy")}
+	kctx, kcancel := context.WithCancel(context.Background())
+	ktimer := time.AfterFunc(20*time.Millisecond, kcancel)
+	defer ktimer.Stop()
+	if err := ek.srv.Start(kctx, server); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fallback err = %v, want context.Canceled", err)
+	}
+	if !ek.run.has("systemctl kill --signal=SIGKILL db-branch-rt@branch-x.service") {
+		t.Errorf("expected SIGKILL fallback: %v", ek.run.cmds)
+	}
+
+	// Already cancelled before Start: does not start unit.
+	ep := newEnv(t)
+	pctx, pcancel := context.WithCancel(context.Background())
+	pcancel()
+	if err := ep.srv.Start(pctx, server); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-cancelled err = %v", err)
+	}
+	if ep.run.has("systemctl start") {
+		t.Errorf("started despite cancelled ctx: %v", ep.run.cmds)
+	}
+
+	// Cancelled mid-"systemctl start": stops aborted unit.
+	em := newEnv(t)
+	mctx, mcancel := context.WithCancel(context.Background())
+	em.run.onCall = func(cmd string) {
+		if strings.HasPrefix(cmd, "systemctl start") {
+			mcancel()
+		}
+	}
+	if err := em.srv.Start(mctx, server); !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-start err = %v", err)
+	}
+	if !em.run.has("systemctl stop db-branch-rt@branch-x.service") {
+		t.Errorf("mid-start aborted unit not stopped: %v", em.run.cmds)
+	}
 }
 
 func TestStart_systemctlの失敗は理由つきで返す(t *testing.T) {
@@ -334,14 +420,94 @@ func TestStop_正常終了でなければErrUncleanShutdownを返す(t *testing.
 	}
 }
 
-func TestStop_動いていなければ何もしない(t *testing.T) {
+func TestStop_動いていなければstopせずCleanは検証だけ行う(t *testing.T) {
 	e := newEnv(t)
-	e.run.active = "inactive"
-	if err := e.srv.Stop(context.Background(), server, domain.StopClean); err != nil {
+	e.run.state = "inactive"
+	if err := e.srv.Stop(context.Background(), server, domain.StopImmediate); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.prov.calls) != 0 || e.run.has("systemctl stop") {
-		t.Fatalf("calls %v %v", e.prov.calls, e.run.cmds)
+	if len(e.prov.calls) != 0 || e.run.has("systemctl stop") || e.run.has("systemctl kill") {
+		t.Fatalf("StopImmediate on inactive: calls %v %v", e.prov.calls, e.run.cmds)
+	}
+
+	// StopClean on an already-stopped unit skips Quiesce and systemctl stop,
+	// but verifies unit Result and VerifyCleanShutdown.
+	e2 := newEnv(t)
+	e2.run.state = "inactive"
+	if err := e2.srv.Stop(context.Background(), server, domain.StopClean); err != nil {
+		t.Fatal(err)
+	}
+	if e2.run.has("systemctl stop") || strings.Join(e2.prov.calls, ",") != "VerifyCleanShutdown" {
+		t.Fatalf("StopClean on inactive: calls %v %v", e2.prov.calls, e2.run.cmds)
+	}
+}
+
+func TestStop_ActiveStateとResultを確かめて異常停止を見逃さない(t *testing.T) {
+	// Stopped unit with non-success Result fails fast with ErrUncleanShutdown without calling VerifyCleanShutdown.
+	eRes := newEnv(t)
+	eRes.run.state = "inactive"
+	eRes.run.result = "signal"
+	if err := eRes.srv.Stop(context.Background(), server, domain.StopClean); !errors.Is(err, domain.ErrUncleanShutdown) {
+		t.Fatalf("Result=signal err = %v, want ErrUncleanShutdown", err)
+	}
+	if len(eRes.prov.calls) != 0 {
+		t.Fatalf("VerifyCleanShutdown should not run when Result!=success: %v", eRes.prov.calls)
+	}
+
+	// Stopped unit with Result=success and failing VerifyCleanShutdown returns ErrUncleanShutdown.
+	eVer := newEnv(t)
+	eVer.run.state = "failed"
+	eVer.prov.verify = domain.ErrUncleanShutdown
+	if err := eVer.srv.Stop(context.Background(), server, domain.StopClean); !errors.Is(err, domain.ErrUncleanShutdown) {
+		t.Fatalf("verify err = %v, want ErrUncleanShutdown", err)
+	}
+
+	// Active unit that stops with non-success Result returns ErrUncleanShutdown.
+	eActiveFail := newEnv(t)
+	eActiveFail.run.result = "exit-code"
+	if err := eActiveFail.srv.Stop(context.Background(), server, domain.StopClean); !errors.Is(err, domain.ErrUncleanShutdown) {
+		t.Fatalf("active stop Result=exit-code err = %v", err)
+	}
+
+	// activating / deactivating states must NOT be treated as stopped.
+	for _, st := range []string{"activating", "deactivating"} {
+		ea := newEnv(t)
+		ea.run.state = st
+		ea.run.active = "inactive"
+		if err := ea.srv.Stop(context.Background(), server, domain.StopImmediate); err != nil {
+			t.Fatalf("%s StopImmediate: %v", st, err)
+		}
+		if !ea.run.has("systemctl kill --signal=SIGKILL") {
+			t.Errorf("%s StopImmediate did not kill unit: %v", st, ea.run.cmds)
+		}
+
+		ec := newEnv(t)
+		ec.run.state = st
+		ec.run.active = "inactive"
+		if err := ec.srv.Stop(context.Background(), server, domain.StopClean); err != nil {
+			t.Fatalf("%s StopClean: %v", st, err)
+		}
+		if !ec.run.has("systemctl stop") {
+			t.Errorf("%s StopClean did not stop unit: %v", st, ec.run.cmds)
+		}
+	}
+
+	// Errors from ActiveState / Result / cancelled ctx are propagated, not hidden as nil or ErrUncleanShutdown.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := newEnv(t).srv.Stop(cctx, server, domain.StopClean); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Stop = %v", err)
+	}
+	eShowErr := newEnv(t)
+	eShowErr.run.fail = map[string]error{"systemctl show --property=ActiveState": errors.New("dbus down")}
+	if err := eShowErr.srv.Stop(context.Background(), server, domain.StopClean); err == nil || errors.Is(err, domain.ErrUncleanShutdown) {
+		t.Fatalf("ActiveState error = %v", err)
+	}
+	eResErr := newEnv(t)
+	eResErr.run.state = "inactive"
+	eResErr.run.fail = map[string]error{"systemctl show --property=Result": errors.New("dbus down")}
+	if err := eResErr.srv.Stop(context.Background(), server, domain.StopClean); err == nil || errors.Is(err, domain.ErrUncleanShutdown) {
+		t.Fatalf("Result error = %v", err)
 	}
 }
 
