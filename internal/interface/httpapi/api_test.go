@@ -72,6 +72,7 @@ type fakeBranches struct {
 	// the branch does not exist yet while the operation is pending.
 	createGate    chan struct{}
 	resumeToReady bool
+	resetErr      error
 }
 
 func (f *fakeBranches) CheckpointsAvailable() bool { return !f.noCheckpoints }
@@ -146,6 +147,9 @@ func (f *fakeBranches) CreateBranch(_ context.Context, r dbbranch.CreateBranchRe
 
 func (f *fakeBranches) ResetBranch(_ context.Context, n domain.Name, _ dbbranch.Reporter) (domain.Branch, error) {
 	f.record("reset " + n.String())
+	if f.resetErr != nil {
+		return domain.Branch{}, f.resetErr
+	}
 	return f.GetBranch(context.Background(), n)
 }
 

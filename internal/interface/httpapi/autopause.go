@@ -17,9 +17,9 @@ import (
 
 const (
 	// DefaultWakeTimeout bounds how long wake=true waits for a paused branch to start.
-	DefaultWakeTimeout = 120 * time.Second
+	DefaultWakeTimeout = domain.DefaultWakeTimeout
 	// MaxWakeTimeout caps caller-supplied wake_timeout values.
-	MaxWakeTimeout = 5 * time.Minute
+	MaxWakeTimeout  = domain.MaxWakeTimeout
 	defaultWakePoll = 100 * time.Millisecond
 )
 
@@ -94,6 +94,11 @@ func (s *Server) notifyBranchActivity(n domain.Name) {
 	if s.OnBranchActivity != nil {
 		s.OnBranchActivity(n)
 	}
+}
+
+func (s *Server) recordBranchActivity(n domain.Name) {
+	s.touchBranchAccess(n.String())
+	s.notifyBranchActivity(n)
 }
 
 func (s *Server) wakePollInterval() time.Duration {

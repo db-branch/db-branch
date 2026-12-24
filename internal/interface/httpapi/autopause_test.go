@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -442,4 +443,243 @@ func TestWake_再開失敗やFailClosed監査や他ノード転送と競合を�
 		t.Errorf("createBranch with failing Cluster.Status = %d, want 500", resp.StatusCode)
 	}
 	f.srv.Cluster = nil
+}
+
+func TestWakePaths_失敗や転送時にはアクセス時刻と接続活動を記録せず成功時のみ記録する(t *testing.T) {
+	f := newFixture(t)
+	f.branches.resumeToReady = true
+	f.srv.TokenAuth = &fakeTokens{}
+	f.srv.Modules = []string{"tunnel 0.7.0"}
+	f.srv.Tunnels = tunnel.NewManager(tunnel.Config{Enabled: true})
+	q := &fakeQuery{}
+	f.srv.Providers = providersOf(q)
+	f.srv.WakePoll = 5 * time.Millisecond
+
+	var mu sync.Mutex
+	var accesses, activities, readies []string
+	resetCounts := func() {
+		mu.Lock()
+		accesses, activities, readies = nil, nil, nil
+		mu.Unlock()
+	}
+	counts := func() (a, act, rdy []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), accesses...), append([]string(nil), activities...), append([]string(nil), readies...)
+	}
+	f.srv.TouchBranchAccess = func(name string) {
+		mu.Lock()
+		accesses = append(accesses, name)
+		mu.Unlock()
+	}
+	f.srv.OnBranchActivity = func(n domain.Name) {
+		mu.Lock()
+		activities = append(activities, n.String())
+		mu.Unlock()
+	}
+	f.srv.OnBranchReady = func(n domain.Name) {
+		mu.Lock()
+		readies = append(readies, n.String())
+		mu.Unlock()
+	}
+
+	seed := func(nameStr string, status domain.BranchStatus, node string) {
+		f.branches.mu.Lock()
+		f.branches.branches[nameStr] = domain.Branch{
+			Name: name(nameStr), Base: name("prod"), Node: node, Runtime: mysql84,
+			Status: status, PausedReason: domain.PausedReasonIdle,
+			Port: 40001, User: nameStr, Password: "pw", Owner: "token:dev", CreatedAt: t0,
+		}
+		f.branches.mu.Unlock()
+	}
+
+	// 1. getBranch: 読み取り専用メタデータ取得のため、成功時も wake=true 時も access/activity を記録しない（wake 時は ready のみ）。
+	seed("b-get-ready", domain.BranchReady, "")
+	seed("b-get-paused", domain.BranchPaused, "")
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-get-ready", nil, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("get ready = %d", resp.StatusCode)
+	}
+	a, act, rdy := counts()
+	if len(a) != 0 || len(act) != 0 || len(rdy) != 0 {
+		t.Fatalf("getBranch(ready) recorded access=%v activity=%v ready=%v", a, act, rdy)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-get-paused?wake=true", nil, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("get wake = %d", resp.StatusCode)
+	}
+	a, act, rdy = counts()
+	if len(a) != 0 || len(act) != 0 || len(rdy) == 0 {
+		t.Fatalf("getBranch(wake) access=%v activity=%v ready=%v", a, act, rdy)
+	}
+
+	// 2. branchDSN: 無効クエリ・未存在・wake失敗・not_routable・wakeなしpaused・他ノード転送では記録せず、成功時のみ記録する。
+	resetCounts()
+	seed("b-dsn-ready", domain.BranchReady, "")
+	seed("b-dsn-paused", domain.BranchPaused, "")
+	seed("b-dsn-paused-wake", domain.BranchPaused, "")
+	seed("b-dsn-wakefail", domain.BranchPaused, "")
+
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-ready/dsn?wake=notabool", nil, bearer("t-branches")); resp.StatusCode != 400 {
+		t.Fatalf("dsn invalid query = %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/no-such/dsn", nil, bearer("t-branches")); resp.StatusCode != 404 {
+		t.Fatalf("dsn missing = %d", resp.StatusCode)
+	}
+	f.branches.fail = errors.New("resume boom")
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-wakefail/dsn?wake=true", nil, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("dsn wake fail = %d", resp.StatusCode)
+	}
+	f.branches.fail = nil
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-ready/dsn?via=proxy", nil, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("dsn not_routable = %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-paused/dsn", nil, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("dsn paused without wake = %d", resp.StatusCode)
+	}
+	a, act, _ = counts()
+	if len(a) != 0 || len(act) != 0 {
+		t.Fatalf("branchDSN failures/paused-no-wake recorded access=%v activity=%v", a, act)
+	}
+
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-ready/dsn", nil, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("dsn ready = %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-dsn-paused-wake/dsn?wake=true", nil, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("dsn wake = %d", resp.StatusCode)
+	}
+	a, act, _ = counts()
+	if len(a) != 2 || len(act) != 2 {
+		t.Fatalf("branchDSN successes want 2 access & 2 activity, got access=%v activity=%v", a, act)
+	}
+
+	// 3. resetBranch: 無効クエリ・未存在・wake失敗・Reset不可・Reset失敗では記録せず、Reset成功時のみ access と ready を記録する。
+	resetCounts()
+	seed("b-rst-ready", domain.BranchReady, "")
+	seed("b-rst-paused", domain.BranchPaused, "")
+	seed("b-rst-wakefail", domain.BranchPaused, "")
+	seed("b-rst-opfail", domain.BranchReady, "")
+	seed("b-rst-wakeok", domain.BranchPaused, "")
+
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-ready/reset?wake=notabool", nil, bearer("t-branches")); resp.StatusCode != 400 {
+		t.Fatalf("reset invalid query = %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/no-such/reset", nil, bearer("t-branches")); resp.StatusCode != 404 {
+		t.Fatalf("reset missing = %d", resp.StatusCode)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-paused/reset", nil, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("reset paused without wake = %d", resp.StatusCode)
+	}
+	f.branches.fail = errors.New("resume boom")
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-wakefail/reset?wake=true", nil, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("reset wake fail = %d", resp.StatusCode)
+	}
+	f.branches.fail = nil
+	f.branches.resetErr = errors.New("zfs rollback failed")
+	if resp, body := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-opfail/reset", nil, bearer("t-branches")); resp.StatusCode != 202 {
+		t.Fatalf("reset op fail start = %d", resp.StatusCode)
+	} else {
+		f.waitOp(t, body["id"].(string))
+	}
+	f.branches.resetErr = nil
+	a, act, _ = counts()
+	if len(a) != 0 || len(act) != 0 {
+		t.Fatalf("resetBranch failures recorded access=%v activity=%v", a, act)
+	}
+
+	if resp, body := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-ready/reset", nil, bearer("t-branches")); resp.StatusCode != 202 {
+		t.Fatalf("reset ready = %d", resp.StatusCode)
+	} else {
+		f.waitOp(t, body["id"].(string))
+	}
+	if resp, body := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-rst-wakeok/reset?wake=true", nil, bearer("t-branches")); resp.StatusCode != 202 {
+		t.Fatalf("reset wake = %d", resp.StatusCode)
+	} else {
+		f.waitOp(t, body["id"].(string))
+	}
+	a, act, rdy = counts()
+	if len(a) != 2 || len(act) != 0 || len(rdy) < 2 {
+		t.Fatalf("resetBranch successes access=%v activity=%v ready=%v", a, act, rdy)
+	}
+
+	// 4. queryBranch: feature_not_supported や SQL 実行エラー (422) では activity/access を記録しない。
+	resetCounts()
+	seed("b-qry-ready", domain.BranchReady, "")
+	q.noSQL = true
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-qry-ready/query", map[string]any{"sql": "SELECT 1"}, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("query noSQL = %d", resp.StatusCode)
+	}
+	q.noSQL = false
+	q.err = errors.New("syntax error")
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-qry-ready/query", map[string]any{"sql": "BAD"}, bearer("t-branches")); resp.StatusCode != 422 {
+		t.Fatalf("query sql err = %d", resp.StatusCode)
+	}
+	q.err = nil
+	a, act, _ = counts()
+	if len(a) != 0 || len(act) != 0 {
+		t.Fatalf("queryBranch failures recorded access=%v activity=%v", a, act)
+	}
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-qry-ready/query", map[string]any{"sql": "SELECT 1"}, bearer("t-branches")); resp.StatusCode != 200 {
+		t.Fatalf("query ok = %d", resp.StatusCode)
+	}
+	a, act, _ = counts()
+	if len(a) != 1 || len(act) != 1 {
+		t.Fatalf("queryBranch success access=%v activity=%v", a, act)
+	}
+
+	// 5. createTunnel: 失敗時に記録しない。
+	resetCounts()
+	seed("b-tun-fail", domain.BranchPaused, "")
+	f.branches.fail = errors.New("resume boom")
+	if resp, _ := send(t, f.srv.Handler(false), "POST", "/v1/branches/b-tun-fail/tunnels?wake=true", nil, bearer("t-branches")); resp.StatusCode != 409 {
+		t.Fatalf("tunnel wake fail = %d", resp.StatusCode)
+	}
+	f.branches.fail = nil
+	a, act, _ = counts()
+	if len(a) != 0 || len(act) != 0 {
+		t.Fatalf("createTunnel failure recorded access=%v activity=%v", a, act)
+	}
+
+	// 6. 他ノード転送: branchDSN(wake), resetBranch(ready/paused), createTunnel(ready), queryBranch(ready/paused) は転送元で記録しない。
+	resetCounts()
+	fc := &fakeCluster{
+		status: httpapi.ClusterStatus{Mode: "cluster", Leader: "n1", Protocol: domain.ProtocolAutoPause, Nodes: []httpapi.NodeStatus{{Name: "n1"}, {Name: "n2"}}},
+	}
+	f.srv.Node = "n1"
+	f.srv.Cluster = fc
+	seed("b-rem-ready", domain.BranchReady, "n2")
+	seed("b-rem-paused", domain.BranchPaused, "n2")
+
+	for _, req := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/v1/branches/b-rem-paused/dsn?wake=true", nil},
+		{"POST", "/v1/branches/b-rem-ready/reset", nil},
+		{"POST", "/v1/branches/b-rem-paused/reset?wake=true", nil},
+		{"POST", "/v1/branches/b-rem-ready/tunnels", nil},
+		{"POST", "/v1/branches/b-rem-ready/query", map[string]any{"sql": "SELECT 1"}},
+		{"POST", "/v1/branches/b-rem-paused/query", map[string]any{"sql": "SELECT 1", "wake": true}},
+	} {
+		before := len(fc.forwarded)
+		_, _ = send(t, f.srv.Handler(false), req.method, req.path, req.body, bearer("t-branches"))
+		if len(fc.forwarded) == before {
+			t.Errorf("%s %s did not forward to remote node", req.method, req.path)
+		}
+	}
+	a, act, _ = counts()
+	if len(a) != 0 || len(act) != 0 {
+		t.Fatalf("forwarded requests recorded access=%v activity=%v on forwarding node", a, act)
+	}
+
+	// ready なリモートブランチへの branchDSN は非転送で DSN を返し、アクセス時刻のみ記録して他ノードの OnBranchActivity は呼ばない。
+	resetCounts()
+	if resp, body := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-rem-ready/dsn", nil, bearer("t-branches")); resp.StatusCode != 200 || body["dsn"] == "" {
+		t.Fatalf("remote ready dsn = %d %v", resp.StatusCode, body)
+	}
+	if resp, body := send(t, f.srv.Handler(false), "GET", "/v1/branches/b-rem-ready/dsn?wake=true", nil, bearer("t-branches")); resp.StatusCode != 200 || body["dsn"] == "" {
+		t.Fatalf("remote ready dsn wake=true = %d %v", resp.StatusCode, body)
+	}
+	a, act, _ = counts()
+	if len(a) != 2 || len(act) != 0 {
+		t.Fatalf("remote ready dsn want 2 access and 0 local activity, got access=%v activity=%v", a, act)
+	}
 }

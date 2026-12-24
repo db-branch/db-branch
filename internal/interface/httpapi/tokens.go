@@ -139,21 +139,24 @@ func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branche
 		return
 	}
 	b, err := svc.GetBranch(r.Context(), n)
-	if err == nil && b.Status != domain.BranchReady {
-		if in.Wake {
-			if s.forwardJSON(w, r, b.Node, in) {
-				return
-			}
-			b, err = s.wakeBranch(r.Context(), r, svc, n, "query", timeout)
-		} else {
-			err = domain.ErrConflict
-		}
-	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.notifyBranchActivity(n)
+	if s.forwardJSON(w, r, b.Node, in) {
+		return
+	}
+	if b.Status != domain.BranchReady {
+		if !in.Wake {
+			fail(w, domain.ErrConflict)
+			return
+		}
+		b, err = s.wakeBranch(r.Context(), r, svc, n, "query", timeout)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	p, spec, err := s.providerWith(r.Context(), b.Runtime.Engine, "query")
 	if err != nil {
 		fail(w, err)
@@ -164,7 +167,7 @@ func (s *Server) queryBranch(w http.ResponseWriter, r *http.Request, svc Branche
 		writeError(w, http.StatusUnprocessableEntity, "query_failed", err.Error())
 		return
 	}
-	s.touchBranchAccess(n.String())
+	s.recordBranchActivity(n)
 	writeJSON(w, http.StatusOK, res)
 }
 

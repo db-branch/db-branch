@@ -112,8 +112,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		s.auditTunnelDenied(r, p, n.String(), "", "feature_not_supported", http.StatusConflict)
 		return
 	}
-	if s.Cluster != nil && b.Node != "" && b.Node != s.Node {
-		_ = s.forward(w, r, b.Node)
+	if s.forward(w, r, b.Node) {
 		return
 	}
 	if s.Seats != nil && p.ID != LocalPrincipal.ID {
@@ -151,8 +150,7 @@ func (s *Server) createTunnel(w http.ResponseWriter, r *http.Request, svc Branch
 		fail(w, errAuditUnavailable)
 		return
 	}
-	s.touchBranchAccess(n.String())
-	s.notifyBranchActivity(n)
+	s.recordBranchActivity(n)
 	cfg := s.Tunnels.Config()
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"tunnel_id":  sess.ID,

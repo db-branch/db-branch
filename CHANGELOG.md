@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **MySQL/MariaDB upgrade config pre-check & PostgreSQL `pg_upgrade` HBA write**: unified `CheckUpgrade` config validation with `ValidateConfig` (`validateExactOptions` exact option matching, MariaDB `secure_file_priv` temp-directory rewrite, and temp directory instead of `my.cnf.check` inside the instance directory), and switched `pg_upgrade`'s `pg_hba.conf` remote rule update to lock + `O_NOFOLLOW` + atomic replacement.
 - **Base SQL/description internal error status & team policy reservation**: returned `500 internal` instead of `422`/`400` on internal store/startup failures in `POST /v1/bases/{name}/sql` and `PATCH /v1/bases/{name}`, and resolved `owner_team` before reserving branch policy slots during branch create/fork so concurrent requests enforce per-team limits.
+- **Auto-pause wake path activity tracking & CLI `--wake-timeout` validation**: stopped updating branch access/activity timestamps when `GET /v1/branches/{name}/dsn`, `POST /v1/branches/{name}/reset`, or `POST /v1/branches/{name}/query` fails or forwards to another node (and consistently forwarded remote `/query` requests), and made `db-branch connect`, `tunnel`, and `branch dsn` reject `--wake-timeout` above `5m` upfront.
 
 ## [0.8.2] - 2026-12-24
 

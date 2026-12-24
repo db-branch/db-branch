@@ -443,24 +443,17 @@ func (a *App) branchDSNCommand() *cobra.Command {
 	dsn := &cobra.Command{
 		Use: "dsn <name>", Short: "Print the connection URL (includes the password)", Args: cobra.ExactArgs(1),
 		RunE: a.named(func(cmd *cobra.Command, c Client, n domain.Name) error {
-			if wakeTimeout <= 0 {
-				return fmt.Errorf("invalid --wake-timeout %s: must be positive", wakeTimeout)
+			if err := validateWakeTimeout(wakeTimeout); err != nil {
+				return err
 			}
 			var out struct {
 				DSN string `json:"dsn"`
 			}
-			path := "/v1/branches/" + n.String() + "/dsn"
 			q := url.Values{}
 			if viaProxy {
 				q.Set("via", "proxy")
 			}
-			if wake {
-				q.Set("wake", "true")
-				q.Set("wake_timeout", wakeTimeout.String())
-			}
-			if enc := q.Encode(); enc != "" {
-				path += "?" + enc
-			}
+			path := appendWakeQuery("/v1/branches/"+n.String()+"/dsn", q, wake, wakeTimeout)
 			if err := c.Do(cmd.Context(), "GET", path, nil, &out); err != nil {
 				return err
 			}
@@ -470,7 +463,7 @@ func (a *App) branchDSNCommand() *cobra.Command {
 	}
 	dsn.Flags().BoolVar(&viaProxy, "proxy", false, "through this node's proxy (user name selects the branch)")
 	dsn.Flags().BoolVar(&wake, "wake", false, "wake the branch if it is paused and wait until it is ready")
-	dsn.Flags().DurationVar(&wakeTimeout, "wake-timeout", 120*time.Second, "max time to wait when waking a paused branch")
+	addWakeTimeoutFlag(dsn, &wakeTimeout)
 	return dsn
 }
 
