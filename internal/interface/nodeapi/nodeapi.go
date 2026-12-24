@@ -39,9 +39,11 @@ type Store interface {
 	AddNonvoter(id, addr string) error
 	Servers(ctx context.Context) ([]membership.Server, error)
 	JoinSecretHash() string
+	JoinSecretExpiresAt() int64
 	SetJoinSecretHash(ctx context.Context, hash string) error
 	ConsumeJoinSecret(ctx context.Context, hash string, now time.Time) error
-	State() raftstore.State
+	GetNode(name string) (domain.Node, bool)
+	ListNodes(ctx context.Context) ([]domain.Node, error)
 	ModuleDataOp(ctx context.Context, req raftstore.ModuleDataOpRequest) (raftstore.ModuleDataOpResponse, error)
 }
 
@@ -253,7 +255,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	if exp := s.Store.State().JoinSecretExpiresAt; exp > 0 && now.Unix() >= exp {
+	if exp := s.Store.JoinSecretExpiresAt(); exp > 0 && now.Unix() >= exp {
 		http.Error(w, "join token expired", http.StatusForbidden)
 		return
 	}
@@ -287,8 +289,10 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seen := map[string]bool{}
-	for name := range s.Store.State().Nodes {
-		seen[name] = true
+	if nodes, err := s.Store.ListNodes(r.Context()); err == nil {
+		for _, n := range nodes {
+			seen[n.Name] = true
+		}
 	}
 	if srvs, err := s.Store.Servers(r.Context()); err == nil {
 		for _, srv := range srvs {
@@ -525,7 +529,7 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := s.Store.Leader()
-	leader, ok := s.Store.State().Nodes[id]
+	leader, ok := s.Store.GetNode(id)
 	if id == "" || !ok {
 		reply(w, domain.ErrNoLeader)
 		return

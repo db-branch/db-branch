@@ -58,10 +58,21 @@ func (f *fakeStore) ConsumeJoinSecret(_ context.Context, hash string, _ time.Tim
 	f.joinHash = ""
 	return nil
 }
+func (f *fakeStore) JoinSecretExpiresAt() int64 { return f.state.JoinSecretExpiresAt }
+func (f *fakeStore) GetNode(name string) (domain.Node, bool) {
+	n, ok := f.state.Nodes[name]
+	return n, ok
+}
+func (f *fakeStore) ListNodes(context.Context) ([]domain.Node, error) {
+	out := make([]domain.Node, 0, len(f.state.Nodes))
+	for _, n := range f.state.Nodes {
+		out = append(out, n)
+	}
+	return out, nil
+}
 func (f *fakeStore) ModuleDataOp(context.Context, raftstore.ModuleDataOpRequest) (raftstore.ModuleDataOpResponse, error) {
 	return raftstore.ModuleDataOpResponse{}, nil
 }
-func (f *fakeStore) State() raftstore.State { return f.state }
 
 func asMember(r *http.Request) *http.Request {
 	r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}

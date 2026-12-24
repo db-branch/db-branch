@@ -75,11 +75,11 @@ type clusterRuntime struct {
 
 func (c *clusterRuntime) leaderAddr() (string, error) {
 	id, _ := c.store.Leader()
-	n, ok := c.store.State().Nodes[id]
-	if id == "" || !ok || n.Address == "" {
+	addr, ok := c.store.NodeAddress(id)
+	if id == "" || !ok {
 		return "", domain.ErrNoLeader
 	}
-	return n.Address, nil
+	return addr, nil
 }
 
 // fetchArtifact gets a runtime archive from the leader; the leader itself
@@ -195,7 +195,7 @@ type sendBase = func(ctx context.Context, base domain.Name, from, to string, w i
 
 // Open implements domain.SnapshotSource over the node API.
 func (c *clusterRuntime) Open(ctx context.Context, node string, base domain.Name, from, to string) (io.ReadCloser, error) {
-	addr, err := memberAddress(c.store.State().Nodes, node)
+	addr, err := c.memberAddress(node)
 	if err != nil {
 		return nil, err
 	}
@@ -308,19 +308,21 @@ func (c *clusterRuntime) NewToken(ctx context.Context, ttl time.Duration) (strin
 	return clusterpki.Token{Fingerprint: c.ca.Fingerprint(), Secret: secret}.String(), exp, nil
 }
 
-// memberAddress is the API address of a cluster member; a node that is not
-// one (or has no address yet) is domain.ErrNodeNotFound.
-func memberAddress(nodes map[string]domain.Node, node string) (string, error) {
-	n, ok := nodes[node]
-	if !ok || n.Address == "" {
+func (c *clusterRuntime) memberAddress(node string) (string, error) {
+	addr, ok := c.store.NodeAddress(node)
+	return formatMemberAddress(addr, ok, node)
+}
+
+func formatMemberAddress(addr string, ok bool, node string) (string, error) {
+	if !ok || addr == "" {
 		return "", fmt.Errorf("%w: %s is not a known cluster member", domain.ErrNodeNotFound, node)
 	}
-	return n.Address, nil
+	return addr, nil
 }
 
 // Forward implements httpapi.Cluster.
 func (c *clusterRuntime) Forward(node string) (http.Handler, error) {
-	addr, err := memberAddress(c.store.State().Nodes, node)
+	addr, err := c.memberAddress(node)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +331,7 @@ func (c *clusterRuntime) Forward(node string) (http.Handler, error) {
 
 // ForwardUpgrade implements httpapi.UpgradeCluster for HTTP/1.1 WebSocket tunnels.
 func (c *clusterRuntime) ForwardUpgrade(node string) (http.Handler, error) {
-	addr, err := memberAddress(c.store.State().Nodes, node)
+	addr, err := c.memberAddress(node)
 	if err != nil {
 		return nil, err
 	}
@@ -338,16 +340,22 @@ func (c *clusterRuntime) ForwardUpgrade(node string) (http.Handler, error) {
 
 // BranchUsage implements httpapi.Cluster.
 func (c *clusterRuntime) BranchUsage(node, branch string) (domain.Usage, bool) {
-	u, ok := c.store.State().Nodes[node].Usage[branch]
+	n, ok := c.store.GetNode(node)
+	if !ok {
+		return domain.Usage{}, false
+	}
+	u, ok := n.Usage[branch]
 	return u, ok
 }
 
 // NodeCheckpoints implements httpapi.Cluster.
 func (c *clusterRuntime) NodeCheckpoints(node string) bool {
-	return c.store.State().Nodes[node].Checkpoints
+	n, _ := c.store.GetNode(node)
+	return n.Checkpoints
 }
 
 // NodeHost implements httpapi.Cluster.
 func (c *clusterRuntime) NodeHost(node string) string {
-	return c.store.State().Nodes[node].Host
+	n, _ := c.store.GetNode(node)
+	return n.Host
 }

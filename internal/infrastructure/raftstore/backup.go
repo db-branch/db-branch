@@ -154,13 +154,12 @@ func (r *backupRestorer) restoreAdminAndUsers(b backupFile) {
 }
 
 func (r *backupRestorer) restoreSettingsAndTokens(b backupFile) {
-	current := r.store.fsm.State().Settings
 	for scope, v := range b.Settings {
 		if scope == domain.SeatScope {
 			continue // an older ledger would only take people's recent logins away
 		}
 		merged := map[string]string{}
-		for k, x := range current[scope] {
+		for k, x := range r.store.fsm.Settings(scope) {
 			merged[k] = x
 		}
 		for k, x := range v {

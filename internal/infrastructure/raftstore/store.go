@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -313,11 +312,11 @@ func (s *Store) ApplyAt(ctx context.Context, c Command) (uint64, error) {
 	if id == "" || s.opts.Forwarder == nil {
 		return 0, domain.ErrNoLeader
 	}
-	node, ok := s.fsm.State().Nodes[id]
-	if !ok || node.Address == "" {
+	addr, ok := s.fsm.NodeAddress(id)
+	if !ok {
 		return 0, fmt.Errorf("%w: leader %s has not registered its API address yet", domain.ErrNoLeader, id)
 	}
-	return s.opts.Forwarder.Forward(ctx, node.Address, c)
+	return s.opts.Forwarder.Forward(ctx, addr, c)
 }
 
 func (s *Store) applyLeader(c Command) (uint64, error) {
@@ -355,11 +354,7 @@ func (s *Store) waitApplied(ctx context.Context, idx uint64) error {
 // ClusterProtocol is the protocol every registered member speaks, capped at
 // this binary's own.
 func (s *Store) ClusterProtocol() int {
-	nodes := make([]domain.Node, 0)
-	for _, n := range s.fsm.State().Nodes {
-		nodes = append(nodes, n)
-	}
-	return min(domain.ClusterProtocol(nodes, Protocol), Protocol)
+	return s.fsm.ClusterProtocol(Protocol)
 }
 
 // State returns the replicated state as seen by this node.
@@ -368,7 +363,7 @@ func (s *Store) State() State { return s.fsm.State() }
 func notFound(kind, n string) error { return fmt.Errorf("%s %s: %w", kind, n, domain.ErrNotFound) }
 
 func (s *Store) GetBase(_ context.Context, n domain.Name) (domain.Base, error) {
-	b, ok := s.fsm.State().Bases[n.String()]
+	b, ok := s.fsm.Base(n.String())
 	if !ok {
 		return b, notFound("base", n.String())
 	}
@@ -376,10 +371,7 @@ func (s *Store) GetBase(_ context.Context, n domain.Name) (domain.Base, error) {
 }
 
 func (s *Store) ListBases(context.Context) ([]domain.Base, error) {
-	var out []domain.Base
-	for _, b := range s.fsm.State().Bases {
-		out = append(out, b)
-	}
+	out := s.fsm.Bases()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name.String() < out[j].Name.String() })
 	return out, nil
 }
@@ -394,7 +386,7 @@ func (s *Store) DeleteBase(ctx context.Context, n domain.Name) error {
 }
 
 func (s *Store) GetBranch(_ context.Context, n domain.Name) (domain.Branch, error) {
-	b, ok := s.fsm.State().Branches[n.String()]
+	b, ok := s.fsm.Branch(n.String())
 	if !ok {
 		return b, notFound("branch", n.String())
 	}
@@ -402,10 +394,7 @@ func (s *Store) GetBranch(_ context.Context, n domain.Name) (domain.Branch, erro
 }
 
 func (s *Store) ListBranches(context.Context) ([]domain.Branch, error) {
-	var out []domain.Branch
-	for _, b := range s.fsm.State().Branches {
-		out = append(out, b)
-	}
+	out := s.fsm.Branches()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name.String() < out[j].Name.String() })
 	return out, nil
 }
@@ -413,7 +402,7 @@ func (s *Store) ListBranches(context.Context) ([]domain.Branch, error) {
 // PutBranch replaces a branch. Whether it records its changes is decided
 // when it is created and never changes: the stored value wins.
 func (s *Store) PutBranch(ctx context.Context, b domain.Branch) error {
-	if old, ok := s.fsm.State().Branches[b.Name.String()]; ok {
+	if old, ok := s.fsm.Branch(b.Name.String()); ok {
 		b.Record = old.Record
 		if b.OwnerName == "" && old.OwnerName != "" && b.Owner == old.Owner {
 			b.OwnerName = old.OwnerName
@@ -437,11 +426,17 @@ func (s *Store) DeleteBranch(ctx context.Context, n domain.Name) error {
 
 func (s *Store) PutNode(ctx context.Context, n domain.Node) error { return s.Apply(ctx, PutNode(n)) }
 
+// GetNode returns a deep copy of node name.
+func (s *Store) GetNode(name string) (domain.Node, bool) { return s.fsm.Node(name) }
+
+// NodeAddress returns the registered API address of node id.
+func (s *Store) NodeAddress(id string) (string, bool) { return s.fsm.NodeAddress(id) }
+
+// NodeCount returns the number of registered nodes.
+func (s *Store) NodeCount() int { return s.fsm.NodeCount() }
+
 func (s *Store) ListNodes(context.Context) ([]domain.Node, error) {
-	var out []domain.Node
-	for _, n := range s.fsm.State().Nodes {
-		out = append(out, n)
-	}
+	out := s.fsm.Nodes()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -466,7 +461,10 @@ func (s *Store) ConsumeJoinSecret(ctx context.Context, hash string, now time.Tim
 }
 
 // JoinSecretHash returns the recorded join secret hash.
-func (s *Store) JoinSecretHash() string { return s.fsm.State().JoinSecretHash }
+func (s *Store) JoinSecretHash() string { return s.fsm.JoinSecretHash() }
+
+// JoinSecretExpiresAt returns the join token expiry timestamp in unix seconds.
+func (s *Store) JoinSecretExpiresAt() int64 { return s.fsm.JoinSecretExpiresAt() }
 
 func (s *Store) AddReplica(ctx context.Context, base domain.Name, snapshot, node string) error {
 	return s.Apply(ctx, AddReplica(base, snapshot, node))
@@ -505,7 +503,7 @@ func (s *Store) PutOperation(ctx context.Context, op operation.Operation) error 
 }
 
 func (s *Store) GetOperation(_ context.Context, id string) (operation.Operation, error) {
-	op, ok := s.fsm.State().Operations[id]
+	op, ok := s.fsm.Operation(id)
 	if !ok {
 		return op, operation.ErrNotFound
 	}
@@ -513,10 +511,9 @@ func (s *Store) GetOperation(_ context.Context, id string) (operation.Operation,
 }
 
 func (s *Store) ListOperations(context.Context) ([]operation.Operation, error) {
-	ops := s.fsm.State().Operations
-	out := make([]operation.Operation, 0, len(ops))
-	for _, op := range ops {
-		out = append(out, op)
+	out := s.fsm.Operations()
+	if out == nil {
+		out = []operation.Operation{}
 	}
 	operation.Sort(out)
 	return out, nil
@@ -540,11 +537,11 @@ func (a AdminStore) Stamp() (string, error) {
 }
 
 func (a AdminStore) Load() (auth.Credentials, error) {
-	c := a.Store.fsm.State().Admin
-	if c == nil {
+	c, ok := a.Store.fsm.Admin()
+	if !ok {
 		return auth.Credentials{}, auth.ErrNoCredentials
 	}
-	return *c, nil
+	return c, nil
 }
 
 func (a AdminStore) Save(c auth.Credentials) error {
@@ -585,22 +582,7 @@ func (s *Store) DeleteRuntimeArtifacts(ctx context.Context, ref domain.RuntimeRe
 // platform, falling back to the bare architecture key when no distro-specific
 // entry exists.
 func (s *Store) RuntimeArtifacts(ref domain.RuntimeRef, platform string) ([]domain.Artifact, bool) {
-	return lookupPlatformArtifacts(s.fsm.State().RuntimeArtifacts[ref.String()], platform)
-}
-
-func lookupPlatformArtifacts(byPlatform map[string][]domain.Artifact, platform string) ([]domain.Artifact, bool) {
-	if len(byPlatform) == 0 {
-		return nil, false
-	}
-	if arts := byPlatform[platform]; len(arts) > 0 {
-		return append([]domain.Artifact(nil), arts...), true
-	}
-	if arch, _, ok := strings.Cut(platform, "/"); ok {
-		if arts := byPlatform[arch]; len(arts) > 0 {
-			return append([]domain.Artifact(nil), arts...), true
-		}
-	}
-	return nil, false
+	return s.fsm.RuntimeArtifacts(ref.String(), platform)
 }
 
 // AddRuntimeExtension asks every node to install ext onto ref.
@@ -615,10 +597,9 @@ func (s *Store) RemoveRuntimeExtension(ctx context.Context, ref domain.RuntimeRe
 
 // RuntimeExtensions returns the extensions desired on ref across the cluster, sorted by name.
 func (s *Store) RuntimeExtensions(ref domain.RuntimeRef) []domain.InstalledExtension {
-	byExt := s.fsm.State().RuntimeExtensions[ref.String()]
-	out := make([]domain.InstalledExtension, 0, len(byExt))
-	for _, ext := range byExt {
-		out = append(out, ext)
+	out := s.fsm.RuntimeExtensions(ref.String())
+	if out == nil {
+		out = []domain.InstalledExtension{}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -637,14 +618,13 @@ func (s *Store) DeleteRuntimeExtensionArtifacts(ctx context.Context, ref domain.
 // RuntimeExtensionArtifacts returns recorded artifacts for extName on ref and platform,
 // falling back to the bare architecture key when no distro-specific entry exists.
 func (s *Store) RuntimeExtensionArtifacts(ref domain.RuntimeRef, extName, platform string) ([]domain.Artifact, bool) {
-	byExt := s.fsm.State().RuntimeExtensionArtifacts[ref.String()]
-	return lookupPlatformArtifacts(byExt[extName], platform)
+	return s.fsm.RuntimeExtensionArtifacts(ref.String(), extName, platform)
 }
 
 // Runtimes returns the runtimes every node should have, sorted.
 func (s *Store) Runtimes() []domain.RuntimeRef {
 	var out []domain.RuntimeRef
-	for name := range s.fsm.State().Runtimes {
+	for _, name := range s.fsm.Runtimes() {
 		if ref, err := domain.ParseRuntimeRef(name); err == nil {
 			out = append(out, ref)
 		}
@@ -654,10 +634,7 @@ func (s *Store) Runtimes() []domain.RuntimeRef {
 }
 
 func (s *Store) ListRouteUsers(context.Context) ([]domain.RouteUser, error) {
-	var out []domain.RouteUser
-	for _, u := range s.fsm.State().RouteUsers {
-		out = append(out, u)
-	}
+	out := s.fsm.RouteUsers()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -667,17 +644,14 @@ func (s *Store) PutRouteUser(ctx context.Context, u domain.RouteUser) error {
 }
 
 func (s *Store) DeleteRouteUser(ctx context.Context, name string) error {
-	if _, ok := s.fsm.State().RouteUsers[name]; !ok {
+	if !s.fsm.HasRouteUser(name) {
 		return fmt.Errorf("route user %s: %w", name, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, DeleteRouteUser(name))
 }
 
 func (s *Store) ListModules(context.Context) ([]domain.ModuleSpec, error) {
-	var out []domain.ModuleSpec
-	for _, m := range s.fsm.State().Modules {
-		out = append(out, m)
-	}
+	out := s.fsm.Modules()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
@@ -691,7 +665,7 @@ func (s *Store) DeleteModule(ctx context.Context, name string) error {
 }
 
 func (s *Store) GetSettings(_ context.Context, scope string) (map[string]string, error) {
-	v := s.fsm.State().Settings[scope]
+	v := s.fsm.Settings(scope)
 	if v == nil {
 		v = map[string]string{}
 	}
@@ -705,10 +679,7 @@ func (s *Store) PutSettings(ctx context.Context, scope string, values map[string
 // ServiceIDs returns the db-branch user and group ids the cluster agreed on
 // (the zero value before they are recorded).
 func (s *Store) ServiceIDs() domain.ServiceIDs {
-	if ids := s.fsm.State().ServiceIDs; ids != nil {
-		return *ids
-	}
-	return domain.ServiceIDs{}
+	return s.fsm.ServiceIDs()
 }
 
 // InitServiceIDs records ids unless the cluster has some already.
@@ -719,7 +690,7 @@ func (s *Store) InitServiceIDs(ctx context.Context, ids domain.ServiceIDs) error
 var _ domain.ClusterIDStore = (*Store)(nil)
 
 // ClusterID is the cluster's anonymous identifier ("" before one is recorded).
-func (s *Store) ClusterID(context.Context) string { return s.fsm.State().ClusterID }
+func (s *Store) ClusterID(context.Context) string { return s.fsm.ClusterID() }
 
 // InitClusterID records id unless the cluster has one, and returns the
 // recorded one: the state machine keeps the first, so two leaders that race
@@ -741,29 +712,21 @@ func (s *Store) TouchSeat(ctx context.Context, id string, at time.Time) error {
 // Protocol. A sign-in recorded at the same moment may be lost, and that person
 // is then counted again at their next sign-in.
 func (s *Store) ReleaseSeat(ctx context.Context, id string) error {
-	cur := s.fsm.State().Settings[domain.SeatScope]
+	cur := s.fsm.Settings(domain.SeatScope)
 	if _, ok := cur[id]; !ok {
 		return nil
 	}
-	rest := make(map[string]string, len(cur))
-	for k, v := range cur {
-		if k != id {
-			rest[k] = v
-		}
-	}
-	return s.Apply(ctx, PutSettings(domain.SeatScope, rest))
+	delete(cur, id)
+	return s.Apply(ctx, PutSettings(domain.SeatScope, cur))
 }
 
 // Seats is every person's last sign-in day.
 func (s *Store) Seats(context.Context) (map[string]time.Time, error) {
-	return domain.SeatsIn(s.fsm.State().Settings[domain.SeatScope]), nil
+	return domain.SeatsIn(s.fsm.Settings(domain.SeatScope)), nil
 }
 
 func (s *Store) ListTokens(context.Context) ([]domain.APIToken, error) {
-	var out []domain.APIToken
-	for _, t := range s.fsm.State().Tokens {
-		out = append(out, t)
-	}
+	out := s.fsm.Tokens()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
@@ -773,7 +736,7 @@ func (s *Store) PutToken(ctx context.Context, t domain.APIToken) error {
 }
 
 func (s *Store) DeleteToken(ctx context.Context, id string) error {
-	if _, ok := s.fsm.State().Tokens[id]; !ok {
+	if !s.fsm.HasToken(id) {
 		return fmt.Errorf("token %s: %w", id, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, DeleteToken(id))
@@ -781,21 +744,18 @@ func (s *Store) DeleteToken(ctx context.Context, id string) error {
 
 // ListUsers returns all users sorted by ID.
 func (s *Store) ListUsers(context.Context) ([]domain.User, error) {
-	var out []domain.User
-	for _, u := range s.fsm.State().Users {
-		out = append(out, u.Clone())
-	}
+	out := s.fsm.Users()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
 // GetUser returns the user with ID id.
 func (s *Store) GetUser(_ context.Context, id string) (domain.User, error) {
-	u, ok := s.fsm.State().Users[id]
+	u, ok := s.fsm.User(id)
 	if !ok {
 		return domain.User{}, fmt.Errorf("user %s: %w", id, domain.ErrNotFound)
 	}
-	return u.Clone(), nil
+	return u, nil
 }
 
 // InsertUser creates a new user atomically in Raft.
@@ -829,9 +789,9 @@ func (s *Store) ModuleDataStamp(_ context.Context, module string) (string, error
 }
 
 func (s *Store) ListModuleData(_ context.Context, module string) (map[string][]byte, error) {
-	out := map[string][]byte{}
-	for k, v := range s.fsm.State().ModuleData[module] {
-		out[k] = v
+	out := s.fsm.ModuleData(module)
+	if out == nil {
+		out = map[string][]byte{}
 	}
 	return out, nil
 }
@@ -983,7 +943,7 @@ func (s *Store) TakeModuleData(ctx context.Context, module, key string) ([]byte,
 }
 
 func (s *Store) GetBaseRefresh(_ context.Context, base domain.Name) (domain.BaseRefresh, error) {
-	r, ok := s.fsm.State().BaseRefreshes[base.String()]
+	r, ok := s.fsm.BaseRefresh(base.String())
 	if !ok {
 		return r, fmt.Errorf("refresh of base %s: %w", base, domain.ErrNotFound)
 	}
@@ -991,10 +951,7 @@ func (s *Store) GetBaseRefresh(_ context.Context, base domain.Name) (domain.Base
 }
 
 func (s *Store) ListBaseRefreshes(context.Context) ([]domain.BaseRefresh, error) {
-	var out []domain.BaseRefresh
-	for _, r := range s.fsm.State().BaseRefreshes {
-		out = append(out, r)
-	}
+	out := s.fsm.BaseRefreshes()
 	sort.Slice(out, func(i, j int) bool { return out[i].Base.String() < out[j].Base.String() })
 	return out, nil
 }
@@ -1004,14 +961,14 @@ func (s *Store) SetBaseRefresh(ctx context.Context, r domain.BaseRefresh) error 
 }
 
 func (s *Store) RecordBaseRefreshRun(ctx context.Context, base domain.Name, run domain.RefreshRun) error {
-	if _, ok := s.fsm.State().BaseRefreshes[base.String()]; !ok {
+	if !s.fsm.HasBaseRefresh(base.String()) {
 		return fmt.Errorf("refresh of base %s: %w", base, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, RecordBaseRefreshRun(base, run))
 }
 
 func (s *Store) ClearBaseRefresh(ctx context.Context, base domain.Name) error {
-	if _, ok := s.fsm.State().BaseRefreshes[base.String()]; !ok {
+	if !s.fsm.HasBaseRefresh(base.String()) {
 		return fmt.Errorf("refresh of base %s: %w", base, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, ClearBaseRefresh(base))
@@ -1019,8 +976,8 @@ func (s *Store) ClearBaseRefresh(ctx context.Context, base domain.Name) error {
 
 // GetUpdateCheck returns the last check of the repositories (zero before any).
 func (s *Store) GetUpdateCheck(context.Context) (domain.UpdateCheck, error) {
-	if c := s.fsm.State().Update; c != nil {
-		return *c, nil
+	if c, ok := s.fsm.UpdateCheck(); ok {
+		return c, nil
 	}
 	return domain.UpdateCheck{}, nil
 }
@@ -1031,8 +988,8 @@ func (s *Store) PutUpdateCheck(ctx context.Context, c domain.UpdateCheck) error 
 
 // GetRollout returns the current or last rollout.
 func (s *Store) GetRollout(context.Context) (domain.Rollout, error) {
-	if r := s.fsm.State().Rollout; r != nil {
-		return *r, nil
+	if r, ok := s.fsm.Rollout(); ok {
+		return r, nil
 	}
 	return domain.Rollout{}, fmt.Errorf("rollout: %w", domain.ErrNotFound)
 }
@@ -1081,21 +1038,20 @@ func (r SessionRevocations) Revoke(id string, expires, now time.Time) error {
 func (r SessionRevocations) Revoked(id string) bool { return r.Store.fsm.SessionRevoked(id) }
 
 func (s *Store) ListOAuthClients(context.Context) ([]domain.OAuthClient, error) {
-	st := s.fsm.State()
-	out := make([]domain.OAuthClient, 0, len(st.OAuthClients))
-	for _, c := range st.OAuthClients {
-		out = append(out, c.Clone())
+	out := s.fsm.OAuthClients()
+	if out == nil {
+		out = []domain.OAuthClient{}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
 func (s *Store) GetOAuthClient(_ context.Context, id string) (domain.OAuthClient, error) {
-	c, ok := s.fsm.State().OAuthClients[id]
+	c, ok := s.fsm.OAuthClient(id)
 	if !ok {
 		return domain.OAuthClient{}, fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
 	}
-	return c.Clone(), nil
+	return c, nil
 }
 
 func (s *Store) PutOAuthClient(ctx context.Context, c domain.OAuthClient) error {
@@ -1103,17 +1059,16 @@ func (s *Store) PutOAuthClient(ctx context.Context, c domain.OAuthClient) error 
 }
 
 func (s *Store) DeleteOAuthClient(ctx context.Context, id string) error {
-	if _, ok := s.fsm.State().OAuthClients[id]; !ok {
+	if !s.fsm.HasOAuthClient(id) {
 		return fmt.Errorf("oauth client %s: %w", id, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, DeleteOAuthClient(id))
 }
 
 func (s *Store) ListOAuthCodes(context.Context) ([]domain.OAuthCode, error) {
-	st := s.fsm.State()
-	out := make([]domain.OAuthCode, 0, len(st.OAuthCodes))
-	for _, c := range st.OAuthCodes {
-		out = append(out, c.Clone())
+	out := s.fsm.OAuthCodes()
+	if out == nil {
+		out = []domain.OAuthCode{}
 	}
 	return out, nil
 }
@@ -1123,7 +1078,7 @@ func (s *Store) PutOAuthCode(ctx context.Context, c domain.OAuthCode) error {
 }
 
 func (s *Store) ConsumeOAuthCode(ctx context.Context, id string) (domain.OAuthCode, error) {
-	code, ok := s.fsm.State().OAuthCodes[id]
+	code, ok := s.fsm.OAuthCode(id)
 	if !ok && !s.IsLeader() {
 		deadline := time.Now().Add(200 * time.Millisecond)
 		for !ok && time.Now().Before(deadline) {
@@ -1132,7 +1087,7 @@ func (s *Store) ConsumeOAuthCode(ctx context.Context, id string) (domain.OAuthCo
 				return domain.OAuthCode{}, ctx.Err()
 			case <-time.After(10 * time.Millisecond):
 			}
-			code, ok = s.fsm.State().OAuthCodes[id]
+			code, ok = s.fsm.OAuthCode(id)
 		}
 	}
 	if !ok {
@@ -1141,32 +1096,31 @@ func (s *Store) ConsumeOAuthCode(ctx context.Context, id string) (domain.OAuthCo
 	if err := s.Apply(ctx, ConsumeOAuthCode(id)); err != nil {
 		return domain.OAuthCode{}, err
 	}
-	return code.Clone(), nil
+	return code, nil
 }
 
 func (s *Store) DeleteOAuthCode(ctx context.Context, id string) error {
-	if _, ok := s.fsm.State().OAuthCodes[id]; !ok {
+	if !s.fsm.HasOAuthCode(id) {
 		return fmt.Errorf("oauth code %s: %w", id, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, DeleteOAuthCode(id))
 }
 
 func (s *Store) ListOAuthGrants(context.Context) ([]domain.OAuthGrant, error) {
-	st := s.fsm.State()
-	out := make([]domain.OAuthGrant, 0, len(st.OAuthGrants))
-	for _, g := range st.OAuthGrants {
-		out = append(out, g.Clone())
+	out := s.fsm.OAuthGrants()
+	if out == nil {
+		out = []domain.OAuthGrant{}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
 
 func (s *Store) GetOAuthGrant(_ context.Context, id string) (domain.OAuthGrant, error) {
-	g, ok := s.fsm.State().OAuthGrants[id]
+	g, ok := s.fsm.OAuthGrant(id)
 	if !ok {
 		return domain.OAuthGrant{}, fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
 	}
-	return g.Clone(), nil
+	return g, nil
 }
 
 func (s *Store) PutOAuthGrant(ctx context.Context, g domain.OAuthGrant) error {
@@ -1181,7 +1135,7 @@ func (s *Store) RotateOAuthRefresh(ctx context.Context, req domain.OAuthRotateRe
 }
 
 func (s *Store) DeleteOAuthGrant(ctx context.Context, id string) error {
-	if _, ok := s.fsm.State().OAuthGrants[id]; !ok {
+	if !s.fsm.HasOAuthGrant(id) {
 		return fmt.Errorf("oauth grant %s: %w", id, domain.ErrNotFound)
 	}
 	return s.Apply(ctx, DeleteOAuthGrant(id))
