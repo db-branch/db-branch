@@ -10,6 +10,7 @@
 // Needs ffmpeg on PATH and a Playwright Chromium (npx playwright install chromium).
 // Env: DEMO_URL (use a running demo instead of serving web/dist-demo),
 //      GIF_WIDTH (default 1200), GIF_FPS (default 8), CHROMIUM_CHANNEL (default chromium).
+// Record with the default chromium: the "chrome" channel leaves a grey band at the bottom.
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -88,6 +89,9 @@ async function main() {
   await pause(1500);
 
   // 3. Save a checkpoint before risky work.
+  const tab = page.getByRole("tab", { name: "Checkpoints" }).or(page.getByRole("button", { name: "Checkpoints", exact: true })).first();
+  await tab.scrollIntoViewIfNeeded();
+  await click(tab);
   const cp = page.getByPlaceholder("Name (optional)");
   await cp.scrollIntoViewIfNeeded();
   await click(cp);
@@ -96,10 +100,13 @@ async function main() {
   await pause(1800);
 
   // 4. Reset the branch.
-  await click(page.getByRole("button", { name: "Reset", exact: true }));
+  await click(page.getByRole("button", { name: /^Reset branch / }));
   await pause(900);
   await click(page.getByRole("button", { name: "Confirm reset" }));
-  await pause(3600);
+  const resetting = page.getByText("Resetting…");
+  await resetting.waitFor();
+  await resetting.waitFor({ state: "hidden", timeout: 60000 });
+  await pause(2000);
 
   const video = page.video();
   await ctx.close();
