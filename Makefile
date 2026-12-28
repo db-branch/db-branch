@@ -63,12 +63,16 @@ lint:
 # Fails if any package under internal/ is below $(COVER_MIN)% coverage.
 # internal/app is the composition root (like cmd/): `make integration` exercises it.
 # pkg/ext/proto holds generated code (make proto); the packages that use it test its behavior.
-COVER_PKGS = $(shell go list ./internal/... ./pkg/... | grep -v -e '/internal/app$$' -e '/pkg/ext/proto/')
+# The pipe would lose the exit status of go list and go test, so it is written as
+# the last line of the output and checked with the coverage figures.
 cover:
-	@go test -cover $(COVER_PKGS) | tee /dev/stderr | awk -v min=$(COVER_MIN) ' \
+	@{ pkgs=$$(go list ./internal/... ./pkg/...) && \
+		go test -cover $$(printf '%s\n' "$$pkgs" | grep -v -e '/internal/app$$' -e '/pkg/ext/proto/'); \
+		echo "go-test-status $$?"; } | tee /dev/stderr | awk -v min=$(COVER_MIN) ' \
 		/coverage:/ { for (i = 1; i <= NF; i++) if ($$i == "coverage:") { pct = $$(i+1); sub("%", "", pct); \
 			if (pct + 0 < min) { print "coverage below " min "%: " $$2 " (" pct "%)"; bad = 1 } } } \
 		/^FAIL/ { bad = 1 } \
+		/^go-test-status [1-9]/ { bad = 1 } \
 		END { exit bad }'
 
 # Touches a real ZFS pool (default: tank), systemd and mysqld. Run as root on a dev VM
